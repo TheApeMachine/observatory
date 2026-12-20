@@ -1,0 +1,3712 @@
+import { gsap } from "gsap";
+import {
+	createEffect,
+	createSignal,
+	Index,
+	onCleanup,
+	onMount,
+	Show,
+} from "solid-js";
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { type AgentMotionMood, buildAgentModel } from "../../lib/agent-builder";
+import type { LipSyncMetrics } from "../../lib/audio-mixer";
+import { buildFilletedCurvePath, ChannelRouter } from "../../lib/edge-router";
+import { buildGlobeNodeModel } from "../../lib/globe-node-builder";
+import {
+	createNodeHoloScreen,
+	type NodeHoloScreenHandle,
+} from "../../lib/holo-screen-builder";
+import {
+	createMasterOsHead,
+	type DelegationTarget,
+	type OsHeadMood,
+} from "../../lib/os-head-builder";
+import {
+	type AgentSpeechBubble,
+	type ConstructionBeamEvent,
+	type DelegationBeamEvent,
+	type DirectorBeat,
+	type GeoAlert,
+	type GeoEntity,
+	type GhostProposal,
+	type GraphEdge,
+	type GraphNode,
+	RUNTIME_STATUS_LABELS,
+	type RuntimeStatus,
+	runtimeStatusToLevel,
+	SPECIAL_NODES,
+	type SpecialNodeKind,
+	type UplinkBeamEvent,
+	type WorldIntelItem,
+} from "../../lib/graph-ir";
+import {
+	applyState,
+	type BuiltPort,
+	buildModel,
+	config,
+	disposeModel,
+	getComponent,
+	highlightPort,
+	paletteOf,
+	protocols,
+	runEffect,
+	sendPacket,
+	setRenderHook,
+	sharedProtocols,
+	swapIn,
+} from "../../lib/mockup-catalog";
+import { getNodePorts } from "../../lib/os-runtime";
+import {
+	buildReaderNodeModel,
+	type SpatialNodeBuiltModel,
+} from "../../lib/reader-node-builder";
+import { Control } from "./control";
+import { Status, type StatusLevel } from "./status";
+import { useTheme } from "./theme";
+import { Typography } from "./typography";
+
+export interface PortRef {
+	nodeId: string;
+	dir: "in" | "out";
+	index: number;
+}
+
+export interface PlacementBlueprint {
+	kind: "component" | "agent" | "special";
+	componentId: string;
+	specialKind?: SpecialNodeKind;
+	agentPresetId?: string;
+	label: string;
+}
+
+export interface EffectCommand {
+	seq: number;
+	nodeId: string;
+	fx: string;
+}
+
+export interface PacketCommand {
+	seq: number;
+	port: PortRef;
+}
+
+export interface EdgePulseCommand {
+	seq: number;
+	edgeId: string;
+}
+
+interface IsometricGridProps {
+	nodes: GraphNode[];
+	connections: GraphEdge[];
+	edgeCountsById?: Record<string, number>;
+	ghostProposal?: GhostProposal | null;
+	onApproveGhost?: () => void;
+	onRejectGhost?: () => void;
+	geoEntitiesByGlobe?: Record<string, GeoEntity[]>;
+	geoAlertsByGlobe?: Record<string, GeoAlert[]>;
+	intelByReader?: Record<string, WorldIntelItem[]>;
+	onStepReader?: (nodeId: string, delta: number) => void;
+	onReadReaderStory?: (nodeId: string) => void;
+	onFocusReaderGlobe?: (nodeId: string) => void;
+	constructionBeams?: ConstructionBeamEvent[];
+	uplinkBeams?: UplinkBeamEvent[];
+	delegationBeams?: DelegationBeamEvent[];
+	speechBubble?: AgentSpeechBubble | null;
+	onDismissSpeech?: () => void;
+	onInspectSpeech?: (nodeId: string, anchor: { x: number; y: number }) => void;
+	speakingNodeId?: string | null;
+	voiceListening?: boolean;
+	voiceSpeaking?: boolean;
+	autoOsActive?: boolean;
+	getLipSyncMetrics?: () => LipSyncMetrics;
+	onSpeakToggle?: (text: string) => void;
+	celebratingNodeId?: string | null;
+	directorBeat?: DirectorBeat | null;
+	cinemaCam?: boolean;
+	onToggleCinemaCam?: () => void;
+	selectedId: string | null;
+	onSelect: (id: string | null) => void;
+	onOpenPopover?: (
+		nodeId: string,
+		mode: "config" | "prompt",
+		anchor: { x: number; y: number },
+	) => void;
+	onExpandGlobe?: (nodeId: string) => void;
+	returnFromGlobeSeq?: number;
+	hoveredPort?: PortRef | null;
+	onHoverPort?: (port: PortRef | null) => void;
+	wiringFrom?: PortRef | null;
+	onWiringChange?: (port: PortRef | null) => void;
+	onConnectPorts?: (from: PortRef, to: PortRef) => void;
+	onDisconnect?: (connectionId: string) => void;
+	onPortPulse?: (port: PortRef) => void;
+	placement?: PlacementBlueprint | null;
+	placementTurn?: number;
+	onRotatePlacement?: () => void;
+	onPlaceAtCell?: (cell: [number, number]) => void;
+	onCancelPlacement?: () => void;
+	movingNodeId?: string | null;
+	onStartMove?: (nodeId: string | null) => void;
+	onMoveNodeToCell?: (nodeId: string, cell: [number, number]) => void;
+	onRotateNode?: (nodeId: string) => void;
+	onDeleteNode?: (nodeId: string) => void;
+	onEmptyCellPick?: (cell: [number, number]) => void;
+	effectCommand?: EffectCommand | null;
+	packetCommand?: PacketCommand | null;
+	edgePulseCommand?: EdgePulseCommand | null;
+}
+
+interface ProjectedLabel {
+	id: string;
+	name: string;
+	status: StatusLevel;
+	runtimeStatus: RuntimeStatus;
+	subBadge?: string;
+	isGlobe: boolean;
+	isReader: boolean;
+	readerHasGeo: boolean;
+	readerCount: number;
+	isGhost: boolean;
+	x: number;
+	y: number;
+	visible: boolean;
+}
+
+interface ProjectedPortProxy {
+	key: string;
+	nodeId: string;
+	dir: "in" | "out";
+	index: number;
+	name: string;
+	x: number;
+	y: number;
+	visible: boolean;
+	isTarget: boolean;
+	isSource: boolean;
+	isSnapped: boolean;
+	isHovered: boolean;
+	isCompact: boolean;
+}
+
+interface ProjectedConduitMid {
+	id: string;
+	label: string;
+	x: number;
+	y: number;
+	visible: boolean;
+}
+
+interface DragWireHud {
+	x: number;
+	y: number;
+	label: string;
+	matched: boolean;
+	snapped: boolean;
+}
+
+export const GRID_HALF = 2; // 5x5 interactive grid
+const GRID_STEP = 4.65;
+const PLINTH_HALF = config.plinth.size / 2;
+const PORT_Y = config.plinth.height * 0.5;
+
+const DIEGETIC_HALO_COLORS: Record<RuntimeStatus, number | null> = {
+	idle: null,
+	thinking: 0x38bdf8,
+	retrieving: 0x22d3ee,
+	streaming: 0x2fd38a,
+	tool_calling: 0xffb21f,
+	mutating_graph: 0xff7a45,
+	awaiting_approval: 0xf59e0b,
+	error: 0xff4a5c,
+};
+
+function portKey(p: PortRef): string {
+	return `${p.nodeId}:${p.dir}:${p.index}`;
+}
+
+function cellKey(gx: number, gz: number): string {
+	return `${gx},${gz}`;
+}
+
+function safePointAt(
+	curve: THREE.Curve<THREE.Vector3>,
+	u: number,
+): THREE.Vector3 | null {
+	if (!Number.isFinite(u)) return null;
+	const clamped = Math.max(0, Math.min(1, u));
+	return curve.getPointAt(clamped) ?? curve.getPoint(clamped) ?? null;
+}
+
+function buildFreeDragCurve(
+	startPos: THREE.Vector3,
+	startDir: THREE.Vector3,
+	endPos: THREE.Vector3,
+): THREE.CurvePath<THREE.Vector3> {
+	const stub = startPos.clone().addScaledVector(startDir, 0.6);
+	const y = startPos.y;
+	const target = new THREE.Vector3(endPos.x, y, endPos.z);
+	const mid =
+		Math.abs(startDir.x) > 0.5
+			? new THREE.Vector3(target.x, y, stub.z)
+			: new THREE.Vector3(stub.x, y, target.z);
+	const pts = [startPos.clone(), stub];
+	if (mid.distanceTo(stub) > 0.1 && mid.distanceTo(target) > 0.1) {
+		pts.push(mid);
+	}
+	pts.push(target);
+	return buildFilletedCurvePath(pts, 0.34);
+}
+
+export const IsometricGrid = (props: IsometricGridProps) => {
+	const { mode, contrast } = useTheme();
+	const [cameraMode, setCameraMode] = createSignal<
+		"overview" | "focus" | "top" | "low"
+	>("overview");
+	const [labels, setLabels] = createSignal<ProjectedLabel[]>([]);
+	const [, setPortProxies] = createSignal<ProjectedPortProxy[]>([]);
+	const [hoveredConduit, setHoveredConduit] =
+		createSignal<ProjectedConduitMid | null>(null);
+	const [selectedConduitId, setSelectedConduitId] = createSignal<string | null>(
+		null,
+	);
+	const [dragWireHud, setDragWireHud] = createSignal<DragWireHud | null>(null);
+	const [hoveredCell, setHoveredCell] = createSignal<[number, number] | null>(
+		null,
+	);
+	const [webglFailed, setWebglFailed] = createSignal(false);
+	const [, setSpeechPos] = createSignal<{
+		x: number;
+		y: number;
+		visible: boolean;
+	} | null>(null);
+	const [masterHud, setMasterHud] = createSignal<{
+		x: number;
+		y: number;
+		state: string;
+		mood: OsHeadMood;
+		visible: boolean;
+	} | null>(null);
+
+	let viewportEl: HTMLDivElement | undefined;
+	let canvasEl: HTMLCanvasElement | undefined;
+
+	// Imperative hooks into the mounted Three.js scene
+	let syncNodesFn: (() => void) | undefined;
+	let syncConnectionsFn: (() => void) | undefined;
+	let syncPaletteFn: (() => void) | undefined;
+	let syncGlobeFeedsFn: (() => void) | undefined;
+	let syncReaderFeedsFn: (() => void) | undefined;
+	let spawnBeamsFn: ((beams: ConstructionBeamEvent[]) => void) | undefined;
+	let spawnUplinksFn: ((uplinks: UplinkBeamEvent[]) => void) | undefined;
+	let spawnDelegationsFn: ((beams: DelegationBeamEvent[]) => void) | undefined;
+	let directorFrameFn: ((beat: DirectorBeat) => void) | undefined;
+	let runEffectFn: ((cmd: EffectCommand) => void) | undefined;
+	let firePacketFn: ((cmd: PacketCommand) => void) | undefined;
+	let pulseEdgeFn: ((edgeId: string) => void) | undefined;
+	let syncHighlightsFn: (() => void) | undefined;
+	let startPortDragFn:
+		| ((port: PortRef, clientX: number, clientY: number) => void)
+		| undefined;
+	let flyPresetFn:
+		| ((preset: "overview" | "focus" | "top" | "low", nodeId?: string) => void)
+		| undefined;
+	let diveIntoGlobeFn: ((nodeId: string) => void) | undefined;
+
+	const goToPreset = (
+		preset: "overview" | "focus" | "top" | "low",
+		nodeId?: string,
+	) => {
+		setCameraMode(preset);
+		flyPresetFn?.(preset, nodeId);
+	};
+
+	const allRenderNodes = () => [
+		...props.nodes,
+		...(props.ghostProposal?.nodes ?? []),
+	];
+
+	const allRenderEdges = () => [
+		...props.connections,
+		...(props.ghostProposal?.edges ?? []),
+	];
+
+	const occupiedCells = () => {
+		const set = new Set<string>();
+		for (const n of allRenderNodes()) {
+			if (n.id === props.movingNodeId) continue;
+			set.add(cellKey(n.grid[0], n.grid[1]));
+		}
+		return set;
+	};
+
+	// Reactive bridges into Three.js
+	let lastConduitTopoSig = "";
+	const computeConduitTopoSig = () => {
+		const nodeSig = allRenderNodes()
+			.map(
+				(n) =>
+					`${n.id}:${n.grid[0]},${n.grid[1]}:${n.turn}:${n.typeIndex}:${n.specialKind ?? ""}:${n.agentPresetId ?? ""}:${n.isGhost ? 1 : 0}`,
+			)
+			.join("|");
+		const edgeSig = allRenderEdges()
+			.map(
+				(e) =>
+					`${e.id}:${e.fromNode}:${e.fromPort}->${e.toNode}:${e.toPort}:${e.contract}:${e.isGhost ? 1 : 0}`,
+			)
+			.join("|");
+		return `${nodeSig}#${edgeSig}`;
+	};
+
+	createEffect(() => {
+		for (const n of allRenderNodes()) {
+			void n.typeIndex;
+			void n.stateIndex;
+			void n.turn;
+			void n.grid[0];
+			void n.grid[1];
+			void n.agentPresetId;
+			void n.specialKind;
+			void n.isGhost;
+			void n.runtimeState.status;
+			void n.config.focusLng;
+			void n.config.readerStoryIndex;
+		}
+		try {
+			syncNodesFn?.();
+			const topoSig = computeConduitTopoSig();
+			if (topoSig !== lastConduitTopoSig) {
+				lastConduitTopoSig = topoSig;
+				syncConnectionsFn?.();
+			}
+		} catch (err) {
+			console.error("[IsometricGrid] syncNodes effect error:", err);
+		}
+	});
+
+	createEffect(() => {
+		for (const c of allRenderEdges()) {
+			void c.id;
+			void c.isGhost;
+		}
+		try {
+			const topoSig = computeConduitTopoSig();
+			if (topoSig !== lastConduitTopoSig) {
+				lastConduitTopoSig = topoSig;
+				syncConnectionsFn?.();
+			}
+		} catch (err) {
+			console.error("[IsometricGrid] syncConnections effect error:", err);
+		}
+	});
+
+	createEffect(() => {
+		void props.geoEntitiesByGlobe;
+		void props.geoAlertsByGlobe;
+		syncGlobeFeedsFn?.();
+	});
+
+	createEffect(() => {
+		void props.intelByReader;
+		syncReaderFeedsFn?.();
+	});
+
+	createEffect(() => {
+		const beams = props.constructionBeams;
+		if (beams && beams.length > 0) spawnBeamsFn?.(beams);
+	});
+
+	createEffect(() => {
+		const uplinks = props.uplinkBeams;
+		if (uplinks && uplinks.length > 0) spawnUplinksFn?.(uplinks);
+	});
+
+	createEffect(() => {
+		const delegations = props.delegationBeams;
+		if (delegations && delegations.length > 0) {
+			spawnDelegationsFn?.(delegations);
+		}
+	});
+
+	createEffect(() => {
+		const beat = props.directorBeat;
+		if (beat && props.cinemaCam !== false) directorFrameFn?.(beat);
+	});
+
+	createEffect(() => {
+		void props.hoveredPort;
+		void props.wiringFrom;
+		void props.edgeCountsById;
+		void selectedConduitId();
+		syncHighlightsFn?.();
+	});
+
+	createEffect(() => {
+		const cmd = props.effectCommand;
+		if (cmd && cmd.seq > 0) runEffectFn?.(cmd);
+	});
+
+	createEffect(() => {
+		const cmd = props.packetCommand;
+		if (cmd && cmd.seq > 0) firePacketFn?.(cmd);
+	});
+
+	createEffect(() => {
+		const cmd = props.edgePulseCommand;
+		if (cmd && cmd.seq > 0) pulseEdgeFn?.(cmd.edgeId);
+	});
+
+	createEffect(() => {
+		const seq = props.returnFromGlobeSeq;
+		if (seq && seq > 0) goToPreset("overview");
+	});
+
+	createEffect(() => {
+		mode();
+		contrast();
+		syncPaletteFn?.();
+	});
+
+	onMount(() => {
+		if (!viewportEl || !canvasEl) return;
+
+		let renderer: THREE.WebGLRenderer;
+		try {
+			renderer = new THREE.WebGLRenderer({
+				canvas: canvasEl,
+				antialias: true,
+				alpha: true,
+			});
+		} catch {
+			setWebglFailed(true);
+			return;
+		}
+
+		renderer.setClearColor(0x000000, 0);
+		renderer.shadowMap.enabled = true;
+		renderer.shadowMap.type = THREE.PCFShadowMap;
+		renderer.toneMapping = THREE.ACESFilmicToneMapping;
+		renderer.toneMappingExposure = 1.08;
+
+		const scene = new THREE.Scene();
+		const world = new THREE.Group();
+		scene.add(world);
+
+		const pmrem = new THREE.PMREMGenerator(renderer);
+		const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+		scene.environment = envTex;
+		scene.environmentIntensity = 0.68;
+
+		const camera = new THREE.PerspectiveCamera(36, 1, 0.2, 220);
+		camera.position.set(16.5, 15.2, 19.2);
+
+		const controls = new OrbitControls(camera, canvasEl);
+		controls.target.set(0, 0.6, 0);
+		controls.enableDamping = true;
+		controls.dampingFactor = 0.065;
+		controls.rotateSpeed = 0.72;
+		controls.zoomSpeed = 0.92;
+		controls.panSpeed = 0.8;
+		controls.screenSpacePanning = false;
+		controls.minDistance = 4.2;
+		controls.maxDistance = 48;
+		controls.minPolarAngle = 0.14;
+		controls.maxPolarAngle = Math.PI / 2 - 0.06;
+		controls.update();
+
+		const hemi = new THREE.HemisphereLight(
+			config.lights.hemi.sky,
+			config.lights.hemi.ground,
+			1.18,
+		);
+		const sun = new THREE.DirectionalLight("#FFF8F0", 2.08);
+		sun.position.set(12, 24, 16);
+		sun.castShadow = true;
+		sun.shadow.mapSize.set(2048, 2048);
+		sun.shadow.camera.left = -22;
+		sun.shadow.camera.right = 22;
+		sun.shadow.camera.top = 22;
+		sun.shadow.camera.bottom = -22;
+		sun.shadow.camera.near = 0.5;
+		sun.shadow.camera.far = 65;
+		sun.shadow.bias = -0.0005;
+		sun.shadow.normalBias = 0.02;
+
+		const rim = new THREE.DirectionalLight("#9DB8FF", 0.72);
+		rim.position.set(-16, 10, -14);
+
+		// Dynamic Mood Spotlight — glides over active acting robots & shifts hue with OS cognitive state
+		const moodLight = new THREE.PointLight("#818CF8", 1.2, 22, 1.6);
+		moodLight.position.set(0, 5.2, 0);
+		const moodTargetPos = new THREE.Vector3(0, 5.2, 0);
+		const moodTargetColor = new THREE.Color("#818CF8");
+		let moodTargetIntensity = 0.85;
+		scene.add(hemi, sun, rim, moodLight);
+
+		// 5x5 Interactive Architectural Build Plate + Sculpted Tabletop Pedestal
+		const PLATE_SPAN = (GRID_HALF * 2 + 1) * GRID_STEP + 1.4;
+		const floorGeo = new THREE.BoxGeometry(PLATE_SPAN, 0.28, PLATE_SPAN);
+		const floorMat = new THREE.MeshStandardMaterial({
+			color: 0x161b26,
+			roughness: 0.84,
+			metalness: 0.06,
+		});
+		const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+		floorMesh.position.y = -0.15;
+		floorMesh.receiveShadow = true;
+		world.add(floorMesh);
+
+		const pedestalGeo = new THREE.BoxGeometry(
+			PLATE_SPAN + 1.5,
+			0.44,
+			PLATE_SPAN + 1.5,
+		);
+		const pedestalMat = new THREE.MeshStandardMaterial({
+			color: 0x0c1018,
+			roughness: 0.72,
+			metalness: 0.28,
+		});
+		const pedestalMesh = new THREE.Mesh(pedestalGeo, pedestalMat);
+		pedestalMesh.position.y = -0.52;
+		pedestalMesh.receiveShadow = true;
+		world.add(pedestalMesh);
+
+		const rimGeo = new THREE.EdgesGeometry(
+			new THREE.BoxGeometry(PLATE_SPAN + 0.06, 0.29, PLATE_SPAN + 0.06),
+		);
+		const rimMat = new THREE.LineBasicMaterial({
+			color: 0x5c72a8,
+			transparent: true,
+			opacity: 0.42,
+		});
+		const rimLine = new THREE.LineSegments(rimGeo, rimMat);
+		rimLine.position.y = -0.145;
+		world.add(rimLine);
+
+		// Four crisp illuminated corner telemetry markers on the platform corners
+		const cornerHalf = PLATE_SPAN * 0.5 - 0.18;
+		const cornerBracketGeo = new THREE.BoxGeometry(0.95, 0.04, 0.09);
+		const cornerBracketMat = new THREE.MeshBasicMaterial({
+			color: 0x6384ff,
+			transparent: true,
+			opacity: 0.62,
+		});
+		const cornerSigns: Array<[number, number]> = [
+			[-1, -1],
+			[1, -1],
+			[1, 1],
+			[-1, 1],
+		];
+		for (const [sx, sz] of cornerSigns) {
+			const barX = new THREE.Mesh(cornerBracketGeo, cornerBracketMat);
+			barX.position.set(sx * (cornerHalf - 0.42), 0.015, sz * cornerHalf);
+			const barZ = new THREE.Mesh(cornerBracketGeo, cornerBracketMat);
+			barZ.rotation.y = Math.PI / 2;
+			barZ.position.set(sx * cornerHalf, 0.015, sz * (cornerHalf - 0.42));
+			world.add(barX, barZ);
+		}
+
+		// Wide concentric orbital radar rings framing the floating diorama in spatial void
+		const radarRingAGeo = new THREE.RingGeometry(
+			PLATE_SPAN * 0.75,
+			PLATE_SPAN * 0.754,
+			96,
+		);
+		const radarRingAMat = new THREE.MeshBasicMaterial({
+			color: 0x5b76b8,
+			transparent: true,
+			opacity: 0.18,
+			side: THREE.DoubleSide,
+		});
+		const radarRingA = new THREE.Mesh(radarRingAGeo, radarRingAMat);
+		radarRingA.rotation.x = -Math.PI / 2;
+		radarRingA.position.y = -0.45;
+		world.add(radarRingA);
+
+		const radarRingBGeo = new THREE.RingGeometry(
+			PLATE_SPAN * 0.92,
+			PLATE_SPAN * 0.923,
+			128,
+		);
+		const radarRingBMat = new THREE.MeshBasicMaterial({
+			color: 0x38bdf8,
+			transparent: true,
+			opacity: 0.12,
+			side: THREE.DoubleSide,
+		});
+		const radarRingB = new THREE.Mesh(radarRingBGeo, radarRingBMat);
+		radarRingB.rotation.x = -Math.PI / 2;
+		radarRingB.position.y = -0.7;
+		world.add(radarRingB);
+
+		// Drifting atmospheric orbital motes for cinema depth & parallax
+		const MOTE_COUNT = 160;
+		const motePositions = new Float32Array(MOTE_COUNT * 3);
+		for (let i = 0; i < MOTE_COUNT; i++) {
+			const angle = (i / MOTE_COUNT) * Math.PI * 2 + ((i * 1.618033) % 1);
+			const radius = 10.5 + ((i * 7.31) % 21);
+			const y = -1.2 + ((i * 3.17) % 15.5);
+			motePositions[i * 3] = Math.cos(angle) * radius;
+			motePositions[i * 3 + 1] = y;
+			motePositions[i * 3 + 2] = Math.sin(angle) * radius;
+		}
+		const motesGeo = new THREE.BufferGeometry();
+		motesGeo.setAttribute(
+			"position",
+			new THREE.BufferAttribute(motePositions, 3),
+		);
+		const motesMat = new THREE.PointsMaterial({
+			color: 0x7dd3fc,
+			size: 0.16,
+			transparent: true,
+			opacity: 0.42,
+			sizeAttenuation: true,
+			depthWrite: false,
+		});
+		const motesPoints = new THREE.Points(motesGeo, motesMat);
+		world.add(motesPoints);
+
+		// Floating Point-Cloud Master OS Head (ARKit-rigged facecap.glb, commanding scale,
+		// inner depth occlusion, volumetric projection cone & 3D Neural Thought Tree)
+		const masterHead = createMasterOsHead(renderer);
+		masterHead.root.position.set(0, 5.1, -3.5);
+		world.add(masterHead.root);
+		const headLookTarget = new THREE.Vector3();
+		const headHudAnchor = new THREE.Vector3();
+		let lastMasterHudSig = "";
+		const defaultLips: LipSyncMetrics = {
+			rms: 0,
+			low: 0,
+			mid: 0,
+			high: 0,
+			speaking: false,
+			alertSpeaking: false,
+			micLevel: 0,
+		};
+
+		// Post-processing: carefully tuned UnrealBloomPass so emissive particles,
+		// thought filaments, and active node accents glow without washing out UI labels
+		const composerTarget = new THREE.WebGLRenderTarget(1, 1, {
+			type: THREE.HalfFloatType,
+			samples: 0,
+		});
+		const composer = new EffectComposer(renderer, composerTarget);
+		const renderPass = new RenderPass(scene, camera);
+		renderPass.clearAlpha = 0;
+		const bloomPass = new UnrealBloomPass(
+			new THREE.Vector2(1, 1),
+			0.36, // strength
+			0.52, // radius
+			0.44, // threshold
+		);
+		const outputPass = new OutputPass();
+		composer.addPass(renderPass);
+		composer.addPass(bloomPass);
+		composer.addPass(outputPass);
+
+		const slotBorderMat = new THREE.LineBasicMaterial({
+			color: 0x4b5770,
+			transparent: true,
+			opacity: 0.32,
+		});
+		const slotGeo = new THREE.EdgesGeometry(
+			new THREE.BoxGeometry(
+				config.plinth.size + 0.16,
+				0.01,
+				config.plinth.size + 0.16,
+			),
+		);
+		for (let gx = -GRID_HALF; gx <= GRID_HALF; gx++) {
+			for (let gz = -GRID_HALF; gz <= GRID_HALF; gz++) {
+				const slotLine = new THREE.LineSegments(slotGeo, slotBorderMat);
+				slotLine.position.set(gx * GRID_STEP, 0.006, gz * GRID_STEP);
+				world.add(slotLine);
+			}
+		}
+
+		// Live 3D Placement / Move Ghost Reticle
+		const ghostGroup = new THREE.Group();
+		ghostGroup.visible = false;
+		const ghostPlinthMat = new THREE.MeshStandardMaterial({
+			color: 0x2fd38a,
+			emissive: 0x2fd38a,
+			emissiveIntensity: 0.45,
+			transparent: true,
+			opacity: 0.3,
+			roughness: 0.3,
+		});
+		const ghostPlinth = new THREE.Mesh(
+			new THREE.BoxGeometry(
+				config.plinth.size,
+				config.plinth.height,
+				config.plinth.size,
+			),
+			ghostPlinthMat,
+		);
+		ghostPlinth.position.y = config.plinth.height / 2;
+		ghostGroup.add(ghostPlinth);
+
+		const ghostWireMat = new THREE.LineBasicMaterial({ color: 0x2fd38a });
+		const ghostWire = new THREE.LineSegments(
+			new THREE.EdgesGeometry(
+				new THREE.BoxGeometry(
+					config.plinth.size + 0.08,
+					1.5,
+					config.plinth.size + 0.08,
+				),
+			),
+			ghostWireMat,
+		);
+		ghostWire.position.y = 0.76;
+		ghostGroup.add(ghostWire);
+
+		const inArrow = new THREE.Mesh(
+			new THREE.ConeGeometry(0.18, 0.36, 4),
+			new THREE.MeshBasicMaterial({ color: 0xfbfaf7 }),
+		);
+		inArrow.position.set(0, PORT_Y, PLINTH_HALF + 0.34);
+		inArrow.rotation.x = -Math.PI / 2;
+		ghostGroup.add(inArrow);
+
+		const outArrow = new THREE.Mesh(
+			new THREE.ConeGeometry(0.18, 0.36, 4),
+			new THREE.MeshBasicMaterial({ color: 0xffb547 }),
+		);
+		outArrow.position.set(PLINTH_HALF + 0.34, PORT_Y, 0);
+		outArrow.rotation.z = -Math.PI / 2;
+		ghostGroup.add(outArrow);
+		world.add(ghostGroup);
+
+		const hoverCellMat = new THREE.LineBasicMaterial({
+			color: 0x7aa2ff,
+			transparent: true,
+			opacity: 0.75,
+		});
+		const hoverCellMesh = new THREE.LineSegments(slotGeo, hoverCellMat);
+		hoverCellMesh.visible = false;
+		hoverCellMesh.position.y = 0.014;
+		world.add(hoverCellMesh);
+
+		// Live Drag-to-Connect Preview Wire
+		const dragWireMat = new THREE.MeshStandardMaterial({
+			color: 0x43b8ff,
+			emissive: 0x43b8ff,
+			emissiveIntensity: 1.15,
+			roughness: 0.25,
+			transparent: true,
+			opacity: 0.92,
+		});
+		let dragWireMesh: THREE.Mesh | null = null;
+
+		const reducedMotion = window.matchMedia(
+			"(prefers-reduced-motion: reduce)",
+		).matches;
+
+		interface NodeRig {
+			node: GraphNode;
+			holder: THREE.Group;
+			model: SpatialNodeBuiltModel;
+			ringMat: THREE.MeshBasicMaterial;
+			haloMesh: THREE.Mesh;
+			haloMat: THREE.MeshBasicMaterial;
+			holoScreen?: NodeHoloScreenHandle;
+			typeIndex: number;
+			turn: number;
+			agentPresetId?: string;
+			specialKind?: SpecialNodeKind;
+			isGhost: boolean;
+			lastStatus: RuntimeStatus;
+			desiredFacingOffset: number;
+			currentFacingOffset: number;
+			facingHoldUntil: number;
+		}
+
+		const rigs = new Map<string, NodeRig>();
+		const conduitsGroup = new THREE.Group();
+		const beamsGroup = new THREE.Group();
+		world.add(conduitsGroup, beamsGroup);
+
+		interface ConduitRig {
+			conn: GraphEdge;
+			curve: THREE.CurvePath<THREE.Vector3>;
+			tube: THREE.Mesh;
+			tubeMat: THREE.MeshStandardMaterial;
+			ambientPacket: THREE.Mesh;
+			ambientT: number;
+			speed: number;
+			outPort: BuiltPort;
+			inPort: BuiltPort;
+		}
+
+		interface BurstPacket {
+			mesh: THREE.Mesh;
+			mat: THREE.MeshStandardMaterial;
+			conduit: ConduitRig;
+			t: number;
+			delay: number;
+		}
+
+		interface ActiveBeam {
+			id: string;
+			tube: THREE.Mesh;
+			orb: THREE.Mesh;
+			curve: THREE.QuadraticBezierCurve3;
+			mat: THREE.MeshBasicMaterial;
+			orbMat: THREE.MeshBasicMaterial;
+			age: number;
+			duration: number;
+		}
+
+		const channelRouter = new ChannelRouter(GRID_HALF, GRID_STEP);
+		let conduitRigs: ConduitRig[] = [];
+		const burstPackets: BurstPacket[] = [];
+		const activeBeams: ActiveBeam[] = [];
+		const seenBeamIds = new Set<string>();
+		const seenDelegationIds = new Set<string>();
+		const activeDelegations: Array<{
+			tube: THREE.Mesh;
+			orbA: THREE.Mesh;
+			orbB: THREE.Mesh;
+			curve: THREE.QuadraticBezierCurve3;
+			mat: THREE.MeshBasicMaterial;
+			orbMat: THREE.MeshBasicMaterial;
+			age: number;
+			duration: number;
+		}> = [];
+		const activeMatCages: Array<{
+			mesh: THREE.LineSegments;
+			mat: THREE.LineBasicMaterial;
+			age: number;
+			duration: number;
+		}> = [];
+		let hasInitialSynced = false;
+		const packetGeo = new THREE.BoxGeometry(0.18, 0.14, 0.18);
+		const haloGeo = new THREE.TorusGeometry(1.18, 0.032, 8, 48);
+		const matCageGeo = new THREE.EdgesGeometry(
+			new THREE.BoxGeometry(
+				config.plinth.size + 0.28,
+				2.35,
+				config.plinth.size + 0.28,
+			),
+		);
+
+		const spawnMatCageAt = (gx: number, gz: number, color: string) => {
+			if (reducedMotion) return;
+			const mat = new THREE.LineBasicMaterial({
+				color,
+				transparent: true,
+				opacity: 0.92,
+			});
+			const mesh = new THREE.LineSegments(matCageGeo, mat);
+			mesh.position.set(gx * GRID_STEP, 1.2, gz * GRID_STEP);
+			beamsGroup.add(mesh);
+			activeMatCages.push({ mesh, mat, age: 0, duration: 0.92 });
+		};
+
+		const aimRobotToward = (
+			rig: NodeRig | undefined,
+			targetX: number,
+			targetZ: number,
+			holdMs = 3400,
+		) => {
+			if (!rig || !rig.node.agentPresetId) return;
+			const dx = targetX - rig.holder.position.x;
+			const dz = targetZ - rig.holder.position.z;
+			if (Math.hypot(dx, dz) < 0.2) return;
+			const worldAngle = Math.atan2(dx, dz);
+			const baseAngle = rig.turn * (Math.PI / 2);
+			const rel =
+				((((worldAngle - baseAngle) % (Math.PI * 2)) + Math.PI * 3) %
+					(Math.PI * 2)) -
+				Math.PI;
+			rig.desiredFacingOffset = rel;
+			rig.facingHoldUntil = performance.now() + holdMs;
+		};
+
+		const tagNodeId = (obj: THREE.Object3D, nodeId: string) => {
+			obj.traverse((child) => {
+				child.userData.nodeId = nodeId;
+			});
+		};
+
+		const applyGhostMaterial = (root: THREE.Object3D) => {
+			const ghostMat = new THREE.MeshStandardMaterial({
+				color: 0x38bdf8,
+				emissive: 0x38bdf8,
+				emissiveIntensity: 0.55,
+				transparent: true,
+				opacity: 0.36,
+				wireframe: false,
+				roughness: 0.25,
+				depthWrite: false,
+			});
+			root.traverse((o) => {
+				if ((o as THREE.Mesh).isMesh) {
+					const m = o as THREE.Mesh;
+					m.material = ghostMat;
+					m.castShadow = false;
+				}
+			});
+		};
+
+		const mountModelIntoHolder = (
+			node: GraphNode,
+			holder: THREE.Group,
+			animateSwap: boolean,
+		): SpatialNodeBuiltModel => {
+			const comp = getComponent(node.componentId);
+			const pal = node.specialKind
+				? {
+						body: SPECIAL_NODES[node.specialKind].swatch,
+						deep: paletteOf(comp.cat).deep,
+						accent: SPECIAL_NODES[node.specialKind].accent,
+					}
+				: paletteOf(comp.cat);
+
+			let model: SpatialNodeBuiltModel;
+			if (node.specialKind === "world-globe") {
+				model = buildGlobeNodeModel();
+			} else if (node.specialKind === "intel-reader-display") {
+				model = buildReaderNodeModel();
+			} else if (node.agentPresetId) {
+				const portSpecs = getNodePorts(node);
+				model = buildAgentModel(
+					node.agentPresetId,
+					pal,
+					portSpecs.inputs,
+					portSpecs.outputs,
+				);
+			} else if (node.specialKind) {
+				// Build original 3D component chassis with specialized typed ports
+				const spec = SPECIAL_NODES[node.specialKind];
+				const patchedComp = {
+					...comp,
+					inputs: spec.inputs.map((p) => ({
+						name: p.name,
+						note: p.note,
+						via: p.via,
+					})),
+					outputs: spec.outputs.map((p) => ({
+						name: p.name,
+						note: p.note,
+						via: p.via,
+					})),
+				};
+				model = buildModel(patchedComp, node.typeIndex, pal);
+			} else {
+				model = buildModel(comp, node.typeIndex, pal);
+			}
+
+			model.root.rotation.y = node.turn * (Math.PI / 2);
+			if (node.isGhost) {
+				applyGhostMaterial(model.root);
+			}
+			tagNodeId(model.root, node.id);
+			holder.add(model.root);
+			applyState(
+				model,
+				runtimeStatusToLevel(node.runtimeState.status),
+				reducedMotion,
+			);
+			if (animateSwap) swapIn(model, reducedMotion);
+			return model;
+		};
+
+		const syncNodes = () => {
+			const list = allRenderNodes();
+			const liveIds = new Set(list.map((n) => n.id));
+			for (const [id, rig] of rigs.entries()) {
+				if (!liveIds.has(id)) {
+					disposeModel(rig.model);
+					rig.holoScreen?.dispose();
+					rig.haloMat.dispose();
+					rig.ringMat.dispose();
+					world.remove(rig.holder);
+					rigs.delete(id);
+				}
+			}
+
+			for (const node of list) {
+				const existing = rigs.get(node.id);
+				const gx = Number.isFinite(node.grid[0]) ? node.grid[0] : 0;
+				const gz = Number.isFinite(node.grid[1]) ? node.grid[1] : 0;
+				const wx = gx * GRID_STEP;
+				const wz = gz * GRID_STEP;
+
+				try {
+					if (!existing) {
+						const holder = new THREE.Group();
+						holder.position.set(wx, 0, wz);
+
+						const comp = getComponent(node.componentId);
+						const accentColor =
+							node.specialKind && node.specialKind in SPECIAL_NODES
+								? SPECIAL_NODES[node.specialKind].accent
+								: paletteOf(comp.cat).accent;
+
+						const ringMat = new THREE.MeshBasicMaterial({
+							color: new THREE.Color(node.isGhost ? "#38BDF8" : accentColor),
+							transparent: true,
+							opacity: node.isGhost ? 0.65 : 0,
+						});
+						const ring = new THREE.Mesh(
+							new THREE.RingGeometry(PLINTH_HALF * 1.44, PLINTH_HALF * 1.54, 4),
+							ringMat,
+						);
+						ring.rotation.x = -Math.PI / 2;
+						ring.rotation.z = Math.PI / 4;
+						ring.position.y = 0.018;
+						holder.add(ring);
+
+						// Diegetic orbital activity halo (visible whenever status !== idle)
+						const haloMat = new THREE.MeshBasicMaterial({
+							color: 0x38bdf8,
+							transparent: true,
+							opacity: 0,
+						});
+						const haloMesh = new THREE.Mesh(haloGeo, haloMat);
+						haloMesh.rotation.x = Math.PI / 2;
+						haloMesh.position.y = 1.1;
+						holder.add(haloMesh);
+
+						const model = mountModelIntoHolder(node, holder, true);
+						if (hasInitialSynced && !reducedMotion) {
+							spawnMatCageAt(gx, gz, node.isGhost ? "#38BDF8" : accentColor);
+							gsap.fromTo(
+								model.root.scale,
+								{ x: 0.12, y: 0.12, z: 0.12 },
+								{
+									x: 1,
+									y: 1,
+									z: 1,
+									duration: 0.62,
+									ease: "back.out(1.45)",
+								},
+							);
+						}
+						const holoScreen =
+							!node.isGhost && node.specialKind !== "intel-reader-display"
+								? createNodeHoloScreen(PLINTH_HALF)
+								: undefined;
+						if (holoScreen) holder.add(holoScreen.group);
+
+						world.add(holder);
+						rigs.set(node.id, {
+							node,
+							holder,
+							model,
+							ringMat,
+							haloMesh,
+							haloMat,
+							holoScreen,
+							typeIndex: node.typeIndex,
+							turn: node.turn,
+							agentPresetId: node.agentPresetId,
+							specialKind: node.specialKind,
+							isGhost: Boolean(node.isGhost),
+							lastStatus: node.runtimeState.status,
+							desiredFacingOffset: 0,
+							currentFacingOffset: 0,
+							facingHoldUntil: 0,
+						});
+					} else {
+						existing.node = node;
+						existing.holder.position.set(wx, existing.holder.position.y, wz);
+
+						const needsRebuild =
+							existing.typeIndex !== node.typeIndex ||
+							existing.agentPresetId !== node.agentPresetId ||
+							existing.specialKind !== node.specialKind ||
+							existing.isGhost !== Boolean(node.isGhost);
+
+						if (needsRebuild) {
+							disposeModel(existing.model);
+							existing.model = mountModelIntoHolder(
+								node,
+								existing.holder,
+								true,
+							);
+							existing.typeIndex = node.typeIndex;
+							existing.turn = node.turn;
+							existing.agentPresetId = node.agentPresetId;
+							existing.specialKind = node.specialKind;
+							existing.isGhost = Boolean(node.isGhost);
+							existing.lastStatus = node.runtimeState.status;
+						} else {
+							if (existing.lastStatus !== node.runtimeState.status) {
+								applyState(
+									existing.model,
+									runtimeStatusToLevel(node.runtimeState.status),
+									reducedMotion,
+								);
+								existing.lastStatus = node.runtimeState.status;
+							}
+							if (existing.turn !== node.turn) {
+								existing.model.root.rotation.y = node.turn * (Math.PI / 2);
+								existing.turn = node.turn;
+							}
+						}
+					}
+				} catch (err) {
+					console.error(
+						`[IsometricGrid] Failed syncing 3D node "${node.id}" (${node.componentId}):`,
+						err,
+					);
+				}
+			}
+
+			syncPalette();
+			syncGlobeFeeds();
+			syncReaderFeeds();
+			hasInitialSynced = true;
+		};
+
+		const syncReaderFeeds = () => {
+			const map = props.intelByReader ?? {};
+			for (const rig of rigs.values()) {
+				if (
+					rig.node.specialKind === "intel-reader-display" &&
+					rig.model.updateReaderData
+				) {
+					rig.model.updateReaderData(
+						map[rig.node.id] ?? [],
+						rig.node.config.readerStoryIndex ?? 0,
+					);
+				}
+			}
+		};
+
+		const syncGlobeFeeds = () => {
+			const entMap = props.geoEntitiesByGlobe ?? {};
+			const alertMap = props.geoAlertsByGlobe ?? {};
+			for (const rig of rigs.values()) {
+				if (
+					rig.node.specialKind === "world-globe" &&
+					rig.model.updateGlobeData
+				) {
+					rig.model.updateGlobeData(
+						entMap[rig.node.id] ?? [],
+						alertMap[rig.node.id] ?? [],
+						rig.node.config.focusLng,
+					);
+				}
+			}
+		};
+
+		const seenUplinkIds = new Set<string>();
+		const activeShockwaves: Array<{
+			ring: THREE.Mesh;
+			mat: THREE.MeshBasicMaterial;
+			age: number;
+			duration: number;
+		}> = [];
+		const activeUplinks: Array<{
+			group: THREE.Group;
+			spireMat: THREE.MeshBasicMaterial;
+			rings: Array<{
+				mesh: THREE.Mesh;
+				mat: THREE.MeshBasicMaterial;
+				offset: number;
+			}>;
+			age: number;
+			duration: number;
+		}> = [];
+
+		// Live AI Inference Tether (shimmers between wired AI Model plinth and thinking robot)
+		let tetherMesh: THREE.Mesh | null = null;
+		let tetherMat: THREE.MeshBasicMaterial | null = null;
+		let tetherKey = "";
+		const clearTether = () => {
+			if (tetherMesh) {
+				beamsGroup.remove(tetherMesh);
+				tetherMesh.geometry.dispose();
+				tetherMat?.dispose();
+				tetherMesh = null;
+				tetherMat = null;
+				tetherKey = "";
+			}
+		};
+
+		const spawnShockwaveAt = (gx: number, gz: number, color: string) => {
+			const mat = new THREE.MeshBasicMaterial({
+				color,
+				transparent: true,
+				opacity: 0.9,
+				side: THREE.DoubleSide,
+			});
+			const ring = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.62, 36), mat);
+			ring.rotation.x = -Math.PI / 2;
+			ring.position.set(gx * GRID_STEP, 0.06, gz * GRID_STEP);
+			beamsGroup.add(ring);
+			activeShockwaves.push({ ring, mat, age: 0, duration: 1.1 });
+		};
+
+		const spawnUplinks = (uplinks: UplinkBeamEvent[]) => {
+			for (const u of uplinks) {
+				if (seenUplinkIds.has(u.id)) continue;
+				seenUplinkIds.add(u.id);
+				const rig = rigs.get(u.nodeId);
+				const origin = rig
+					? new THREE.Vector3(
+							rig.holder.position.x,
+							rig.model.extent.y1 + 0.15,
+							rig.holder.position.z,
+						)
+					: new THREE.Vector3(0, 2.2, 0);
+
+				const group = new THREE.Group();
+				group.position.copy(origin);
+				const spireMat = new THREE.MeshBasicMaterial({
+					color: u.color,
+					transparent: true,
+					opacity: 0.72,
+				});
+				const spire = new THREE.Mesh(
+					new THREE.CylinderGeometry(0.03, 0.14, 8.5, 14, 1, true),
+					spireMat,
+				);
+				spire.position.y = 4.25;
+				group.add(spire);
+
+				const rings: Array<{
+					mesh: THREE.Mesh;
+					mat: THREE.MeshBasicMaterial;
+					offset: number;
+				}> = [];
+				for (let r = 0; r < 3; r++) {
+					const rMat = new THREE.MeshBasicMaterial({
+						color: u.color,
+						transparent: true,
+						opacity: 0.85,
+					});
+					const rMesh = new THREE.Mesh(
+						new THREE.TorusGeometry(0.45, 0.032, 10, 32),
+						rMat,
+					);
+					rMesh.rotation.x = Math.PI / 2;
+					group.add(rMesh);
+					rings.push({ mesh: rMesh, mat: rMat, offset: r * 0.28 });
+				}
+
+				beamsGroup.add(group);
+				activeUplinks.push({
+					group,
+					spireMat,
+					rings,
+					age: 0,
+					duration: 2.3,
+				});
+			}
+		};
+
+		const spawnBeams = (beams: ConstructionBeamEvent[]) => {
+			for (const b of beams) {
+				if (seenBeamIds.has(b.id)) continue;
+				seenBeamIds.add(b.id);
+				spawnShockwaveAt(b.targetGrid[0], b.targetGrid[1], b.color);
+				spawnMatCageAt(b.targetGrid[0], b.targetGrid[1], b.color);
+				const fromRig = rigs.get(b.fromNodeId);
+				aimRobotToward(
+					fromRig,
+					b.targetGrid[0] * GRID_STEP,
+					b.targetGrid[1] * GRID_STEP,
+					3200,
+				);
+				const start = fromRig
+					? new THREE.Vector3(
+							fromRig.holder.position.x,
+							fromRig.model.extent.y1 + 0.3,
+							fromRig.holder.position.z,
+						)
+					: new THREE.Vector3(0, 2.2, 0);
+				const end = new THREE.Vector3(
+					b.targetGrid[0] * GRID_STEP,
+					0.4,
+					b.targetGrid[1] * GRID_STEP,
+				);
+				const mid = start
+					.clone()
+					.lerp(end, 0.5)
+					.add(new THREE.Vector3(0, 3.8, 0));
+				const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
+				const mat = new THREE.MeshBasicMaterial({
+					color: b.color,
+					transparent: true,
+					opacity: 0.9,
+				});
+				const tube = new THREE.Mesh(
+					new THREE.TubeGeometry(curve, 28, 0.055, 8, false),
+					mat,
+				);
+				const orbMat = new THREE.MeshBasicMaterial({
+					color: "#FFFFFF",
+					transparent: true,
+					opacity: 1,
+				});
+				const orb = new THREE.Mesh(
+					new THREE.SphereGeometry(0.18, 12, 10),
+					orbMat,
+				);
+				orb.position.copy(start);
+				beamsGroup.add(tube, orb);
+				activeBeams.push({
+					id: b.id,
+					tube,
+					orb,
+					curve,
+					mat,
+					orbMat,
+					age: 0,
+					duration: 1.15,
+				});
+			}
+		};
+
+		const spawnDelegations = (beams: DelegationBeamEvent[]) => {
+			for (const d of beams) {
+				if (seenDelegationIds.has(d.id)) continue;
+				seenDelegationIds.add(d.id);
+				const fromRig = rigs.get(d.fromNodeId);
+				const toRig = rigs.get(d.toNodeId);
+				if (!fromRig || !toRig) continue;
+
+				aimRobotToward(
+					fromRig,
+					toRig.holder.position.x,
+					toRig.holder.position.z,
+					3600,
+				);
+				aimRobotToward(
+					toRig,
+					fromRig.holder.position.x,
+					fromRig.holder.position.z,
+					3600,
+				);
+				spawnShockwaveAt(toRig.node.grid[0], toRig.node.grid[1], "#FBBF24");
+
+				const start = new THREE.Vector3(
+					fromRig.holder.position.x,
+					fromRig.model.extent.y1 + 0.32,
+					fromRig.holder.position.z,
+				);
+				const end = new THREE.Vector3(
+					toRig.holder.position.x,
+					toRig.model.extent.y1 + 0.32,
+					toRig.holder.position.z,
+				);
+				const mid = start
+					.clone()
+					.lerp(end, 0.5)
+					.add(new THREE.Vector3(0, 4.4, 0));
+				const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
+				const mat = new THREE.MeshBasicMaterial({
+					color: "#FBBF24",
+					transparent: true,
+					opacity: 0.92,
+				});
+				const tube = new THREE.Mesh(
+					new THREE.TubeGeometry(curve, 32, 0.06, 8, false),
+					mat,
+				);
+				const orbMat = new THREE.MeshBasicMaterial({
+					color: "#FEF3C7",
+					transparent: true,
+					opacity: 1,
+				});
+				const orbA = new THREE.Mesh(
+					new THREE.SphereGeometry(0.2, 12, 10),
+					orbMat,
+				);
+				const orbB = new THREE.Mesh(
+					new THREE.SphereGeometry(0.12, 10, 8),
+					orbMat,
+				);
+				orbA.position.copy(start);
+				orbB.position.copy(start);
+				beamsGroup.add(tube, orbA, orbB);
+				activeDelegations.push({
+					tube,
+					orbA,
+					orbB,
+					curve,
+					mat,
+					orbMat,
+					age: 0,
+					duration: 1.65,
+				});
+			}
+		};
+
+		const portInWorldGroup = (rig: NodeRig, port: BuiltPort) => {
+			const rotY = rig.model.root.rotation.y;
+			const quat = new THREE.Quaternion().setFromAxisAngle(
+				new THREE.Vector3(0, 1, 0),
+				rotY,
+			);
+			const pos = port.pos
+				.clone()
+				.applyQuaternion(quat)
+				.add(
+					new THREE.Vector3(rig.holder.position.x, 0, rig.holder.position.z),
+				);
+			const normal = port.normal.clone().applyQuaternion(quat).normalize();
+			return { pos, normal };
+		};
+
+		const clearConduits = () => {
+			for (const c of conduitRigs) {
+				c.tube.geometry.dispose();
+				c.tubeMat.dispose();
+				(c.ambientPacket.material as THREE.Material).dispose();
+			}
+			conduitRigs = [];
+			while (conduitsGroup.children.length > 0) {
+				conduitsGroup.remove(conduitsGroup.children[0]);
+			}
+		};
+
+		const syncConnections = () => {
+			clearConduits();
+			channelRouter.resetLanes();
+
+			allRenderEdges().forEach((conn, idx) => {
+				try {
+					const fromRig = rigs.get(conn.fromNode);
+					const toRig = rigs.get(conn.toNode);
+					if (!fromRig || !toRig) return;
+
+					const outPort =
+						fromRig.model.ports.find(
+							(p) => p.dir === "out" && p.index === conn.fromPort,
+						) ?? fromRig.model.ports.find((p) => p.dir === "out");
+					const inPort =
+						toRig.model.ports.find(
+							(p) => p.dir === "in" && p.index === conn.toPort,
+						) ?? toRig.model.ports.find((p) => p.dir === "in");
+					if (!outPort || !inPort) return;
+
+					const start = portInWorldGroup(fromRig, outPort);
+					const end = portInWorldGroup(toRig, inPort);
+					const routed = channelRouter.route(
+						{
+							gx: fromRig.node.grid[0],
+							gz: fromRig.node.grid[1],
+							pos: start.pos,
+							normal: start.normal,
+						},
+						{
+							gx: toRig.node.grid[0],
+							gz: toRig.node.grid[1],
+							pos: end.pos,
+							normal: end.normal,
+						},
+					);
+
+					const segs = Math.max(
+						32,
+						Math.min(180, Math.round(routed.length * 10)),
+					);
+					const tubeGeo = new THREE.TubeGeometry(
+						routed.curve,
+						segs,
+						conn.isGhost ? 0.052 : 0.064,
+						8,
+						false,
+					);
+
+					// Cable visual color reflects contract / live data type
+					const isGeo = conn.contract === "geo_stream";
+					const isControl = conn.contract === "os_graph_control";
+					const baseColor = conn.isGhost
+						? "#38BDF8"
+						: isGeo
+							? "#2DD4BF"
+							: isControl
+								? "#FF7A45"
+								: fromRig.model.palette.body;
+					const emissiveColor = conn.isGhost
+						? "#38BDF8"
+						: isGeo
+							? "#52F2E2"
+							: isControl
+								? "#FFC845"
+								: fromRig.model.palette.accent;
+
+					const tubeMat = new THREE.MeshStandardMaterial({
+						color: baseColor,
+						emissive: emissiveColor,
+						emissiveIntensity: conn.isGhost ? 0.72 : isGeo ? 0.36 : 0.18,
+						roughness: 0.36,
+						metalness: 0.25,
+						transparent: Boolean(conn.isGhost),
+						opacity: conn.isGhost ? 0.55 : 1,
+					});
+					const tube = new THREE.Mesh(tubeGeo, tubeMat);
+					tube.castShadow = !conn.isGhost;
+					tube.receiveShadow = !conn.isGhost;
+					tube.userData.connectionId = conn.id;
+					conduitsGroup.add(tube);
+
+					const ambientMat = new THREE.MeshStandardMaterial({
+						color: emissiveColor,
+						emissive: emissiveColor,
+						emissiveIntensity: 1.5,
+						roughness: 0.2,
+					});
+					const ambientPacket = new THREE.Mesh(packetGeo, ambientMat);
+					if (conn.isGhost) ambientPacket.visible = false;
+					conduitsGroup.add(ambientPacket);
+
+					const baseSpeed = isGeo ? 3.5 : 2.3;
+					const speed = baseSpeed / Math.max(routed.length, 2);
+
+					conduitRigs.push({
+						conn,
+						curve: routed.curve,
+						tube,
+						tubeMat,
+						ambientPacket,
+						ambientT: (idx * 0.29) % 1,
+						speed,
+						outPort,
+						inPort,
+					});
+				} catch (err) {
+					console.error(
+						`[IsometricGrid] Failed routing conduit "${conn.id}":`,
+						err,
+					);
+				}
+			});
+
+			syncHighlights();
+		};
+
+		// Active 3D drag-to-connect state
+		interface ActiveWireDrag {
+			origin: PortRef;
+			startClientX: number;
+			startClientY: number;
+			isDragging: boolean;
+			snappedTarget: PortRef | null;
+			cursorWorld: THREE.Vector3;
+		}
+		let activeDrag: ActiveWireDrag | null = null;
+		let hoveredConduitId: string | null = null;
+
+		const clearDragWireMesh = () => {
+			if (dragWireMesh) {
+				world.remove(dragWireMesh);
+				dragWireMesh.geometry.dispose();
+				dragWireMesh = null;
+			}
+		};
+
+		const syncHighlights = () => {
+			const hovered = props.hoveredPort;
+			const wiring = props.wiringFrom ?? activeDrag?.origin ?? null;
+			const snapped = activeDrag?.snappedTarget ?? null;
+			const activeConduit = hoveredConduitId ?? selectedConduitId();
+
+			for (const rig of rigs.values()) {
+				for (const p of rig.model.ports) {
+					highlightPort(p, false);
+				}
+			}
+
+			const activeKeys = new Set<string>();
+			if (hovered) activeKeys.add(portKey(hovered));
+			if (wiring) activeKeys.add(portKey(wiring));
+			if (snapped) activeKeys.add(portKey(snapped));
+
+			for (const c of conduitRigs) {
+				const fromK = `${c.conn.fromNode}:out:${c.conn.fromPort}`;
+				const toK = `${c.conn.toNode}:in:${c.conn.toPort}`;
+				const linked =
+					activeKeys.has(fromK) ||
+					activeKeys.has(toK) ||
+					activeConduit === c.conn.id;
+				if (!c.conn.isGhost) {
+					const flowCount = props.edgeCountsById?.[c.conn.id] ?? 0;
+					const flowGlow =
+						flowCount > 0 ? Math.min(0.78, 0.3 + flowCount / 40) : 0;
+					c.tubeMat.emissiveIntensity = linked
+						? 1.0
+						: Math.max(
+								flowGlow,
+								c.conn.contract === "geo_stream" ? 0.36 : 0.18,
+							);
+				}
+				if (linked) {
+					highlightPort(c.outPort, true);
+					highlightPort(c.inPort, true);
+				}
+			}
+
+			for (const ref of [hovered, wiring, snapped]) {
+				if (!ref) continue;
+				const rig = rigs.get(ref.nodeId);
+				const port = rig?.model.ports.find(
+					(p) => p.dir === ref.dir && p.index === ref.index,
+				);
+				if (port) highlightPort(port, true);
+			}
+		};
+
+		const syncPalette = () => {
+			const m = mode();
+			const hc = contrast() === "high";
+			if (m === "light") {
+				floorMat.color.setHex(hc ? 0xe5e8ee : 0xd8dce5);
+				pedestalMat.color.setHex(hc ? 0xcbd2e0 : 0xbfc7d6);
+				rimMat.color.setHex(hc ? 0x2a3954 : 0x6c7c9c);
+				rimMat.opacity = hc ? 0.65 : 0.44;
+				cornerBracketMat.color.setHex(0x4f46e5);
+				cornerBracketMat.opacity = 0.58;
+				radarRingAMat.color.setHex(0x64748b);
+				radarRingAMat.opacity = 0.16;
+				radarRingBMat.color.setHex(0x0ea5e9);
+				radarRingBMat.opacity = 0.12;
+				motesMat.color.setHex(0x475569);
+				motesMat.opacity = 0.28;
+				slotBorderMat.color.setHex(hc ? 0x242b38 : 0x7b8496);
+				slotBorderMat.opacity = hc ? 0.55 : 0.35;
+				hemi.intensity = 1.45;
+				sun.intensity = 2.05;
+				for (const r of rigs.values()) {
+					if (!r.isGhost) {
+						r.model.mats.plinth.color.set(
+							hc ? "#FFFFFF" : config.palette.plinth,
+						);
+					}
+				}
+			} else if (m === "dim") {
+				floorMat.color.setHex(hc ? 0x202736 : 0x222938);
+				pedestalMat.color.setHex(hc ? 0x151b26 : 0x171d29);
+				rimMat.color.setHex(hc ? 0x8ea0c4 : 0x6277a3);
+				rimMat.opacity = hc ? 0.62 : 0.44;
+				cornerBracketMat.color.setHex(0x60a5fa);
+				cornerBracketMat.opacity = 0.62;
+				radarRingAMat.color.setHex(0x6379a8);
+				radarRingAMat.opacity = 0.18;
+				radarRingBMat.color.setHex(0x38bdf8);
+				radarRingBMat.opacity = 0.12;
+				motesMat.color.setHex(0x93c5fd);
+				motesMat.opacity = 0.38;
+				slotBorderMat.color.setHex(hc ? 0x8ea0c4 : 0x5c6a85);
+				slotBorderMat.opacity = hc ? 0.52 : 0.32;
+				hemi.intensity = 1.25;
+				sun.intensity = 1.95;
+				for (const r of rigs.values()) {
+					if (!r.isGhost) {
+						r.model.mats.plinth.color.set(hc ? "#384359" : "#2D3546");
+					}
+				}
+			} else {
+				floorMat.color.setHex(hc ? 0x0d1017 : 0x131720);
+				pedestalMat.color.setHex(hc ? 0x07090e : 0x0b0f17);
+				rimMat.color.setHex(hc ? 0x8aa2d6 : 0x4f6491);
+				rimMat.opacity = hc ? 0.64 : 0.42;
+				cornerBracketMat.color.setHex(0x38bdf8);
+				cornerBracketMat.opacity = 0.65;
+				radarRingAMat.color.setHex(0x526b9e);
+				radarRingAMat.opacity = 0.2;
+				radarRingBMat.color.setHex(0x38bdf8);
+				radarRingBMat.opacity = 0.13;
+				motesMat.color.setHex(0x7dd3fc);
+				motesMat.opacity = 0.45;
+				slotBorderMat.color.setHex(hc ? 0x8a99b8 : 0x455069);
+				slotBorderMat.opacity = hc ? 0.55 : 0.34;
+				hemi.intensity = 1.15;
+				sun.intensity = 1.95;
+				for (const r of rigs.values()) {
+					if (!r.isGhost) {
+						r.model.mats.plinth.color.set(hc ? "#242C3D" : "#1E2431");
+					}
+				}
+			}
+		};
+
+		runEffectFn = (cmd) => {
+			const rig = rigs.get(cmd.nodeId);
+			if (!rig || rig.isGhost) return;
+			runEffect(rig.model, cmd.fx, reducedMotion);
+		};
+
+		const spawnBurstOnConduit = (conduit: ConduitRig) => {
+			const count = reducedMotion ? 1 : 3;
+			for (let i = 0; i < count; i++) {
+				const mat = new THREE.MeshStandardMaterial({
+					color: "#FFFFFF",
+					emissive: conduit.tubeMat.emissive,
+					emissiveIntensity: 2.0,
+					roughness: 0.15,
+				});
+				const mesh = new THREE.Mesh(packetGeo, mat);
+				mesh.scale.setScalar(1.35);
+				mesh.visible = false;
+				conduitsGroup.add(mesh);
+				burstPackets.push({
+					mesh,
+					mat,
+					conduit,
+					t: 0,
+					delay: i * 0.14,
+				});
+			}
+		};
+
+		pulseEdgeFn = (edgeId) => {
+			const c = conduitRigs.find((x) => x.conn.id === edgeId);
+			if (c) spawnBurstOnConduit(c);
+		};
+
+		firePacketFn = (cmd) => {
+			const { nodeId, dir, index } = cmd.port;
+			const matching = conduitRigs.filter(
+				(c) =>
+					!c.conn.isGhost &&
+					((dir === "out" &&
+						c.conn.fromNode === nodeId &&
+						c.conn.fromPort === index) ||
+						(dir === "in" &&
+							c.conn.toNode === nodeId &&
+							c.conn.toPort === index)),
+			);
+
+			if (matching.length > 0) {
+				for (const conduit of matching) {
+					spawnBurstOnConduit(conduit);
+				}
+			} else {
+				const rig = rigs.get(nodeId);
+				const port = rig?.model.ports.find(
+					(p) => p.dir === dir && p.index === index,
+				);
+				if (rig && port) sendPacket(rig.model, port, reducedMotion);
+			}
+		};
+
+		syncNodesFn = syncNodes;
+		syncConnectionsFn = syncConnections;
+		syncPaletteFn = syncPalette;
+		syncGlobeFeedsFn = syncGlobeFeeds;
+		syncReaderFeedsFn = syncReaderFeeds;
+		spawnBeamsFn = spawnBeams;
+		spawnUplinksFn = spawnUplinks;
+		spawnDelegationsFn = spawnDelegations;
+		syncHighlightsFn = syncHighlights;
+
+		setRenderHook(() => {});
+		syncNodes();
+		lastConduitTopoSig = computeConduitTopoSig();
+		syncConnections();
+
+		// Smooth camera flight + instant user camera authority (Cinema Cam yields whenever user navigates)
+		let camTween: gsap.core.Timeline | null = null;
+		let userCameraOverrideUntil = 0;
+		const cancelFlight = () => {
+			camTween?.kill();
+			camTween = null;
+		};
+		const yieldCameraToUser = () => {
+			cancelFlight();
+			userCameraOverrideUntil = performance.now() + 12_000;
+		};
+		controls.addEventListener("start", yieldCameraToUser);
+
+		const flyTo = (
+			pos: THREE.Vector3,
+			target: THREE.Vector3,
+			duration = 0.85,
+			onComplete?: () => void,
+		) => {
+			cancelFlight();
+			if (reducedMotion) {
+				camera.position.copy(pos);
+				controls.target.copy(target);
+				controls.update();
+				onComplete?.();
+				return;
+			}
+			camTween = gsap
+				.timeline({
+					defaults: { duration, ease: "power3.inOut" },
+					onComplete,
+				})
+				.to(camera.position, { x: pos.x, y: pos.y, z: pos.z }, 0)
+				.to(controls.target, { x: target.x, y: target.y, z: target.z }, 0);
+		};
+
+		diveIntoGlobeFn = (nodeId) => {
+			userCameraOverrideUntil = 0;
+			const rig = rigs.get(nodeId);
+			if (!rig) {
+				props.onExpandGlobe?.(nodeId);
+				return;
+			}
+			const center = new THREE.Vector3(
+				rig.holder.position.x,
+				1.56,
+				rig.holder.position.z,
+			);
+			const dir = camera.position.clone().sub(center).normalize();
+			const divePos = center.clone().addScaledVector(dir, 2.2);
+			flyTo(divePos, center, 0.65, () => {
+				props.onExpandGlobe?.(nodeId);
+			});
+		};
+
+		directorFrameFn = (beat) => {
+			if (
+				reducedMotion ||
+				props.cinemaCam === false ||
+				performance.now() < userCameraOverrideUntil
+			) {
+				return;
+			}
+			const agentRig = rigs.get(beat.agentId);
+			if (!agentRig) return;
+
+			if (beat.kind === "thinking") {
+				const provRig = beat.providerId ? rigs.get(beat.providerId) : undefined;
+				const center = provRig
+					? agentRig.holder.position.clone().lerp(provRig.holder.position, 0.35)
+					: agentRig.holder.position.clone();
+				center.y = 1.25;
+				flyTo(
+					center.clone().add(new THREE.Vector3(7.4, 6.0, 8.6)),
+					center,
+					1.1,
+				);
+			} else if (beat.kind === "external_uplink") {
+				const center = new THREE.Vector3(
+					agentRig.holder.position.x,
+					2.2,
+					agentRig.holder.position.z,
+				);
+				flyTo(
+					center.clone().add(new THREE.Vector3(8.5, 5.4, 10.2)),
+					center,
+					0.95,
+				);
+			} else if (beat.kind === "building" && beat.targetGrid) {
+				const targetWorld = new THREE.Vector3(
+					beat.targetGrid[0] * GRID_STEP,
+					0.9,
+					beat.targetGrid[1] * GRID_STEP,
+				);
+				const center = agentRig.holder.position.clone().lerp(targetWorld, 0.5);
+				center.y = 1.0;
+				flyTo(
+					center.clone().add(new THREE.Vector3(11.4, 9.8, 13.0)),
+					center,
+					1.05,
+				);
+			} else if (beat.kind === "complete") {
+				flyTo(
+					new THREE.Vector3(14.8, 13.4, 17.2),
+					new THREE.Vector3(0, 0.85, 0),
+					1.25,
+				);
+			}
+		};
+
+		flyPresetFn = (preset, nodeId) => {
+			userCameraOverrideUntil = 0;
+			if (preset === "overview") {
+				flyTo(
+					new THREE.Vector3(16.5, 15.2, 19.2),
+					new THREE.Vector3(0, 0.6, 0),
+				);
+				return;
+			}
+			if (preset === "top") {
+				flyTo(new THREE.Vector3(0.01, 30, 5.2), new THREE.Vector3(0, 0.3, 0));
+				return;
+			}
+			if (preset === "low") {
+				flyTo(new THREE.Vector3(19.5, 5.8, 17.5), new THREE.Vector3(0, 1.3, 0));
+				return;
+			}
+			const targetId = nodeId ?? props.selectedId;
+			const rig = targetId ? rigs.get(targetId) : undefined;
+			if (!rig) return;
+			const center = new THREE.Vector3(
+				rig.holder.position.x,
+				rig.model.extent.y1 * 0.55,
+				rig.holder.position.z,
+			);
+			flyTo(center.clone().add(new THREE.Vector3(5.6, 4.5, 6.6)), center);
+		};
+
+		let width = 1;
+		let height = 1;
+		const resize = () => {
+			if (!viewportEl) return;
+			const rect = viewportEl.getBoundingClientRect();
+			if (!rect.width || !rect.height) return;
+			width = rect.width;
+			height = rect.height;
+			camera.aspect = width / Math.max(height, 1);
+			camera.updateProjectionMatrix();
+			const pr = Math.min(window.devicePixelRatio, config.renderer.maxPixelRatio);
+			renderer.setPixelRatio(pr);
+			renderer.setSize(width, height, false);
+			composer.setPixelRatio(pr);
+			composer.setSize(width, height);
+			bloomPass.resolution.set(width, height);
+		};
+
+		const ro = new ResizeObserver(resize);
+		ro.observe(viewportEl);
+		resize();
+
+		const raycaster = new THREE.Raycaster();
+		const pointer = new THREE.Vector2();
+		const portPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -PORT_Y);
+		const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+		const hitPt = new THREE.Vector3();
+
+		const setRayFromClient = (clientX: number, clientY: number) => {
+			if (!canvasEl) return false;
+			const rect = canvasEl.getBoundingClientRect();
+			if (!rect.width || !rect.height) return false;
+			pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+			pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+			raycaster.setFromCamera(pointer, camera);
+			return true;
+		};
+
+		const cellFromClient = (
+			clientX: number,
+			clientY: number,
+		): [number, number] | null => {
+			if (!setRayFromClient(clientX, clientY)) return null;
+			if (!raycaster.ray.intersectPlane(floorPlane, hitPt)) return null;
+			const gx = Math.round(hitPt.x / GRID_STEP);
+			const gz = Math.round(hitPt.z / GRID_STEP);
+			if (Math.abs(gx) > GRID_HALF || Math.abs(gz) > GRID_HALF) return null;
+			return [gx, gz];
+		};
+
+		const pickNodeAt = (clientX: number, clientY: number): string | null => {
+			if (!setRayFromClient(clientX, clientY)) return null;
+			const targets = [...rigs.values()]
+				.filter((r) => !r.isGhost)
+				.map((r) => r.model.root);
+			const hits = raycaster.intersectObjects(targets, true);
+			for (const hit of hits) {
+				const nid = hit.object.userData.nodeId as string | undefined;
+				if (nid) return nid;
+			}
+			return null;
+		};
+
+		const pickConduitAt = (clientX: number, clientY: number): string | null => {
+			if (!setRayFromClient(clientX, clientY)) return null;
+			const tubes = conduitRigs
+				.filter((c) => !c.conn.isGhost)
+				.map((c) => c.tube);
+			const hits = raycaster.intersectObjects(tubes, false);
+			return (
+				(hits[0]?.object.userData.connectionId as string | undefined) ?? null
+			);
+		};
+
+		const findMagneticSnap = (
+			origin: PortRef,
+			worldPoint: THREE.Vector3,
+			clientX: number,
+			clientY: number,
+		) => {
+			if (!viewportEl) return null;
+			const rect = viewportEl.getBoundingClientRect();
+			const localX = clientX - rect.left;
+			const localY = clientY - rect.top;
+
+			const originRig = rigs.get(origin.nodeId);
+			if (!originRig) return null;
+			const originPorts = getNodePorts(originRig.node);
+			const originPortDef =
+				origin.dir === "out"
+					? originPorts.outputs[origin.index]
+					: originPorts.inputs[origin.index];
+
+			let best: {
+				dist: number;
+				ref: PortRef;
+				pos: THREE.Vector3;
+				normal: THREE.Vector3;
+				matched: boolean;
+				protoLabel: string;
+			} | null = null;
+
+			const wantDir = origin.dir === "out" ? "in" : "out";
+			const pScreen = new THREE.Vector3();
+
+			for (const rig of rigs.values()) {
+				if (rig.node.id === origin.nodeId || rig.isGhost) continue;
+				const targetPorts = getNodePorts(rig.node);
+				for (const port of rig.model.ports) {
+					if (port.dir !== wantDir) continue;
+					const wp = portInWorldGroup(rig, port);
+					pScreen.copy(wp.pos).project(camera);
+					const sx = ((pScreen.x + 1) / 2) * width;
+					const sy = ((1 - pScreen.y) / 2) * height;
+					const pxDist = Math.hypot(sx - localX, sy - localY);
+					const worldDist = wp.pos.distanceTo(worldPoint);
+
+					if (pxDist < 36 || worldDist < 1.15) {
+						const targetDef =
+							port.dir === "in"
+								? targetPorts.inputs[port.index]
+								: targetPorts.outputs[port.index];
+						const shared =
+							originPortDef && targetDef
+								? sharedProtocols(
+										origin.dir === "out" ? originPortDef : targetDef,
+										origin.dir === "out" ? targetDef : originPortDef,
+									)
+								: [];
+						const contractMatch =
+							originPortDef &&
+							targetDef &&
+							originPortDef.contract === targetDef.contract;
+						const protoId = shared[0] ?? originPortDef?.via[0] ?? "https";
+						const protoLabel = protocols[protoId]?.name ?? protoId;
+
+						if (!best || pxDist < best.dist) {
+							best = {
+								dist: pxDist,
+								ref: { nodeId: rig.node.id, dir: port.dir, index: port.index },
+								pos: wp.pos,
+								normal: wp.normal,
+								matched: Boolean(shared.length > 0 || contractMatch),
+								protoLabel,
+							};
+						}
+					}
+				}
+			}
+
+			return best;
+		};
+
+		const updateDragWireVisual = (clientX: number, clientY: number) => {
+			if (!activeDrag || !viewportEl) return;
+			if (!setRayFromClient(clientX, clientY)) return;
+			if (!raycaster.ray.intersectPlane(portPlane, activeDrag.cursorWorld)) {
+				return;
+			}
+
+			const originRig = rigs.get(activeDrag.origin.nodeId);
+			const originPort = originRig?.model.ports.find(
+				(p) =>
+					p.dir === activeDrag?.origin.dir &&
+					p.index === activeDrag?.origin.index,
+			);
+			if (!originRig || !originPort) return;
+
+			const start = portInWorldGroup(originRig, originPort);
+			const snap = findMagneticSnap(
+				activeDrag.origin,
+				activeDrag.cursorWorld,
+				clientX,
+				clientY,
+			);
+			activeDrag.snappedTarget = snap ? snap.ref : null;
+
+			let previewCurve: THREE.CurvePath<THREE.Vector3>;
+			if (snap) {
+				const targetRig = rigs.get(snap.ref.nodeId);
+				if (targetRig) {
+					const previewRouter = new ChannelRouter(GRID_HALF, GRID_STEP);
+					previewCurve = previewRouter.route(
+						{
+							gx: originRig.node.grid[0],
+							gz: originRig.node.grid[1],
+							pos: start.pos,
+							normal: start.normal,
+						},
+						{
+							gx: targetRig.node.grid[0],
+							gz: targetRig.node.grid[1],
+							pos: snap.pos,
+							normal: snap.normal,
+						},
+					).curve;
+				} else {
+					previewCurve = buildFreeDragCurve(start.pos, start.normal, snap.pos);
+				}
+			} else {
+				previewCurve = buildFreeDragCurve(
+					start.pos,
+					start.normal,
+					activeDrag.cursorWorld,
+				);
+			}
+
+			clearDragWireMesh();
+			const segs = Math.max(28, Math.round(previewCurve.getLength() * 10));
+			const geo = new THREE.TubeGeometry(previewCurve, segs, 0.075, 8, false);
+			dragWireMat.color.setHex(
+				snap ? (snap.matched ? 0x2fd38a : 0xffb21f) : 0x43b8ff,
+			);
+			dragWireMat.emissive.setHex(
+				snap ? (snap.matched ? 0x2fd38a : 0xffb21f) : 0x43b8ff,
+			);
+			dragWireMesh = new THREE.Mesh(geo, dragWireMat);
+			world.add(dragWireMesh);
+
+			const rect = viewportEl.getBoundingClientRect();
+			const targetRig = snap ? rigs.get(snap.ref.nodeId) : null;
+			const targetPort = targetRig?.model.ports.find(
+				(p) => p.dir === snap?.ref.dir && p.index === snap?.ref.index,
+			);
+
+			setDragWireHud({
+				x: clientX - rect.left,
+				y: clientY - rect.top,
+				label: snap
+					? `${originPort.name} → ${targetRig?.node.label ?? ""} · ${targetPort?.name ?? ""} (${snap.protoLabel}${snap.matched ? " ✓" : " bridge"})`
+					: `Drag to any ${activeDrag.origin.dir === "out" ? "IN" : "OUT"} port…`,
+				matched: Boolean(snap?.matched),
+				snapped: Boolean(snap),
+			});
+			syncHighlights();
+		};
+
+		const finishPortDrag = (cancel: boolean) => {
+			if (!activeDrag) return;
+			const drag = activeDrag;
+			activeDrag = null;
+			controls.enabled = true;
+			clearDragWireMesh();
+			setDragWireHud(null);
+
+			if (!cancel) {
+				if (!drag.isDragging) {
+					const existingWire = props.wiringFrom;
+					if (existingWire) {
+						if (
+							existingWire.nodeId !== drag.origin.nodeId &&
+							existingWire.dir !== drag.origin.dir
+						) {
+							const outRef =
+								existingWire.dir === "out" ? existingWire : drag.origin;
+							const inRef =
+								existingWire.dir === "in" ? existingWire : drag.origin;
+							props.onConnectPorts?.(outRef, inRef);
+							props.onWiringChange?.(null);
+						} else {
+							props.onWiringChange?.(null);
+						}
+					} else {
+						props.onPortPulse?.(drag.origin);
+					}
+				} else if (drag.snappedTarget) {
+					const outRef =
+						drag.origin.dir === "out" ? drag.origin : drag.snappedTarget;
+					const inRef =
+						drag.origin.dir === "in" ? drag.origin : drag.snappedTarget;
+					props.onConnectPorts?.(outRef, inRef);
+				}
+			}
+
+			syncHighlights();
+		};
+
+		startPortDragFn = (port, clientX, clientY) => {
+			controls.enabled = false;
+			activeDrag = {
+				origin: port,
+				startClientX: clientX,
+				startClientY: clientY,
+				isDragging: false,
+				snappedTarget: null,
+				cursorWorld: new THREE.Vector3(),
+			};
+			syncHighlights();
+		};
+
+		const onDocumentPointerMove = (e: PointerEvent) => {
+			if (!activeDrag) return;
+			if (
+				!activeDrag.isDragging &&
+				Math.hypot(
+					e.clientX - activeDrag.startClientX,
+					e.clientY - activeDrag.startClientY,
+				) > 5
+			) {
+				activeDrag.isDragging = true;
+			}
+			if (activeDrag.isDragging) {
+				updateDragWireVisual(e.clientX, e.clientY);
+			}
+		};
+
+		const onDocumentPointerUp = () => {
+			if (activeDrag) finishPortDrag(false);
+		};
+
+		const onDocumentPointerCancel = () => {
+			if (activeDrag) finishPortDrag(true);
+		};
+
+		let downX = 0;
+		let downY = 0;
+
+		// Raycast directly onto physical 3D port collars (no ugly 2D circle overlays!)
+		const pickPortAt = (clientX: number, clientY: number): PortRef | null => {
+			if (!canvasEl) return null;
+			const rect = canvasEl.getBoundingClientRect();
+			pointer.set(
+				((clientX - rect.left) / rect.width) * 2 - 1,
+				-((clientY - rect.top) / rect.height) * 2 + 1,
+			);
+			raycaster.setFromCamera(pointer, camera);
+			const portMeshes: THREE.Object3D[] = [];
+			const portLookup = new Map<THREE.Object3D, PortRef>();
+			for (const rig of rigs.values()) {
+				if (rig.isGhost) continue;
+				for (const port of rig.model.ports) {
+					const ref: PortRef = {
+						nodeId: rig.node.id,
+						dir: port.dir,
+						index: port.index,
+					};
+					port.collar.traverse((child) => {
+						if ((child as THREE.Mesh).isMesh) {
+							portMeshes.push(child);
+							portLookup.set(child, ref);
+						}
+					});
+				}
+			}
+			if (portMeshes.length === 0) return null;
+			const hits = raycaster.intersectObjects(portMeshes, false);
+			if (hits.length === 0) return null;
+			return portLookup.get(hits[0].object) ?? null;
+		};
+
+		// Raycast directly onto interactive 3D Holo Reader Screen buttons (PREV / NEXT / SAY / PIN)
+		const pickReaderActionAt = (
+			clientX: number,
+			clientY: number,
+		): { nodeId: string; action: "prev" | "next" | "read" | "globe" } | null => {
+			if (!canvasEl) return null;
+			const rect = canvasEl.getBoundingClientRect();
+			pointer.set(
+				((clientX - rect.left) / rect.width) * 2 - 1,
+				-((clientY - rect.top) / rect.height) * 2 + 1,
+			);
+			raycaster.setFromCamera(pointer, camera);
+			const faces: THREE.Object3D[] = [];
+			for (const rig of rigs.values()) {
+				if (rig.isGhost || rig.node.specialKind !== "intel-reader-display")
+					continue;
+				rig.model.root.traverse((obj) => {
+					if ((obj as THREE.Mesh).isMesh && obj.userData.holoScreenNode) {
+						faces.push(obj);
+					}
+				});
+			}
+			if (faces.length === 0) return null;
+			const hits = raycaster.intersectObjects(faces, false);
+			if (hits.length === 0 || !hits[0].uv) return null;
+			const hit = hits[0];
+			const nid = hit.object.userData.nodeId as string | undefined;
+			if (!nid) return null;
+			const uv = hit.uv;
+			if (!uv) return null;
+			const { x: u, y: v } = uv;
+			// Bottom control bar region (v in [0, 0.17])
+			if (v > 0.17) return null;
+			if (u <= 0.17) return { nodeId: nid, action: "prev" };
+			if (u <= 0.73) return { nodeId: nid, action: "next" };
+			if (u <= 0.86) return { nodeId: nid, action: "read" };
+			return { nodeId: nid, action: "globe" };
+		};
+
+		const onCanvasPointerMove = (e: PointerEvent) => {
+			if (activeDrag) return;
+			const cell = cellFromClient(e.clientX, e.clientY);
+			const prevCell = hoveredCell();
+			if (
+				(cell === null) !== (prevCell === null) ||
+				(cell &&
+					prevCell &&
+					(cell[0] !== prevCell[0] || cell[1] !== prevCell[1]))
+			) {
+				setHoveredCell(cell);
+			}
+
+			if (!props.placement && !props.movingNodeId) {
+				const hitPort = pickPortAt(e.clientX, e.clientY);
+				const prevPort = props.hoveredPort;
+				const portChanged =
+					hitPort?.nodeId !== prevPort?.nodeId ||
+					hitPort?.dir !== prevPort?.dir ||
+					hitPort?.index !== prevPort?.index;
+				if (portChanged) props.onHoverPort?.(hitPort);
+
+				const hitReader = hitPort
+					? null
+					: pickReaderActionAt(e.clientX, e.clientY);
+				if (canvasEl) {
+					canvasEl.style.cursor =
+						hitPort || hitReader ? "pointer" : "";
+				}
+
+				const cid = hitPort || hitReader ? null : pickConduitAt(e.clientX, e.clientY);
+				if (cid !== hoveredConduitId) {
+					hoveredConduitId = cid;
+					syncHighlights();
+				}
+			} else {
+				hoveredConduitId = null;
+			}
+		};
+
+		const onCanvasPointerDown = (e: PointerEvent) => {
+			yieldCameraToUser();
+			if (e.button !== 0) return;
+			downX = e.clientX;
+			downY = e.clientY;
+			if (!props.placement && !props.movingNodeId) {
+				const hitPort = pickPortAt(e.clientX, e.clientY);
+				if (hitPort) {
+					e.stopPropagation();
+					startPortDragFn?.(hitPort, e.clientX, e.clientY);
+				}
+			}
+		};
+
+		const onCanvasPointerUp = (e: PointerEvent) => {
+			if (e.button !== 0 || activeDrag) return;
+			if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
+
+			if (props.placement) {
+				const cell = cellFromClient(e.clientX, e.clientY);
+				if (cell && !occupiedCells().has(cellKey(cell[0], cell[1]))) {
+					props.onPlaceAtCell?.(cell);
+				}
+				return;
+			}
+
+			if (props.movingNodeId) {
+				const cell = cellFromClient(e.clientX, e.clientY);
+				if (cell && !occupiedCells().has(cellKey(cell[0], cell[1]))) {
+					props.onMoveNodeToCell?.(props.movingNodeId, cell);
+				}
+				return;
+			}
+
+			// Direct click on 3D Holo Reader Screen buttons (PREV / NEXT / SAY / PIN)
+			const readerHit = pickReaderActionAt(e.clientX, e.clientY);
+			if (readerHit) {
+				props.onSelect(readerHit.nodeId);
+				if (readerHit.action === "prev") {
+					props.onStepReader?.(readerHit.nodeId, -1);
+				} else if (readerHit.action === "next") {
+					props.onStepReader?.(readerHit.nodeId, 1);
+				} else if (readerHit.action === "read") {
+					props.onReadReaderStory?.(readerHit.nodeId);
+				} else if (readerHit.action === "globe") {
+					props.onFocusReaderGlobe?.(readerHit.nodeId);
+				}
+				return;
+			}
+
+			const nid = pickNodeAt(e.clientX, e.clientY);
+			if (nid) {
+				setSelectedConduitId(null);
+				props.onSelect(nid);
+				return;
+			}
+
+			const cid = pickConduitAt(e.clientX, e.clientY);
+			if (cid) {
+				setSelectedConduitId((prev) => (prev === cid ? null : cid));
+				const rig = conduitRigs.find((c) => c.conn.id === cid);
+				if (rig) {
+					props.onPortPulse?.({
+						nodeId: rig.conn.fromNode,
+						dir: "out",
+						index: rig.conn.fromPort,
+					});
+				}
+				return;
+			}
+
+			setSelectedConduitId(null);
+			props.onSelect(null);
+			const cell = cellFromClient(e.clientX, e.clientY);
+			if (cell && !occupiedCells().has(cellKey(cell[0], cell[1]))) {
+				props.onEmptyCellPick?.(cell);
+			}
+		};
+
+		const onCanvasDblClick = (e: MouseEvent) => {
+			if (props.placement || props.movingNodeId) return;
+			const nid = pickNodeAt(e.clientX, e.clientY);
+			if (!nid) return;
+			props.onSelect(nid);
+			const rig = rigs.get(nid);
+			if (rig?.node.specialKind === "world-globe") {
+				diveIntoGlobeFn?.(nid);
+			} else if (rig?.node.specialKind === "intel-reader-display") {
+				const center = new THREE.Vector3(
+					rig.holder.position.x,
+					1.55,
+					rig.holder.position.z,
+				);
+				const angle = rig.turn * (Math.PI / 2);
+				const frontOffset = new THREE.Vector3(
+					Math.sin(angle) * 4.2,
+					0.55,
+					Math.cos(angle) * 4.2,
+				);
+				flyTo(center.clone().add(frontOffset), center, 0.72);
+			} else {
+				goToPreset("focus", nid);
+			}
+		};
+
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (
+				e.defaultPrevented ||
+				e.target instanceof HTMLInputElement ||
+				e.target instanceof HTMLTextAreaElement ||
+				e.target instanceof HTMLSelectElement
+			) {
+				return;
+			}
+			if (e.key === "Escape") {
+				if (activeDrag) finishPortDrag(true);
+				props.onCancelPlacement?.();
+				props.onStartMove?.(null);
+				props.onWiringChange?.(null);
+				setSelectedConduitId(null);
+				return;
+			}
+			if (e.key === "r" || e.key === "R") {
+				if (props.placement) {
+					props.onRotatePlacement?.();
+				} else if (props.selectedId) {
+					props.onRotateNode?.(props.selectedId);
+				}
+				return;
+			}
+			if (e.key === "m" || e.key === "M") {
+				if (props.selectedId) {
+					props.onStartMove?.(
+						props.movingNodeId === props.selectedId ? null : props.selectedId,
+					);
+				}
+				return;
+			}
+			if ((e.key === "Backspace" || e.key === "Delete") && !props.placement) {
+				const cid = selectedConduitId();
+				if (cid) {
+					props.onDisconnect?.(cid);
+					setSelectedConduitId(null);
+				} else if (props.selectedId) {
+					props.onDeleteNode?.(props.selectedId);
+				}
+				return;
+			}
+			if (e.key === "0" || e.key === "1") goToPreset("overview");
+			if (e.key === "2") goToPreset("top");
+			if (e.key === "3") goToPreset("low");
+			if (e.key === "f" || e.key === "F") goToPreset("focus");
+		};
+
+		const onWindowBlur = () => {
+			if (activeDrag) finishPortDrag(true);
+			controls.enabled = true;
+		};
+
+		const onCanvasWheel = () => {
+			yieldCameraToUser();
+		};
+
+		canvasEl.addEventListener("pointermove", onCanvasPointerMove);
+		canvasEl.addEventListener("pointerdown", onCanvasPointerDown);
+		canvasEl.addEventListener("pointerup", onCanvasPointerUp);
+		canvasEl.addEventListener("dblclick", onCanvasDblClick);
+		canvasEl.addEventListener("wheel", onCanvasWheel, { passive: true });
+		document.addEventListener("pointermove", onDocumentPointerMove);
+		document.addEventListener("pointerup", onDocumentPointerUp);
+		document.addEventListener("pointercancel", onDocumentPointerCancel);
+		window.addEventListener("keydown", onKeyDown);
+		window.addEventListener("blur", onWindowBlur);
+
+		// Main 60fps render loop (with change-gated DOM projection & crash isolation)
+		let rafId = 0;
+		let lastTime = performance.now();
+		let lastLabelsSig = "";
+		let lastProxiesSig = "";
+		let lastSpeechSig = "";
+		let lastConduitSig = "";
+		const proj = new THREE.Vector3();
+		const toCamera = new THREE.Vector3();
+		const facing = new THREE.Vector3();
+		const worldQuat = new THREE.Quaternion();
+
+		const tick = (now: number) => {
+			rafId = requestAnimationFrame(tick);
+			const dt = Math.min((now - lastTime) / 1000, 0.05);
+			lastTime = now;
+			const t = now * 0.001;
+
+			if (!activeDrag && !controls.enabled) {
+				controls.enabled = true;
+			}
+			controls.update();
+			try {
+				world.updateMatrixWorld(true);
+				camera.getWorldDirection(toCamera).negate();
+
+				const hCell = hoveredCell();
+				const isPlacingOrMoving = Boolean(
+					props.placement || props.movingNodeId,
+				);
+				if (isPlacingOrMoving && hCell) {
+					const isFree = !occupiedCells().has(cellKey(hCell[0], hCell[1]));
+					const col = isFree ? 0x2fd38a : 0xff4a5c;
+					ghostPlinthMat.color.setHex(col);
+					ghostPlinthMat.emissive.setHex(col);
+					ghostWireMat.color.setHex(col);
+					ghostGroup.position.set(
+						hCell[0] * GRID_STEP,
+						0,
+						hCell[1] * GRID_STEP,
+					);
+					const turn = props.placement
+						? (props.placementTurn ?? 0)
+						: (rigs.get(props.movingNodeId ?? "")?.turn ?? 0);
+					ghostGroup.rotation.y = turn * (Math.PI / 2);
+					ghostGroup.visible = true;
+					hoverCellMesh.visible = false;
+				} else {
+					ghostGroup.visible = false;
+					if (hCell && !occupiedCells().has(cellKey(hCell[0], hCell[1]))) {
+						hoverCellMesh.position.set(
+							hCell[0] * GRID_STEP,
+							0.014,
+							hCell[1] * GRID_STEP,
+						);
+						hoverCellMesh.visible = true;
+					} else {
+						hoverCellMesh.visible = false;
+					}
+				}
+
+				const selId = props.selectedId;
+				const wiring = props.wiringFrom ?? activeDrag?.origin ?? null;
+				const snapped = activeDrag?.snappedTarget ?? null;
+				const hovered = props.hoveredPort;
+				const nextLabels: ProjectedLabel[] = [];
+				const nextProxies: ProjectedPortProxy[] = [];
+
+				for (const rig of rigs.values()) {
+					const isSelected = rig.node.id === selId;
+					const isMovingThis = rig.node.id === props.movingNodeId;
+					const targetRingOp = rig.isGhost
+						? 0.55 + Math.sin(t * 4) * 0.25
+						: isSelected || isMovingThis
+							? 0.92
+							: 0;
+					rig.ringMat.opacity += (targetRingOp - rig.ringMat.opacity) * 0.18;
+
+					// Diegetic 3D activity halo on live nodes
+					const haloHex = DIEGETIC_HALO_COLORS[rig.node.runtimeState.status];
+					if (haloHex !== null && !rig.isGhost) {
+						rig.haloMat.color.setHex(haloHex);
+						rig.haloMat.opacity = 0.52 + Math.sin(t * 5.5) * 0.28;
+						rig.haloMesh.rotation.z = t * 1.4;
+						rig.haloMesh.position.y = 0.85 + Math.sin(t * 2.8) * 0.14;
+						const sc = 0.96 + Math.sin(t * 4.2) * 0.08;
+						rig.haloMesh.scale.setScalar(sc);
+					} else {
+						rig.haloMat.opacity += (0 - rig.haloMat.opacity) * 0.16;
+					}
+
+					if (rig.isGhost && !reducedMotion) {
+						rig.holder.position.y = 0.14 + Math.sin(t * 3.2) * 0.06;
+					} else {
+						rig.holder.position.y = 0;
+					}
+
+					if (!reducedMotion && rig.model.tickAgent && !rig.isGhost) {
+						const rt = rig.node.runtimeState.status;
+						const isSpeaking = props.speakingNodeId === rig.node.id;
+						const isCelebrating = props.celebratingNodeId === rig.node.id;
+						const mood: AgentMotionMood = isSpeaking
+							? "speaking"
+							: isCelebrating
+								? "celebrating"
+								: rt === "thinking"
+									? "thinking"
+									: rt === "tool_calling" || rt === "retrieving"
+										? "tool_calling"
+										: rt === "mutating_graph"
+											? "mutating_graph"
+											: rt === "error"
+												? "error"
+												: "idle";
+						const ageSec = isCelebrating
+							? (Date.now() -
+									(rig.node.runtimeState.lastUpdatedAt ?? Date.now())) /
+								1000
+							: 0;
+						const wantOffset =
+							now < rig.facingHoldUntil ? rig.desiredFacingOffset : 0;
+						rig.currentFacingOffset +=
+							(wantOffset - rig.currentFacingOffset) * Math.min(1, dt * 6.5);
+						rig.model.tickAgent(
+							t,
+							dt,
+							mood,
+							Math.max(0, ageSec),
+							rig.currentFacingOffset,
+						);
+					}
+
+					if (!reducedMotion && rig.model.tickReader && !rig.isGhost) {
+						rig.model.tickReader(t, dt);
+					}
+
+					const rtStatus = rig.node.runtimeState.status;
+					const isReader = rig.node.specialKind === "intel-reader-display";
+					const readerStories = isReader
+						? (props.intelByReader?.[rig.node.id] ?? [])
+						: [];
+					const activeReaderIdx =
+						readerStories.length > 0
+							? (((rig.node.config.readerStoryIndex ?? 0) %
+									readerStories.length) +
+									readerStories.length) %
+								readerStories.length
+							: 0;
+					const activeReaderStory = readerStories[activeReaderIdx];
+					const subBadge = rig.isGhost
+						? "GHOST BLUEPRINT"
+						: rig.node.specialKind === "world-globe" &&
+								(rig.node.runtimeState.metrics.entityCount ?? 0) > 0
+							? `${rig.node.runtimeState.metrics.entityCount} LIVE TRACKS`
+							: isReader
+								? readerStories.length > 0
+									? `${activeReaderIdx + 1}/${readerStories.length} LIVE STORIES`
+									: "WIRE A FEED"
+								: rtStatus !== "idle"
+									? RUNTIME_STATUS_LABELS[rtStatus]
+									: undefined;
+
+					// Update transparent 3D holographic glass screen directly in 3D space
+					if (rig.holoScreen) {
+						const sb = props.speechBubble;
+						const sbLine =
+							sb && sb.nodeId === rig.node.id ? sb.headline : undefined;
+						rig.holoScreen.update(
+							{
+								title: rig.node.label,
+								status: rtStatus,
+								subBadge: sbLine ?? subBadge,
+								errorText:
+									rtStatus === "error"
+										? rig.node.runtimeState.lastEvent
+										: undefined,
+								selected: isSelected,
+							},
+							camera.position,
+							rig.holder.position,
+						);
+					}
+
+					proj.set(0, rig.model.extent.y1 + 0.5, 0);
+					rig.model.root.localToWorld(proj).project(camera);
+					nextLabels.push({
+						id: rig.node.id,
+						name: rig.node.label,
+						status: runtimeStatusToLevel(rtStatus),
+						runtimeStatus: rtStatus,
+						subBadge,
+						isGlobe: rig.node.specialKind === "world-globe",
+						isReader,
+						readerHasGeo: Boolean(
+							activeReaderStory?.lat !== undefined &&
+								activeReaderStory?.lng !== undefined,
+						),
+						readerCount: readerStories.length,
+						isGhost: rig.isGhost,
+						x: ((proj.x + 1) / 2) * width,
+						y: ((1 - proj.y) / 2) * height,
+						visible: proj.z > -1 && proj.z < 1,
+					});
+
+					if (!rig.isGhost) {
+						rig.model.root.getWorldQuaternion(worldQuat);
+						for (const port of rig.model.ports) {
+							const isSource =
+								wiring?.nodeId === rig.node.id &&
+								wiring?.dir === port.dir &&
+								wiring?.index === port.index;
+							const isTarget =
+								Boolean(wiring) &&
+								wiring?.nodeId !== rig.node.id &&
+								wiring?.dir !== port.dir;
+							const isSnapped =
+								snapped?.nodeId === rig.node.id &&
+								snapped?.dir === port.dir &&
+								snapped?.index === port.index;
+
+							facing.copy(port.normal).applyQuaternion(worldQuat);
+							proj.copy(port.pos);
+							rig.model.root.localToWorld(proj).project(camera);
+
+							// Hide ugly 2D port circle overlays completely — interaction now raycasts
+							// directly onto the physical 3D port collars!
+							const visible = false;
+
+							nextProxies.push({
+								key: `${rig.node.id}:${port.dir}:${port.index}`,
+								nodeId: rig.node.id,
+								dir: port.dir,
+								index: port.index,
+								name: `${port.dir === "in" ? "IN" : "OUT"}: ${port.name}`,
+								x: ((proj.x + 1) / 2) * width,
+								y: ((1 - proj.y) / 2) * height,
+								visible,
+								isTarget,
+								isSource,
+								isSnapped,
+								isHovered:
+									hovered?.nodeId === rig.node.id &&
+									hovered?.dir === port.dir &&
+									hovered?.index === port.index,
+								isCompact: !isSelected && !isTarget && !isSource && !isSnapped,
+							});
+						}
+					}
+				}
+
+				// Project hovered/selected 3D conduit midpoint badge
+				const focusConduitId = selectedConduitId() ?? hoveredConduitId;
+				let nextConduit: ProjectedConduitMid | null = null;
+				if (focusConduitId) {
+					const cRig = conduitRigs.find((c) => c.conn.id === focusConduitId);
+					if (cRig) {
+						const mid = safePointAt(cRig.curve, 0.5);
+						if (mid) {
+							proj
+								.copy(mid)
+								.add(new THREE.Vector3(0, 0.35, 0))
+								.project(camera);
+							const protoName =
+								protocols[cRig.conn.protocol]?.name ?? cRig.conn.protocol;
+							nextConduit = {
+								id: cRig.conn.id,
+								label: `${cRig.outPort.name} → ${cRig.inPort.name} · ${protoName}`,
+								x: Math.round(((proj.x + 1) / 2) * width),
+								y: Math.round(((1 - proj.y) / 2) * height),
+								visible: proj.z > -1 && proj.z < 1,
+							};
+						}
+					}
+				}
+				const conduitSig = nextConduit
+					? `${nextConduit.id}:${nextConduit.x},${nextConduit.y}:${nextConduit.visible ? 1 : 0}`
+					: "";
+				if (conduitSig !== lastConduitSig) {
+					lastConduitSig = conduitSig;
+					setHoveredConduit(nextConduit);
+				}
+
+				// Advance ambient packets
+				if (!reducedMotion) {
+					for (const c of conduitRigs) {
+						if (c.conn.isGhost) continue;
+						c.ambientT = (c.ambientT + dt * c.speed) % 1;
+						const pt = safePointAt(c.curve, c.ambientT);
+						if (pt) c.ambientPacket.position.copy(pt);
+					}
+				}
+
+				// Advance burst packets
+				for (let i = burstPackets.length - 1; i >= 0; i--) {
+					const bp = burstPackets[i];
+					if (bp.delay > 0) {
+						bp.delay -= dt;
+						continue;
+					}
+					bp.mesh.visible = true;
+					bp.t += dt * 1.25;
+					if (bp.t >= 1) {
+						highlightPort(bp.conduit.inPort, false);
+						conduitsGroup.remove(bp.mesh);
+						bp.mat.dispose();
+						burstPackets.splice(i, 1);
+					} else {
+						const pt = safePointAt(bp.conduit.curve, bp.t);
+						if (pt) bp.mesh.position.copy(pt);
+						if (bp.t < 0.15) highlightPort(bp.conduit.outPort, true);
+						if (bp.t > 0.85) highlightPort(bp.conduit.inPort, true);
+					}
+				}
+
+				// Advance 3D Architect construction energy beams
+				for (let i = activeBeams.length - 1; i >= 0; i--) {
+					const b = activeBeams[i];
+					b.age += dt;
+					const k = b.age / b.duration;
+					if (k >= 1) {
+						beamsGroup.remove(b.tube, b.orb);
+						b.tube.geometry.dispose();
+						b.orb.geometry.dispose();
+						b.mat.dispose();
+						b.orbMat.dispose();
+						activeBeams.splice(i, 1);
+					} else {
+						const pt = safePointAt(b.curve, Math.min(1, k * 1.35));
+						if (pt) b.orb.position.copy(pt);
+						b.mat.opacity = Math.max(0, 1 - k);
+						b.orbMat.opacity = Math.max(0, 1 - k);
+					}
+				}
+
+				// Live AI Inference Energy Tether between wired AI Model plinth & thinking robot
+				let thinkingPair: { from: NodeRig; to: NodeRig } | null = null;
+				for (const rig of rigs.values()) {
+					if (rig.isGhost) continue;
+					if (rig.node.runtimeState.status === "thinking") {
+						const provEdge = props.connections.find(
+							(e) =>
+								e.toNode === rig.node.id &&
+								(e.contract === "llm_provider" || e.protocol === "openai"),
+						);
+						const provRig = provEdge ? rigs.get(provEdge.fromNode) : undefined;
+						if (provRig) {
+							thinkingPair = { from: provRig, to: rig };
+							break;
+						}
+					}
+				}
+				if (thinkingPair) {
+					const key = `${thinkingPair.from.node.id}->${thinkingPair.to.node.id}`;
+					if (tetherKey !== key || !tetherMesh) {
+						clearTether();
+						const pA = new THREE.Vector3(
+							thinkingPair.from.holder.position.x,
+							thinkingPair.from.model.extent.y1 + 0.25,
+							thinkingPair.from.holder.position.z,
+						);
+						const pB = new THREE.Vector3(
+							thinkingPair.to.holder.position.x,
+							thinkingPair.to.model.extent.y1 + 0.15,
+							thinkingPair.to.holder.position.z,
+						);
+						const mid = pA
+							.clone()
+							.lerp(pB, 0.5)
+							.add(new THREE.Vector3(0, 1.9, 0));
+						const tetherCurve = new THREE.QuadraticBezierCurve3(pA, mid, pB);
+						tetherMat = new THREE.MeshBasicMaterial({
+							color: "#A78BFA",
+							transparent: true,
+							opacity: 0.72,
+						});
+						tetherMesh = new THREE.Mesh(
+							new THREE.TubeGeometry(tetherCurve, 24, 0.036, 8, false),
+							tetherMat,
+						);
+						beamsGroup.add(tetherMesh);
+						tetherKey = key;
+					}
+					if (tetherMat) {
+						tetherMat.opacity = 0.42 + Math.sin(t * 7.5) * 0.32;
+					}
+				} else if (tetherMesh) {
+					clearTether();
+				}
+
+				// Advance floor materialization shockwaves
+				for (let i = activeShockwaves.length - 1; i >= 0; i--) {
+					const sw = activeShockwaves[i];
+					sw.age += dt;
+					const k = sw.age / sw.duration;
+					if (k >= 1) {
+						beamsGroup.remove(sw.ring);
+						sw.ring.geometry.dispose();
+						sw.mat.dispose();
+						activeShockwaves.splice(i, 1);
+					} else {
+						const ease = 1 - (1 - k) ** 3;
+						sw.ring.scale.setScalar(0.5 + ease * 3.8);
+						sw.mat.opacity = (1 - k) * 0.85;
+					}
+				}
+
+				// Advance skyward external uplink spires + rising radar rings
+				for (let i = activeUplinks.length - 1; i >= 0; i--) {
+					const up = activeUplinks[i];
+					up.age += dt;
+					const k = up.age / up.duration;
+					if (k >= 1) {
+						beamsGroup.remove(up.group);
+						up.spireMat.dispose();
+						for (const r of up.rings) {
+							r.mesh.geometry.dispose();
+							r.mat.dispose();
+						}
+						activeUplinks.splice(i, 1);
+					} else {
+						up.spireMat.opacity = Math.sin(Math.min(1, k) * Math.PI) * 0.65;
+						for (const r of up.rings) {
+							const rk = (k * 1.4 - r.offset + 1) % 1;
+							r.mesh.position.y = rk * 7.2;
+							r.mesh.scale.setScalar(0.6 + rk * 2.8);
+							r.mat.opacity = (1 - rk) * (1 - k) * 0.9;
+						}
+					}
+				}
+
+				// Advance peer-to-peer golden delegation arcs
+				for (let i = activeDelegations.length - 1; i >= 0; i--) {
+					const d = activeDelegations[i];
+					d.age += dt;
+					const k = d.age / d.duration;
+					if (k >= 1) {
+						beamsGroup.remove(d.tube, d.orbA, d.orbB);
+						d.tube.geometry.dispose();
+						d.orbA.geometry.dispose();
+						d.orbB.geometry.dispose();
+						d.mat.dispose();
+						d.orbMat.dispose();
+						activeDelegations.splice(i, 1);
+					} else {
+						const tA = Math.min(1, k * 1.28);
+						const tB = Math.max(0, Math.min(1, k * 1.28 - 0.14));
+						const ptA = safePointAt(d.curve, tA);
+						const ptB = safePointAt(d.curve, tB);
+						if (ptA) d.orbA.position.copy(ptA);
+						if (ptB) d.orbB.position.copy(ptB);
+						const fade = k < 0.72 ? 1 : (1 - k) / 0.28;
+						d.mat.opacity = Math.max(0, fade * 0.88);
+						d.orbMat.opacity = Math.max(0, fade);
+					}
+				}
+
+				// Advance holographic wireframe materialization cages
+				for (let i = activeMatCages.length - 1; i >= 0; i--) {
+					const c = activeMatCages[i];
+					c.age += dt;
+					const k = c.age / c.duration;
+					if (k >= 1) {
+						beamsGroup.remove(c.mesh);
+						c.mat.dispose();
+						activeMatCages.splice(i, 1);
+					} else {
+						const ease = 1 - (1 - k) ** 3;
+						c.mesh.scale.set(
+							1.28 - ease * 0.34,
+							1.15 - ease * 0.35,
+							1.28 - ease * 0.34,
+						);
+						c.mesh.position.y = 1.65 - ease * 0.72;
+						c.mesh.rotation.y = ease * (Math.PI * 0.5);
+						c.mat.opacity = Math.max(0, (1 - k) * 0.92);
+					}
+				}
+
+				// Ambient orbital rings, atmospheric motes & dynamic mood spotlight
+				if (!reducedMotion) {
+					radarRingA.rotation.z = t * 0.035;
+					radarRingB.rotation.z = -t * 0.022;
+					motesPoints.rotation.y = t * 0.025;
+					motesPoints.position.y = Math.sin(t * 0.35) * 0.28;
+				}
+
+				let activeMoodRig: NodeRig | null = null;
+				for (const rig of rigs.values()) {
+					if (rig.isGhost) continue;
+					const st = rig.node.runtimeState.status;
+					if (
+						st === "mutating_graph" ||
+						st === "tool_calling" ||
+						st === "thinking" ||
+						st === "retrieving" ||
+						st === "error"
+					) {
+						activeMoodRig = rig;
+						break;
+					}
+				}
+				if (!activeMoodRig && props.selectedId) {
+					activeMoodRig = rigs.get(props.selectedId) ?? null;
+				}
+				if (activeMoodRig) {
+					const st = activeMoodRig.node.runtimeState.status;
+					moodTargetPos.set(
+						activeMoodRig.holder.position.x,
+						4.8,
+						activeMoodRig.holder.position.z,
+					);
+					if (st === "thinking") {
+						moodTargetColor.set("#A78BFA");
+						moodTargetIntensity = 3.2;
+					} else if (st === "tool_calling" || st === "retrieving") {
+						moodTargetColor.set("#38BDF8");
+						moodTargetIntensity = 3.4;
+					} else if (st === "mutating_graph") {
+						moodTargetColor.set("#FF7A45");
+						moodTargetIntensity = 3.8;
+					} else if (st === "error") {
+						moodTargetColor.set("#EF4444");
+						moodTargetIntensity = 3.5;
+					} else if (activeDelegations.length > 0) {
+						moodTargetColor.set("#FBBF24");
+						moodTargetIntensity = 3.4;
+					} else {
+						moodTargetColor.set("#6366F1");
+						moodTargetIntensity = 1.65;
+					}
+				} else {
+					moodTargetPos.set(0, 6.2, 0);
+					moodTargetColor.set("#6366F1");
+					moodTargetIntensity = 0.85;
+				}
+				moodLight.position.lerp(moodTargetPos, Math.min(1, dt * 3.8));
+				moodLight.color.lerp(moodTargetColor, Math.min(1, dt * 4.5));
+				moodLight.intensity +=
+					(moodTargetIntensity - moodLight.intensity) * Math.min(1, dt * 4.5);
+
+				// Animate Floating Point-Cloud Master OS Head, 3D Thought Tree & Delegation Arcs
+				const lips = props.getLipSyncMetrics?.() ?? defaultLips;
+				const headListening = Boolean(props.voiceListening);
+				const headSpeaking = Boolean(props.voiceSpeaking) || lips.speaking;
+				const delegationTargets: DelegationTarget[] = [];
+				let headMood: OsHeadMood = "idle";
+				if (activeMoodRig) {
+					const ast = activeMoodRig.node.runtimeState.status;
+					if (ast === "error") headMood = "error";
+					else if (activeDelegations.length > 0 || ast === "mutating_graph")
+						headMood = "delegating";
+					else if (
+						ast === "thinking" ||
+						ast === "tool_calling" ||
+						ast === "retrieving"
+					)
+						headMood = "thinking";
+				}
+				if (headMood === "idle") {
+					if (headSpeaking) headMood = "speaking";
+					else if (headListening) headMood = "listening";
+					else if (props.autoOsActive) headMood = "auto_os";
+				}
+
+				const pickArcColor = (rig: NodeRig): string => {
+					const lid = rig.node.id.toLowerCase();
+					if (lid.includes("warden")) return "#FBBF24"; // gold for Warden policy
+					if (lid.includes("architect") || rig.node.agentPresetId === "biscuit")
+						return "#34D399"; // emerald for Biscuit Graph Builder
+					if (rig.node.runtimeState.status === "error") return "#EF4444";
+					return "#22D3EE"; // cyan default
+				};
+
+				for (const rig of rigs.values()) {
+					if (rig.isGhost) continue;
+					const st = rig.node.runtimeState.status;
+					const isCelebrating = props.celebratingNodeId === rig.node.id;
+					if (
+						rig.node.agentPresetId &&
+						(st === "thinking" ||
+							st === "tool_calling" ||
+							st === "retrieving" ||
+							st === "mutating_graph" ||
+							st === "error" ||
+							isCelebrating)
+					) {
+						delegationTargets.push({
+							id: rig.node.id,
+							worldPos: rig.holder.position
+								.clone()
+								.add(new THREE.Vector3(0, 1.55, 0)),
+							color: pickArcColor(rig),
+							direction: isCelebrating ? "up" : "down",
+						});
+					}
+				}
+				if (activeMoodRig && activeMoodRig.node.id !== "architect") {
+					const pos = activeMoodRig.holder.position;
+					headLookTarget.set(pos.x, pos.y + 1.2, pos.z);
+				} else if (delegationTargets.length > 0) {
+					headLookTarget.copy(delegationTargets[0].worldPos);
+				} else {
+					headLookTarget.copy(camera.position);
+				}
+				masterHead.update({
+					time: t,
+					dt,
+					mood: headMood,
+					lips,
+					listening: headListening,
+					lookTargetWorld: headLookTarget,
+					delegationTargets,
+					pixelRatio: renderer.getPixelRatio(),
+				});
+
+				// Project floating holographic Master OS HUD tag above the head
+				masterHead.getHudAnchorWorld(headHudAnchor).project(camera);
+				const hudLabelMap: Record<OsHeadMood, string> = {
+					idle: "IDLE",
+					auto_os: "AUTO-OS",
+					listening: "LISTENING",
+					speaking: "SPEAKING",
+					thinking: "REASONING",
+					delegating: "DELEGATING",
+					error: "ALERT",
+				};
+				const nextHud = {
+					x: Math.round(((headHudAnchor.x + 1) / 2) * width),
+					y: Math.round(((1 - headHudAnchor.y) / 2) * height),
+					state: hudLabelMap[headMood],
+					mood: headMood,
+					visible: headHudAnchor.z > -1 && headHudAnchor.z < 1,
+				};
+				const hudSig = `${nextHud.x},${nextHud.y},${nextHud.state},${nextHud.visible ? 1 : 0}`;
+				if (hudSig !== lastMasterHudSig) {
+					lastMasterHudSig = hudSig;
+					setMasterHud(nextHud);
+				}
+
+				// Project In-World 3D Floating Agent Speech Bubble above the speaking robot
+				const sb = props.speechBubble;
+				let nextSpeechPos: { x: number; y: number; visible: boolean } | null =
+					null;
+				if (sb) {
+					const sRig = rigs.get(sb.nodeId);
+					if (sRig) {
+						proj.set(0, sRig.model.extent.y1 + 1.02, 0);
+						sRig.model.root.localToWorld(proj).project(camera);
+						nextSpeechPos = {
+							x: Math.round(((proj.x + 1) / 2) * width),
+							y: Math.round(((1 - proj.y) / 2) * height),
+							visible: proj.z > -1 && proj.z < 1,
+						};
+					}
+				}
+				const speechSig = nextSpeechPos
+					? `${nextSpeechPos.x},${nextSpeechPos.y}:${nextSpeechPos.visible ? 1 : 0}`
+					: "";
+				if (speechSig !== lastSpeechSig) {
+					lastSpeechSig = speechSig;
+					setSpeechPos(nextSpeechPos);
+				}
+
+				composer.render();
+
+				// Only trigger SolidJS DOM updates when projected pixels or badge metadata actually changed
+				const labelsSig = nextLabels
+					.map(
+						(l) =>
+							`${l.id}|${l.name}|${l.status}|${l.subBadge ?? ""}|${l.readerCount}|${l.readerHasGeo ? 1 : 0}|${l.isGhost ? 1 : 0}|${l.visible ? 1 : 0}|${Math.round(l.x)},${Math.round(l.y)}`,
+					)
+					.join(";");
+				if (labelsSig !== lastLabelsSig) {
+					lastLabelsSig = labelsSig;
+					setLabels(nextLabels);
+				}
+
+				const proxiesSig = nextProxies
+					.map(
+						(p) =>
+							`${p.key}|${p.visible ? 1 : 0}|${p.isTarget ? 1 : 0}${p.isSource ? 1 : 0}${p.isSnapped ? 1 : 0}${p.isHovered ? 1 : 0}${p.isCompact ? 1 : 0}|${Math.round(p.x)},${Math.round(p.y)}`,
+					)
+					.join(";");
+				if (proxiesSig !== lastProxiesSig) {
+					lastProxiesSig = proxiesSig;
+					setPortProxies(nextProxies);
+				}
+			} catch (err) {
+				console.error("[IsometricGrid] tick frame error:", err);
+				composer.render();
+			}
+		};
+
+		rafId = requestAnimationFrame(tick);
+
+		onCleanup(() => {
+			cancelFlight();
+			cancelAnimationFrame(rafId);
+			ro.disconnect();
+			controls.removeEventListener("start", yieldCameraToUser);
+			controls.dispose();
+			canvasEl?.removeEventListener("pointermove", onCanvasPointerMove);
+			canvasEl?.removeEventListener("pointerdown", onCanvasPointerDown);
+			canvasEl?.removeEventListener("pointerup", onCanvasPointerUp);
+			canvasEl?.removeEventListener("dblclick", onCanvasDblClick);
+			canvasEl?.removeEventListener("wheel", onCanvasWheel);
+			document.removeEventListener("pointermove", onDocumentPointerMove);
+			document.removeEventListener("pointerup", onDocumentPointerUp);
+			document.removeEventListener("pointercancel", onDocumentPointerCancel);
+			window.removeEventListener("keydown", onKeyDown);
+			window.removeEventListener("blur", onWindowBlur);
+			clearDragWireMesh();
+			clearConduits();
+			clearTether();
+			for (const b of activeBeams) {
+				b.tube.geometry.dispose();
+				b.orb.geometry.dispose();
+				b.mat.dispose();
+				b.orbMat.dispose();
+			}
+			for (const d of activeDelegations) {
+				d.tube.geometry.dispose();
+				d.orbA.geometry.dispose();
+				d.orbB.geometry.dispose();
+				d.mat.dispose();
+				d.orbMat.dispose();
+			}
+			for (const c of activeMatCages) {
+				c.mat.dispose();
+			}
+			for (const sw of activeShockwaves) {
+				sw.ring.geometry.dispose();
+				sw.mat.dispose();
+			}
+			for (const up of activeUplinks) {
+				up.spireMat.dispose();
+				for (const r of up.rings) {
+					r.mesh.geometry.dispose();
+					r.mat.dispose();
+				}
+			}
+			for (const r of rigs.values()) {
+				disposeModel(r.model);
+				r.holoScreen?.dispose();
+				r.haloMat.dispose();
+				r.ringMat.dispose();
+			}
+			floorGeo.dispose();
+			floorMat.dispose();
+			pedestalGeo.dispose();
+			pedestalMat.dispose();
+			rimGeo.dispose();
+			rimMat.dispose();
+			cornerBracketGeo.dispose();
+			cornerBracketMat.dispose();
+			radarRingAGeo.dispose();
+			radarRingAMat.dispose();
+			radarRingBGeo.dispose();
+			radarRingBMat.dispose();
+			motesGeo.dispose();
+			motesMat.dispose();
+			masterHead.dispose();
+			composer.dispose();
+			composerTarget.dispose();
+			matCageGeo.dispose();
+			haloGeo.dispose();
+			packetGeo.dispose();
+			slotGeo.dispose();
+			envTex.dispose();
+			pmrem.dispose();
+			renderer.dispose();
+		});
+	});
+
+	const selectedLabel = () =>
+		labels().find(
+			(l) => l.id === props.selectedId && l.visible && !l.isGhost,
+		) ?? null;
+
+	const activeNodeDock = () =>
+		!props.placement && !dragWireHud() ? selectedLabel() : null;
+
+	return (
+		<div
+			class="iso-stage"
+			ref={viewportEl}
+			data-placing={Boolean(props.placement || props.movingNodeId)}
+		>
+			<Show
+				when={!webglFailed()}
+				fallback={
+					<div class="iso-floating-card" style={{ margin: "24px" }}>
+						<Typography.Paragraph>
+							WebGL is unavailable in this browser.
+						</Typography.Paragraph>
+					</div>
+				}
+			>
+				<canvas
+					ref={canvasEl}
+					class="iso-stage__canvas"
+					aria-label="Observatory 3D spatial Agentic OS canvas"
+				/>
+			</Show>
+
+			{/* Diegetic 3D Projected Overlays */}
+			<div class="iso-node-labels">
+				{/* Floating 2D node pills hidden for real nodes (replaced by transparent 3D holo screens!).
+				    Shown only for ghost blueprint previews. */}
+				<Index each={labels()}>
+					{(lbl) => (
+						<Show when={lbl().visible && lbl().isGhost}>
+							<button
+								type="button"
+								class="iso-node-pill"
+								data-selected={props.selectedId === lbl().id}
+								data-ghost={lbl().isGhost}
+								style={{
+									transform: `translate(${Math.round(lbl().x)}px, ${Math.round(lbl().y)}px) translate(-50%, -100%)`,
+								}}
+								onClick={() => {
+									if (!lbl().isGhost) props.onSelect(lbl().id);
+								}}
+							>
+								<Status.Dot level={lbl().status} />
+								<span>{lbl().name}</span>
+								<Show when={lbl().subBadge}>
+									<span class="iso-node-pill__sub">{lbl().subBadge}</span>
+								</Show>
+							</button>
+						</Show>
+					)}
+				</Index>
+
+				{/* Floating Holographic HUD Tag for Master OS Core */}
+				<Show when={masterHud()?.visible}>
+					{(() => {
+						const h = () => masterHud();
+						return (
+							<div
+								class="master-os-hud"
+								data-mood={h()?.mood}
+								style={{
+									transform: `translate(${h()?.x ?? 0}px, ${h()?.y ?? 0}px) translate(-50%, -100%)`,
+								}}
+							>
+								<span class="master-os-hud__dot" aria-hidden="true" />
+								<span class="master-os-hud__name">
+									OBSERVATORY OS · MASTER CORE
+								</span>
+								<span class="master-os-hud__state">{h()?.state}</span>
+							</div>
+						);
+					})()}
+				</Show>
+
+				{/* Speech bubble overlay removed — live step/thought text now renders directly inside
+				    the acting node's translucent 3D holographic glass screen! */}
+
+				{/* Contextual Selected Node Action Dock (anchored bottom-center so it never floats over the 3D head) */}
+				<Show when={activeNodeDock()}>
+					{(lbl) => (
+						<div
+							class="iso-node-dock"
+							role="toolbar"
+							aria-label="Selected 3D node controls"
+						>
+							<Show when={lbl().isGlobe}>
+								<Control.Button
+									variant="primary"
+									onClick={() => diveIntoGlobeFn?.(lbl().id)}
+									title="Dive seamlessly into full-screen Mapbox GL 3D Globe"
+								>
+									🌍 Expand
+								</Control.Button>
+							</Show>
+							<Show when={lbl().isReader && lbl().readerCount > 0}>
+								<Control.Button
+									variant="ghost"
+									onClick={() => props.onStepReader?.(lbl().id, -1)}
+									title="Previous story on 3D Holo Reader"
+									aria-label="Previous story"
+								>
+									◀
+								</Control.Button>
+								<Control.Button
+									variant="ghost"
+									onClick={() => props.onStepReader?.(lbl().id, 1)}
+									title="Next story on 3D Holo Reader"
+									aria-label="Next story"
+								>
+									▶
+								</Control.Button>
+								<Control.Button
+									variant="ghost"
+									onClick={() => props.onReadReaderStory?.(lbl().id)}
+									title="Read current 3D Holo Reader story aloud"
+								>
+									🔊 Read
+								</Control.Button>
+								<Show when={lbl().readerHasGeo}>
+									<Control.Button
+										variant="primary"
+										onClick={() => props.onFocusReaderGlobe?.(lbl().id)}
+										title="Jump to this world event on the 3D World Globe"
+									>
+										🌍 Pin
+									</Control.Button>
+								</Show>
+							</Show>
+							<Control.Button
+								variant="ghost"
+								onClick={() =>
+									props.onOpenPopover?.(lbl().id, "prompt", {
+										x: lbl().x,
+										y: lbl().y,
+									})
+								}
+								title="Prompt / Interact with this node"
+							>
+								💬 Prompt
+							</Control.Button>
+							<Control.Button
+								variant="ghost"
+								onClick={() =>
+									props.onOpenPopover?.(lbl().id, "config", {
+										x: lbl().x,
+										y: lbl().y,
+									})
+								}
+								title="Configure node, model, ports, or chassis"
+							>
+								⚙ Config
+							</Control.Button>
+							<Control.Button
+								variant="ghost"
+								onClick={() => props.onRotateNode?.(lbl().id)}
+								title="Rotate plinth 90° (R)"
+								aria-label="Rotate node"
+							>
+								↻
+							</Control.Button>
+							<Control.Button
+								variant="ghost"
+								pressed={props.movingNodeId === lbl().id}
+								onClick={() =>
+									props.onStartMove?.(
+										props.movingNodeId === lbl().id ? null : lbl().id,
+									)
+								}
+								title="Move node to another slot (M)"
+								aria-label="Move node"
+							>
+								✥
+							</Control.Button>
+							<Control.Button
+								variant="ghost"
+								onClick={() => goToPreset("focus", lbl().id)}
+								title="Focus camera (F)"
+								aria-label="Focus camera"
+							>
+								◎
+							</Control.Button>
+							<Control.Button
+								variant="ghost"
+								onClick={() => props.onDeleteNode?.(lbl().id)}
+								title="Remove node (Delete)"
+								aria-label="Remove node"
+							>
+								✕
+							</Control.Button>
+						</div>
+					)}
+				</Show>
+
+				{/* 2D port circle overlays removed — physical 3D port collars are raycast directly! */}
+
+				{/* Hovered / Selected 3D Conduit Pill */}
+				<Show when={hoveredConduit()}>
+					{(c) => (
+						<Show when={c().visible}>
+							<div
+								class="iso-conduit-pill"
+								style={{
+									transform: `translate(${Math.round(c().x)}px, ${Math.round(c().y)}px) translate(-50%, -100%)`,
+								}}
+							>
+								<Typography.Mono>
+									{c().label}
+									{(props.edgeCountsById?.[c().id] ?? 0) > 0
+										? ` · ${props.edgeCountsById?.[c().id]} recs`
+										: ""}
+								</Typography.Mono>
+								<button
+									type="button"
+									class="iso-conduit-pill__cut"
+									title="Disconnect conduit"
+									aria-label="Disconnect conduit"
+									onClick={() => {
+										props.onDisconnect?.(c().id);
+										setSelectedConduitId(null);
+									}}
+								>
+									✕
+								</button>
+							</div>
+						</Show>
+					)}
+				</Show>
+
+				{/* Live Cursor Badge While Dragging a 3D Wire */}
+				<Show when={dragWireHud()}>
+					{(hud) => (
+						<div
+							class="iso-drag-badge"
+							data-snapped={hud().snapped}
+							data-matched={hud().matched}
+							style={{
+								transform: `translate(${Math.round(hud().x + 14)}px, ${Math.round(hud().y - 14)}px)`,
+							}}
+						>
+							<Typography.Mono>{hud().label}</Typography.Mono>
+						</div>
+					)}
+				</Show>
+			</div>
+
+			{/* Warden Ghost Blueprint In-World Approval Bar */}
+			<Show when={props.ghostProposal}>
+				{(proposal) => (
+					<div class="iso-ghost-approval">
+						<div class="iso-ghost-approval__info">
+							<Status.Badge level="warn">
+								Warden Ghost Blueprint · {proposal().nodes.length} Nodes ·{" "}
+								{proposal().edges.length} Links
+							</Status.Badge>
+							<Typography.Paragraph>{proposal().summary}</Typography.Paragraph>
+						</div>
+						<div class="os-header-group">
+							<Control.Button
+								variant="primary"
+								onClick={() => props.onApproveGhost?.()}
+							>
+								✓ Approve & Materialize
+							</Control.Button>
+							<Control.Button
+								variant="ghost"
+								onClick={() => props.onRejectGhost?.()}
+							>
+								✕ Reject
+							</Control.Button>
+						</div>
+					</div>
+				)}
+			</Show>
+
+			{/* Top Center Mode Banner */}
+			<Show
+				when={
+					!props.ghostProposal &&
+					(props.placement || props.movingNodeId || props.wiringFrom)
+				}
+			>
+				<div class="iso-mode-banner">
+					<Show when={props.placement}>
+						{(bp) => (
+							<>
+								<Status.Badge level="ok">Placing: {bp().label}</Status.Badge>
+								<Typography.Mono>
+									Click an empty 3D slot · R to rotate (
+									{(props.placementTurn ?? 0) * 90}°) · Esc to finish
+								</Typography.Mono>
+								<Control.Button
+									variant="ghost"
+									onClick={() => props.onRotatePlacement?.()}
+								>
+									↻ Rotate
+								</Control.Button>
+								<Control.Button
+									variant="ghost"
+									onClick={() => props.onCancelPlacement?.()}
+								>
+									Done
+								</Control.Button>
+							</>
+						)}
+					</Show>
+					<Show when={!props.placement && props.movingNodeId}>
+						<Status.Badge level="busy">Moving Node</Status.Badge>
+						<Typography.Mono>
+							Click any empty 3D grid slot · Esc to cancel
+						</Typography.Mono>
+						<Control.Button
+							variant="ghost"
+							onClick={() => props.onStartMove?.(null)}
+						>
+							Cancel
+						</Control.Button>
+					</Show>
+					<Show
+						when={!props.placement && !props.movingNodeId && props.wiringFrom}
+					>
+						<Status.Badge level="warn">Click-to-Wire Active</Status.Badge>
+						<Typography.Mono>
+							Click a target port · Esc to cancel
+						</Typography.Mono>
+						<Control.Button
+							variant="ghost"
+							onClick={() => props.onWiringChange?.(null)}
+						>
+							Cancel
+						</Control.Button>
+					</Show>
+				</div>
+			</Show>
+
+			{/* Minimal Bottom-Right Camera Controls */}
+			<div class="iso-hud-bottom">
+				<fieldset class="ui-segmented" aria-label="3D camera views">
+					<Show when={props.onToggleCinemaCam}>
+						<Control.Button
+							variant="ghost"
+							pressed={props.cinemaCam !== false}
+							onClick={() => props.onToggleCinemaCam?.()}
+							title="Auto-frame acting robots and newly constructed 3D nodes cinematically"
+						>
+							🎬 Cinema
+						</Control.Button>
+					</Show>
+					<Control.Button
+						variant="ghost"
+						pressed={cameraMode() === "overview"}
+						onClick={() => goToPreset("overview")}
+					>
+						Overview
+					</Control.Button>
+					<Control.Button
+						variant="ghost"
+						pressed={cameraMode() === "focus"}
+						onClick={() => goToPreset("focus")}
+					>
+						Focus
+					</Control.Button>
+					<Control.Button
+						variant="ghost"
+						pressed={cameraMode() === "top"}
+						onClick={() => goToPreset("top")}
+					>
+						Top
+					</Control.Button>
+					<Control.Button
+						variant="ghost"
+						pressed={cameraMode() === "low"}
+						onClick={() => goToPreset("low")}
+					>
+						Low
+					</Control.Button>
+				</fieldset>
+			</div>
+		</div>
+	);
+};

@@ -1,0 +1,42 @@
+import { devtools } from "@tanstack/devtools-vite";
+import { tanstackStart } from "@tanstack/solid-start/plugin/vite";
+import { nitro } from "nitro/vite";
+import { defineConfig, type Plugin } from "vite";
+import solidPlugin from "vite-plugin-solid";
+
+const AGENT_CONFIG_SHIM = new URL(
+	"./src/lib/agent-config-shim.ts",
+	import.meta.url,
+).pathname;
+
+function shimMockupAgentConfig(): Plugin {
+	return {
+		name: "shim-mockup-agent-config",
+		enforce: "pre",
+		resolveId(source, importer) {
+			if (
+				importer?.includes("/mockup/agent/") &&
+				(source === "./config.js" || source.endsWith("/mockup/agent/config.js"))
+			) {
+				return AGENT_CONFIG_SHIM;
+			}
+			if (source.endsWith("/mockup/agent/config.js")) {
+				return AGENT_CONFIG_SHIM;
+			}
+			return null;
+		},
+	};
+}
+
+export default defineConfig({
+	resolve: {
+		tsconfigPaths: true,
+	},
+	plugins: [
+		shimMockupAgentConfig(),
+		devtools(),
+		nitro(),
+		tanstackStart(),
+		solidPlugin({ ssr: true }),
+	],
+});

@@ -1,0 +1,83 @@
+/* ==========================================================================
+   Observatory Spatial-First 3D OS Layout
+   100% full-viewport 3D canvas with ultra-slim floating top chrome.
+   Zero persistent 2D sidebars.
+   ========================================================================== */
+
+html,
+body {
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	background: var(--bg);
+	color: var(--ink);
+	font-family: var(--font-sans);
+	font-size: var(--text-md);
+}
+
+#app,
+.os-shell {
+	width: 100%;
+	height: 100%;
+	min-height: 100dvh;
+}
+
+.os-shell {
+	position: relative;
+	display: grid;
+	grid-template-rows: minmax(0, 1fr);
+	grid-template-columns: minmax(0, 1fr);
+	grid-template-areas: "main";
+	background: var(--bg-stage);
+}
+
+.os-shell > main {
+	grid-area: main;
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+	background: var(--bg-stage);
+}
+
+/* Slim floating spatial status pill at top of the 3D world */
+.os-shell > header {
+	position: absolute;
+	top: 10px;
+	left: 12px;
+	right: 12px;
+	z-index: 30;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+	padding: 6px 10px;
+	border: var(--border-w) solid var(--line-strong);
+	border-radius: var(--radius-pill);
+	background: var(--surface-glass);
+	box-shadow: var(--shadow-md);
+	backdrop-filter: blur(14px);
+	min-width: 0;
+}
+
+.os-shell > footer {
+	position: absolute;
+	bottom: 72px;
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 20;
+	pointer-events: none;
+	max-width: min(560px, calc(100vw - 48px));
+}
+
+@media (max-width: 1080px) {
+	.os-shell > header {
+		flex-wrap: wrap;
+		border-radius: var(--radius-md);
+	}
+	.os-shell > footer {
+		display: none;
+	}
+}

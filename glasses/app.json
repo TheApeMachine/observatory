@@ -1,0 +1,16 @@
+{
+  "package_id": "com.theapemachine.observatoryg2",
+  "edition": "202601",
+  "name": "Observatory G2",
+  "version": "0.1.0",
+  "min_sdk_version": "0.0.16",
+  "entrypoint": "index.html",
+  "permissions": [
+    {
+      "name": "network",
+      "desc": "Optionally syncs your Observatory workspace from your own relay server and streams glasses microphone audio to the same relay for voice input. Without a relay the app runs on built-in demo data and needs no network.",
+      "whitelist": []
+    }
+  ],
+  "supported_languages": ["en"]
+}

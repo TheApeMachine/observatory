@@ -1,0 +1,226 @@
+import {
+	type GraphEdge,
+	type GraphNode,
+	type HttpSinkDeliveryRecord,
+	isPipelinePrimitiveKind,
+	type OsMemoryEntry,
+	SPECIAL_NODES,
+	type VoiceSettings,
+	type WorldIntelItem,
+} from "./graph-ir";
+import { resolveComponentId } from "./mockup-catalog";
+
+const STORAGE_KEY = "observatory:spatial-os:v2";
+
+export interface PersistedOsWorkspace {
+	version: 2;
+	savedAt: number;
+	nodes: GraphNode[];
+	edges: GraphEdge[];
+	memories: OsMemoryEntry[];
+	intel: WorldIntelItem[];
+	storeBuffers?: Record<string, WorldIntelItem[]>;
+	cronLastRuns?: Record<string, number>;
+	sinkDeliveries?: Record<string, HttpSinkDeliveryRecord[]>;
+	voiceSettings?: VoiceSettings;
+	sfxEnabled?: boolean;
+	cinemaCam?: boolean;
+	idleEnabled?: boolean;
+	autoHealEnabled?: boolean;
+	idleIntervalSec?: number;
+}
+
+function sanitizePersistedNode(n: GraphNode): GraphNode {
+	const rawSpecial = n.specialKind;
+	const validSpecial =
+		rawSpecial && rawSpecial in SPECIAL_NODES ? rawSpecial : undefined;
+	const fallbackId = validSpecial
+		? SPECIAL_NODES[validSpecial].fallbackComponentId
+		: undefined;
+	const gx = Number.isFinite(n.grid?.[0])
+		? Math.max(-2, Math.min(2, Math.round(n.grid[0])))
+		: 0;
+	const gz = Number.isFinite(n.grid?.[1])
+		? Math.max(-2, Math.min(2, Math.round(n.grid[1])))
+		: 0;
+	return {
+		...n,
+		specialKind: validSpecial,
+		componentId: resolveComponentId(
+			n.componentId && n.componentId !== "event-bus"
+				? n.componentId
+				: (fallbackId ?? n.componentId),
+		),
+		grid: [gx, gz],
+		turn: Number.isFinite(n.turn) ? ((Math.round(n.turn) % 4) + 4) % 4 : 0,
+		isGhost: false,
+		config: n.config && typeof n.config === "object" ? n.config : {},
+		runtimeState: {
+			metrics: n.runtimeState?.metrics ?? {},
+			lastEvent: n.runtimeState?.lastEvent,
+			error: n.runtimeState?.error,
+			lastUpdatedAt: n.runtimeState?.lastUpdatedAt,
+			status:
+				validSpecial === "adsb-aviation-stream" ||
+				validSpecial === "ais-marine-stream" ||
+				(isPipelinePrimitiveKind(validSpecial) && Boolean(n.config?.url))
+					? "streaming"
+					: "idle",
+		},
+	};
+}
+
+function sanitizeCronLastRuns(
+	raw: unknown,
+	validNodeIds: Set<string>,
+): Record<string, number> | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const out: Record<string, number> = {};
+	for (const [id, ts] of Object.entries(raw as Record<string, unknown>)) {
+		if (!validNodeIds.has(id)) continue;
+		if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) out[id] = ts;
+	}
+	return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeSinkDeliveries(
+	raw: unknown,
+	validNodeIds: Set<string>,
+): Record<string, HttpSinkDeliveryRecord[]> | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const out: Record<string, HttpSinkDeliveryRecord[]> = {};
+	for (const [id, list] of Object.entries(raw as Record<string, unknown>)) {
+		if (!validNodeIds.has(id) || !Array.isArray(list) || list.length === 0) {
+			continue;
+		}
+		out[id] = (list as HttpSinkDeliveryRecord[]).slice(0, 5);
+	}
+	return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeStoreBuffers(
+	raw: unknown,
+	validNodeIds: Set<string>,
+): Record<string, WorldIntelItem[]> | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const out: Record<string, WorldIntelItem[]> = {};
+	for (const [id, list] of Object.entries(raw as Record<string, unknown>)) {
+		if (!validNodeIds.has(id) || !Array.isArray(list) || list.length === 0) {
+			continue;
+		}
+		out[id] = (list as WorldIntelItem[]).slice(0, 60);
+	}
+	return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function loadPersistedWorkspace(): PersistedOsWorkspace | null {
+	if (typeof window === "undefined") return null;
+	try {
+		const raw = window.localStorage.getItem(STORAGE_KEY);
+		if (!raw) return null;
+		const parsed = JSON.parse(raw) as Partial<PersistedOsWorkspace>;
+		if (
+			parsed.version !== 2 ||
+			!Array.isArray(parsed.nodes) ||
+			parsed.nodes.length === 0 ||
+			!Array.isArray(parsed.edges)
+		) {
+			return null;
+		}
+		// Reset transient states and auto-heal any legacy/invalid component IDs or grid coords
+		const cleanNodes: GraphNode[] = parsed.nodes
+			.filter((n) => n && !n.isGhost)
+			.map(sanitizePersistedNode);
+		const nodeIds = new Set(cleanNodes.map((n) => n.id));
+		const cleanEdges: GraphEdge[] = parsed.edges
+			.filter(
+				(e) =>
+					e && !e.isGhost && nodeIds.has(e.fromNode) && nodeIds.has(e.toNode),
+			)
+			.map((e) => ({ ...e, isGhost: false }));
+		return {
+			version: 2,
+			savedAt: parsed.savedAt ?? Date.now(),
+			nodes: cleanNodes,
+			edges: cleanEdges,
+			memories: Array.isArray(parsed.memories) ? parsed.memories : [],
+			intel: Array.isArray(parsed.intel) ? parsed.intel.slice(0, 36) : [],
+			storeBuffers: sanitizeStoreBuffers(parsed.storeBuffers, nodeIds),
+			cronLastRuns: sanitizeCronLastRuns(parsed.cronLastRuns, nodeIds),
+			sinkDeliveries: sanitizeSinkDeliveries(parsed.sinkDeliveries, nodeIds),
+			voiceSettings: parsed.voiceSettings,
+			sfxEnabled: parsed.sfxEnabled,
+			cinemaCam: parsed.cinemaCam,
+			idleEnabled: parsed.idleEnabled,
+			autoHealEnabled: parsed.autoHealEnabled,
+			idleIntervalSec: parsed.idleIntervalSec,
+		};
+	} catch {
+		return null;
+	}
+}
+
+export function savePersistedWorkspace(ws: PersistedOsWorkspace): void {
+	if (typeof window === "undefined") return;
+	try {
+		window.localStorage.setItem(STORAGE_KEY, JSON.stringify(ws));
+	} catch {
+		// Ignore quota errors
+	}
+}
+
+export function clearPersistedWorkspace(): void {
+	if (typeof window === "undefined") return;
+	try {
+		window.localStorage.removeItem(STORAGE_KEY);
+	} catch {
+		// Ignore
+	}
+}
+
+export function exportWorkspaceJson(ws: PersistedOsWorkspace): string {
+	return JSON.stringify(ws, null, 2);
+}
+
+export function parseImportedWorkspace(
+	rawJson: string,
+): PersistedOsWorkspace | null {
+	try {
+		const parsed = JSON.parse(rawJson) as Partial<PersistedOsWorkspace>;
+		if (
+			!Array.isArray(parsed.nodes) ||
+			parsed.nodes.length === 0 ||
+			!Array.isArray(parsed.edges)
+		) {
+			return null;
+		}
+		const cleanNodes = parsed.nodes
+			.filter((n) => n && !n.isGhost)
+			.map(sanitizePersistedNode);
+		const nodeIds = new Set(cleanNodes.map((n) => n.id));
+		return {
+			version: 2,
+			savedAt: Date.now(),
+			nodes: cleanNodes,
+			edges: parsed.edges
+				.filter(
+					(e) =>
+						e && !e.isGhost && nodeIds.has(e.fromNode) && nodeIds.has(e.toNode),
+				)
+				.map((e) => ({ ...e, isGhost: false })),
+			memories: Array.isArray(parsed.memories) ? parsed.memories : [],
+			intel: Array.isArray(parsed.intel) ? parsed.intel.slice(0, 36) : [],
+			storeBuffers: sanitizeStoreBuffers(parsed.storeBuffers, nodeIds),
+			cronLastRuns: sanitizeCronLastRuns(parsed.cronLastRuns, nodeIds),
+			sinkDeliveries: sanitizeSinkDeliveries(parsed.sinkDeliveries, nodeIds),
+			voiceSettings: parsed.voiceSettings,
+			sfxEnabled: parsed.sfxEnabled,
+			cinemaCam: parsed.cinemaCam,
+			idleEnabled: parsed.idleEnabled,
+			autoHealEnabled: parsed.autoHealEnabled,
+			idleIntervalSec: parsed.idleIntervalSec,
+		};
+	} catch {
+		return null;
+	}
+}

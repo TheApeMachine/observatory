@@ -1,0 +1,337 @@
+<!doctype html>
+<!--!
+  Robot Workshop
+  Copyright (c) Cliff Pyles
+  Released under the MIT License: https://opensource.org/license/mit
+  Original: https://codepen.io/editor/cliffpyles/pen/01a116e6-c2e5-7496-bc6c-08d5d38311ac
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="author" content="Cliff Pyles" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>Robot Workshop</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Manrope:wght@600;700;800&display=swap"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body data-state="loading">
+    <div class="bench" id="bench" data-tab="tray">
+      <header class="mast">
+        <p class="mast__brand">
+          <svg class="mark" viewBox="0 0 24 24" aria-hidden="true">
+            <defs>
+              <linearGradient id="mkA" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#ff9a5c" />
+                <stop offset=".55" stop-color="#ff6a3d" />
+                <stop offset="1" stop-color="#f0507a" />
+              </linearGradient>
+            </defs>
+            <path
+              d="M12 2.5v4"
+              stroke="url(#mkA)"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+            <circle cx="12" cy="2.6" r="1.7" fill="url(#mkA)" />
+            <rect
+              x="3"
+              y="6.5"
+              width="18"
+              height="15"
+              rx="5"
+              fill="url(#mkA)"
+            />
+            <circle cx="8.6" cy="14" r="2" fill="#1b0a04" />
+            <circle cx="15.4" cy="14" r="2" fill="#1b0a04" /></svg
+          >Robot Workshop
+        </p>
+        <label class="mast__name">
+          <span class="vh">Robot name</span>
+          <input
+            id="botName"
+            type="text"
+            maxlength="32"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Name this robot"
+          />
+          <svg class="ico mast__pen" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+          </svg>
+        </label>
+        <div class="mast__io">
+          <button
+            class="btn btn--icon"
+            id="clearBtn"
+            type="button"
+            data-icon="clear"
+            aria-label="Clear the plate"
+            title="Clear the plate"
+          ></button>
+          <button
+            class="btn"
+            id="libraryBtn"
+            type="button"
+            data-icon="library"
+            aria-label="Open the robot library"
+          >
+            <span>Library</span>
+          </button>
+          <button
+            class="btn"
+            id="importBtn"
+            type="button"
+            data-icon="upload"
+            aria-label="Import a design file"
+          >
+            <span>Import</span>
+          </button>
+          <input
+            id="importFile"
+            type="file"
+            accept=".json,application/json"
+            hidden
+          />
+          <button
+            class="btn btn--primary"
+            id="exportBtn"
+            type="button"
+            data-icon="download"
+            disabled
+          >
+            <span>Export</span>
+          </button>
+        </div>
+      </header>
+
+      <nav class="docs" id="docs" aria-label="Workspaces"></nav>
+
+      <main class="stage">
+        <canvas
+          id="view"
+          aria-label="Build plate. Drag parts here from the catalog, or pick one up and click where it goes. Tap a part on the robot to select it."
+        ></canvas>
+        <div class="boot">
+          <svg class="mark mark--big" viewBox="0 0 24 24" aria-hidden="true">
+            <defs>
+              <linearGradient id="mkB" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#ff9a5c" />
+                <stop offset=".55" stop-color="#ff6a3d" />
+                <stop offset="1" stop-color="#f0507a" />
+              </linearGradient>
+            </defs>
+            <path
+              d="M12 2.5v4"
+              stroke="url(#mkB)"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+            <circle cx="12" cy="2.6" r="1.7" fill="url(#mkB)" />
+            <rect
+              x="3"
+              y="6.5"
+              width="18"
+              height="15"
+              rx="5"
+              fill="url(#mkB)"
+            />
+            <circle cx="8.6" cy="14" r="2" fill="#1b0a04" />
+            <circle cx="15.4" cy="14" r="2" fill="#1b0a04" />
+          </svg>
+          <p class="boot__load">Loading the workshop…</p>
+          <span class="boot__bar" aria-hidden="true"></span>
+          <p class="boot__fail">
+            <b>The workshop could not load.</b> A library failed to load, or
+            this browser has no WebGL. Check the connection and run the pen
+            again.<small id="bootWhy"></small>
+          </p>
+        </div>
+        <div class="viewctl">
+          <div
+            class="axis"
+            id="axis"
+            tabindex="0"
+            role="application"
+            aria-label="Orbit control. Drag, or use the arrow keys, to turn the view. Plus and minus zoom. Home resets."
+          ></div>
+          <div class="viewctl__zoom">
+            <button
+              class="pip"
+              id="zoomOut"
+              type="button"
+              data-icon="minus"
+              aria-label="Zoom out"
+            ></button>
+            <button
+              class="pip"
+              id="homeBtn"
+              type="button"
+              data-icon="home"
+              aria-label="Reset the view"
+            ></button>
+            <button
+              class="pip"
+              id="zoomIn"
+              type="button"
+              data-icon="plus"
+              aria-label="Zoom in"
+            ></button>
+          </div>
+        </div>
+        <div class="tools" id="tools" role="toolbar" aria-label="Edit">
+          <button
+            class="pip"
+            id="undoBtn"
+            type="button"
+            data-icon="undo"
+            aria-keyshortcuts="Control+Z Meta+Z"
+            disabled
+          >
+            <span>Undo</span><kbd>⌘Z</kbd>
+          </button>
+          <button
+            class="pip"
+            id="redoBtn"
+            type="button"
+            data-icon="redo"
+            aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z"
+            disabled
+          >
+            <span>Redo</span><kbd>⇧⌘Z</kbd>
+          </button>
+          <button
+            class="pip"
+            id="mirrorBtn"
+            type="button"
+            data-icon="mirror"
+            aria-keyshortcuts="m"
+            disabled
+          >
+            <span>Mirror</span><kbd>M</kbd>
+          </button>
+          <button
+            class="pip"
+            id="removeBtn"
+            type="button"
+            data-icon="trash"
+            aria-keyshortcuts="Delete"
+            disabled
+          >
+            <span>Remove</span><kbd>⌫</kbd>
+          </button>
+        </div>
+        <div class="rail">
+          <p class="rail__fig" id="fig"></p>
+          <p class="rail__say" id="say" role="status"></p>
+          <p class="rail__cam" id="cam" aria-label="Camera"></p>
+        </div>
+      </main>
+
+      <nav class="tabs" aria-label="Bench sections">
+        <button type="button" data-tab="tray" aria-pressed="true">Parts</button>
+        <button type="button" data-tab="part" aria-pressed="false">Part</button>
+        <button type="button" data-tab="deck" aria-pressed="false">
+          Motion
+        </button>
+      </nav>
+
+      <aside class="tray" data-panel="tray" aria-label="Parts catalog">
+        <div class="tray__in" id="tray">
+          <section class="runner runner--ghost" aria-hidden="true">
+            <h2 class="runner__tag"><b>A</b>Chassis</h2>
+            <ul class="runner__frame">
+              <li><span class="gate"></span></li>
+              <li><span class="gate"></span></li>
+              <li><span class="gate"></span></li>
+              <li><span class="gate"></span></li>
+            </ul>
+          </section>
+        </div>
+      </aside>
+
+      <div class="side">
+        <section
+          class="slip"
+          id="slip"
+          data-panel="part"
+          aria-label="Part settings"
+        ></section>
+      </div>
+
+      <section class="deck" data-panel="deck" aria-label="Motion">
+        <div class="deck__bar"><span id="deckBar"></span></div>
+        <div class="deck__in" id="deck"></div>
+      </section>
+    </div>
+
+    <img id="ghost" alt="" hidden />
+
+    <dialog class="sheet" id="exportSheet" aria-labelledby="exportTitle">
+      <header class="sheet__head">
+        <h2 id="exportTitle">Export</h2>
+        <button
+          class="btn btn--icon"
+          id="exportClose"
+          type="button"
+          data-icon="close"
+          aria-label="Close export"
+        ></button>
+      </header>
+      <div class="sheet__body" id="exportBody"></div>
+      <p class="sheet__say" id="exportSay" role="status"></p>
+      <div class="sheet__bar"><span id="exportBar"></span></div>
+    </dialog>
+
+    <dialog
+      class="sheet sheet--wide"
+      id="librarySheet"
+      aria-labelledby="libraryTitle"
+    >
+      <header class="sheet__head">
+        <h2 id="libraryTitle">Library</h2>
+        <button
+          class="btn btn--icon"
+          id="libraryClose"
+          type="button"
+          data-icon="close"
+          aria-label="Close the library"
+        ></button>
+      </header>
+      <p class="sheet__note">
+        Finished robots, each a different kind of machine. Open one as it is, or
+        use it as a starting point: it opens as your own copy in a new
+        workspace.
+      </p>
+      <div class="shelf" id="libraryBody"></div>
+    </dialog>
+
+    <script>
+      addEventListener(
+        "error",
+        (e) => {
+          const fatal = e.target === window || e.target.tagName === "SCRIPT";
+          if (!fatal || document.body.dataset.state !== "loading") return;
+          document.body.dataset.state = "error";
+          document.querySelector("#bootWhy").textContent =
+            e.message || "A script or one of its imports did not arrive.";
+        },
+        true,
+      );
+    </script>
+    <script type="module" src="./main.js"></script>
+    <link
+      rel="stylesheet"
+      href="https://assets.commonletter.com/codepen.css"
+      media="print"
+      referrerpolicy="no-referrer-when-downgrade"
+    />
+  </body>
+</html>

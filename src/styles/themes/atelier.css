@@ -1,0 +1,150 @@
+/* ==========================================================================
+   Theme 3: Atelier (Warm Industrial Workshop)
+   Inspired by ./mockup/agent/style.css — indigo/bone ground, tangerine brand.
+   All 6 modes: light, dim, dark × standard, high contrast.
+   ========================================================================== */
+
+:root[data-theme="atelier"] {
+	--font-sans: "Manrope", "Inter", system-ui, sans-serif;
+	--font-display: "Manrope", system-ui, sans-serif;
+	--font-mono: "JetBrains Mono", ui-monospace, monospace;
+	--radius-xs: 6px;
+	--radius-sm: 8px;
+	--radius-md: 12px;
+	--radius-lg: 16px;
+}
+
+/* --- Light --- */
+:root[data-theme="atelier"][data-mode="light"] {
+	color-scheme: light;
+	--bg: #f3ede4;
+	--bg-stage: #ebe3d6;
+	--surface: #fdfaf5;
+	--surface-2: #f5efe6;
+	--surface-3: #e8dfd1;
+	--surface-glass: rgba(253, 250, 245, 0.9);
+	--ink: #1b1614;
+	--ink-2: #4a3f3a;
+	--muted: #6e6058;
+	--line: #d9cdc0;
+	--line-strong: #a89786;
+	--grid-line: rgba(27, 22, 20, 0.075);
+	--accent: #d44d1e;
+	--accent-strong: #b03a11;
+	--accent-ink: #ffffff;
+	--accent-soft: rgba(212, 77, 30, 0.13);
+	--focus: #d44d1e;
+	--scrollbar-thumb: #9e8f80;
+	--scrollbar-track: #ebe3d6;
+}
+
+/* --- Light High-Contrast --- */
+:root[data-theme="atelier"][data-mode="light"][data-contrast="high"] {
+	--bg: #ffffff;
+	--bg-stage: #faf6f0;
+	--surface: #ffffff;
+	--surface-2: #f4ece1;
+	--surface-3: #e5d7c5;
+	--surface-glass: #ffffff;
+	--ink: #000000;
+	--ink-2: #1c1410;
+	--muted: #3d2e26;
+	--line: #5c493e;
+	--line-strong: #000000;
+	--grid-line: rgba(0, 0, 0, 0.18);
+	--accent: #a6320a;
+	--accent-strong: #7a2103;
+	--accent-ink: #ffffff;
+	--accent-soft: rgba(166, 50, 10, 0.18);
+	--focus: #000000;
+}
+
+/* --- Dim --- */
+:root[data-theme="atelier"][data-mode="dim"] {
+	color-scheme: dark;
+	--bg: #1a1d30;
+	--bg-stage: #1f233a;
+	--surface: #252a45;
+	--surface-2: #2d3354;
+	--surface-3: #373f66;
+	--surface-glass: rgba(37, 42, 69, 0.9);
+	--ink: #f0f2ff;
+	--ink-2: #c2c8eb;
+	--muted: #929ac4;
+	--line: rgba(176, 188, 255, 0.18);
+	--line-strong: rgba(176, 188, 255, 0.38);
+	--grid-line: rgba(190, 200, 255, 0.075);
+	--accent: #ff824d;
+	--accent-strong: #ffa278;
+	--accent-ink: #240d04;
+	--accent-soft: rgba(255, 130, 77, 0.18);
+	--focus: #ffa278;
+	--scrollbar-thumb: #596294;
+	--scrollbar-track: #252a45;
+}
+
+/* --- Dim High-Contrast --- */
+:root[data-theme="atelier"][data-mode="dim"][data-contrast="high"] {
+	--bg: #141729;
+	--bg-stage: #191d33;
+	--surface: #202540;
+	--surface-2: #293052;
+	--surface-3: #363f6b;
+	--surface-glass: #202540;
+	--ink: #ffffff;
+	--ink-2: #eaedff;
+	--muted: #c6cdf5;
+	--line: #8a95d1;
+	--line-strong: #e0e5ff;
+	--grid-line: rgba(210, 218, 255, 0.16);
+	--accent: #ff9c6e;
+	--accent-strong: #ffc2a6;
+	--accent-ink: #000000;
+	--accent-soft: rgba(255, 156, 110, 0.26);
+	--focus: #ffffff;
+}
+
+/* --- Dark --- */
+:root[data-theme="atelier"][data-mode="dark"] {
+	color-scheme: dark;
+	--bg: #0d0f1a;
+	--bg-stage: #111424;
+	--surface: #151829;
+	--surface-2: #1c2036;
+	--surface-3: #262b47;
+	--surface-glass: rgba(21, 24, 41, 0.9);
+	--ink: #eef0ff;
+	--ink-2: #b2b8de;
+	--muted: #7f86b0;
+	--line: rgba(166, 178, 255, 0.15);
+	--line-strong: rgba(166, 178, 255, 0.34);
+	--grid-line: rgba(180, 192, 255, 0.065);
+	--accent: #ff7a45;
+	--accent-strong: #ff9e73;
+	--accent-ink: #240c03;
+	--accent-soft: rgba(255, 122, 69, 0.17);
+	--focus: #ff9e73;
+	--scrollbar-thumb: #4b5280;
+	--scrollbar-track: #151829;
+}
+
+/* --- Dark High-Contrast --- */
+:root[data-theme="atelier"][data-mode="dark"][data-contrast="high"] {
+	--bg: #000000;
+	--bg-stage: #06070d;
+	--surface: #0b0d17;
+	--surface-2: #15192b;
+	--surface-3: #242a45;
+	--surface-glass: #0b0d17;
+	--ink: #ffffff;
+	--ink-2: #edf0ff;
+	--muted: #c8cef2;
+	--line: #8792cc;
+	--line-strong: #ffffff;
+	--grid-line: rgba(200, 210, 255, 0.18);
+	--accent: #ff9966;
+	--accent-strong: #ffc2a3;
+	--accent-ink: #000000;
+	--accent-soft: rgba(255, 153, 102, 0.28);
+	--focus: #ffff00;
+}

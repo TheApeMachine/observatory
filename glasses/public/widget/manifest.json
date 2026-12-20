@@ -1,0 +1,32 @@
+{
+  "layout": "layout.json",
+  "icon": "icon.png",
+  "config": {},
+  "interval": { "seconds": 300 },
+  "data": {
+    "interval": 300,
+    "endpoint": "http://localhost:3010/api/glasses/widget",
+    "request": {
+      "method": "GET",
+      "url": "http://localhost:3010/api/glasses/widget"
+    }
+  },
+  "responseMap": {
+    "title": "$.title",
+    "summary": "$.summary",
+    "detail": "$.detail"
+  },
+  "bindings": {
+    "title": { "from": "data.title" },
+    "summary": { "from": "data.summary" },
+    "detail": { "from": "data.detail" }
+  },
+  "defaultData": {
+    "config": {},
+    "response": {
+      "title": "OBSERVATORY",
+      "summary": "demo workspace",
+      "detail": "8 nodes / nominal"
+    }
+  }
+}

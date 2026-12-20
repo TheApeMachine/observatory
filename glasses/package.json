@@ -1,0 +1,34 @@
+{
+  "name": "observatory-glasses",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Even Realities G2 integration for the Observatory app — 2.5D isometric glasses UI + dashboard widget",
+  "scripts": {
+    "dev": "vite dev --port 5173 --host",
+    "build": "vite build",
+    "preview": "vite preview --port 5173 --host",
+    "typecheck": "tsc --noEmit",
+    "sim": "evenhub-simulator http://localhost:5173/",
+    "sim:ci": "evenhub-simulator http://localhost:5173/ --automation-port 9898",
+    "frames": "tsx scripts/render-frames.ts",
+    "voice-test": "tsx scripts/test-voice-loop.ts",
+    "icon": "tsx scripts/make-icon.ts",
+    "qr": "evenhub qr --url"
+  },
+  "dependencies": {
+    "@evenrealities/even_hub_sdk": "^0.0.16",
+    "@evenrealities/pretext": "^0.1.4",
+    "solid-js": "^1.9.12"
+  },
+  "devDependencies": {
+    "@evenrealities/evenhub-cli": "^0.3.1",
+    "@evenrealities/evenhub-simulator": "^0.9.5",
+    "@napi-rs/canvas": "^1.2.1",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.2",
+    "vite": "^8.0.0",
+    "vite-plugin-solid": "^2.11.17"
+  }
+}

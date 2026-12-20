@@ -1,0 +1,1345 @@
+import type { StatusLevel } from "../components/ui/status";
+
+/**
+ * Typed port contracts governing live data flow and protocol compatibility
+ * across the 3D board, execution runtime, and self-modifying agent tools.
+ */
+export type PortContract =
+	| "llm_provider"
+	| "tool_mcp"
+	| "prompt_in"
+	| "message_out"
+	| "data_stream"
+	| "geo_stream"
+	| "os_graph_control";
+
+export type RuntimeStatus =
+	| "idle"
+	| "thinking"
+	| "retrieving"
+	| "streaming"
+	| "tool_calling"
+	| "mutating_graph"
+	| "error"
+	| "awaiting_approval";
+
+export type SpecialNodeKind =
+	| "world-globe"
+	| "local-llm-provider"
+	| "http-source"
+	| "data-transform"
+	| "llm-transform"
+	| "condition-router"
+	| "data-store"
+	| "intel-reader-display"
+	| "audio-output"
+	| "http-sink"
+	| "cron-trigger"
+	| "adsb-aviation-stream"
+	| "ais-marine-stream"
+	| "local-agent-bridge"
+	| "os-architect";
+
+export function isPipelinePrimitiveKind(
+	kind?: SpecialNodeKind,
+): kind is "http-source" | "data-transform" | "data-store" {
+	return (
+		kind === "http-source" || kind === "data-transform" || kind === "data-store"
+	);
+}
+
+export interface TypedPortDef {
+	id: string;
+	name: string;
+	note: string;
+	contract: PortContract;
+	via: string[];
+}
+
+export interface NodeRuntimeMetrics {
+	throughput?: number;
+	latencyMs?: number;
+	entityCount?: number;
+	tokensPerSec?: number;
+}
+
+export interface NodeRuntimeState {
+	status: RuntimeStatus;
+	metrics: NodeRuntimeMetrics;
+	lastEvent?: string;
+	lastUpdatedAt?: number;
+	error?: string;
+}
+
+export type ProviderKind =
+	| "openai"
+	| "ollama"
+	| "lmstudio"
+	| "vllm"
+	| "llama-cpp"
+	| "openai-compat"
+	| "local-cli";
+
+export type ApiSchemaKind = "openai-responses" | "chat-completions";
+
+export interface McpToolDescriptor {
+	name: string;
+	description?: string;
+	/** JSON-stringified JSON Schema for strict createServerFn serializability */
+	inputSchemaJson?: string;
+}
+
+export interface ToolTraceStep {
+	callId: string;
+	turn: number;
+	name: string;
+	category: "os_graph" | "external" | "mcp";
+	argsJson: string;
+	outputPreview: string;
+	ok: boolean;
+	durationMs: number;
+}
+
+export interface AgentChatMessage {
+	id: string;
+	role: "user" | "assistant";
+	text: string;
+	timestamp: number;
+	providerUsed?: string;
+	wireProtocol?: string;
+	liveModel?: boolean;
+	connectionError?: string;
+	turns?: number;
+	totalTokens?: number;
+	toolTrace?: ToolTraceStep[];
+}
+
+export interface NodeConfig {
+	// AI Provider / Agent config
+	providerKind?: ProviderKind;
+	apiSchema?: ApiSchemaKind;
+	baseUrl?: string;
+	model?: string;
+	apiKey?: string;
+	apiKeyEnvVar?: string;
+	reasoningEffort?: "low" | "medium" | "high";
+	systemPrompt?: string;
+	canMutateGraph?: boolean;
+	allowExternalTools?: boolean;
+	allowLocalShell?: boolean;
+	// MCP Tool Server config
+	mcpUrl?: string;
+	discoveredTools?: string[];
+	discoveredToolSchemas?: McpToolDescriptor[];
+	// Composable Pipeline Primitives (HTTP Poller, Data Wrangler, Dataset Store, 3D Holo Display, Audio Sink)
+	url?: string;
+	httpMethod?: "GET" | "POST";
+	httpHeadersJson?: string;
+	httpBodyJson?: string;
+	parseAs?: "auto" | "json" | "rss" | "text";
+	extractPath?: string;
+	fieldMapJson?: string;
+	filterExpr?: string;
+	matchExpr?: string;
+	transformCode?: string;
+	promptTemplate?: string;
+	maxBatchItems?: number;
+	dedupeKey?: string;
+	maxRecords?: number;
+	// Audio / Voice Output Sink config
+	speakTemplate?: string;
+	announceMode?: "new-only" | "latest";
+	cooldownMs?: number;
+	maxSpokenItems?: number;
+	playChime?: boolean;
+	// Generic HTTP Webhook / Action Sink config
+	webhookUrl?: string;
+	webhookMethod?: "POST" | "PUT" | "PATCH";
+	webhookHeadersJson?: string;
+	bodyTemplate?: string;
+	sendMode?: "new-only" | "latest";
+	maxSentItems?: number;
+	// Generic Schedule / Cron Pulse Trigger config
+	intervalSec?: number;
+	enabled?: boolean;
+	payloadText?: string;
+	triggerLabel?: string;
+	// Geospatial / Stream / Display config
+	streamSource?: "simulated" | "opensky" | "custom-url";
+	streamUrl?: string;
+	regionPreset?: "tokyo" | "europe" | "us-west" | "singapore" | "global";
+	pollIntervalMs?: number;
+	filterRule?: string;
+	readerStoryIndex?: number;
+	// Globe focus
+	focusLat?: number;
+	focusLng?: number;
+	focusLabel?: string;
+	[key: string]: unknown;
+}
+
+export interface GraphNode {
+	id: string;
+	componentId: string;
+	specialKind?: SpecialNodeKind;
+	agentPresetId?: string;
+	label: string;
+	category: string;
+	grid: [number, number];
+	turn: number;
+	typeIndex: number;
+	stateIndex: number;
+	region: { label: string; lng: number; lat: number };
+	config: NodeConfig;
+	runtimeState: NodeRuntimeState;
+	/** True when proposed by an Architect Agent in Blueprint/Approval mode */
+	isGhost?: boolean;
+}
+
+export interface GraphEdge {
+	id: string;
+	fromNode: string;
+	fromPort: number;
+	toNode: string;
+	toPort: number;
+	protocol: string;
+	contract: PortContract;
+	isGhost?: boolean;
+	packetsPerSec?: number;
+	lastPulseAt?: number;
+}
+
+export interface GhostProposal {
+	id: string;
+	proposerNodeId: string;
+	proposerLabel: string;
+	summary: string;
+	nodes: GraphNode[];
+	edges: GraphEdge[];
+	createdAt: number;
+}
+
+export interface ConstructionBeamEvent {
+	id: string;
+	fromNodeId: string;
+	targetGrid: [number, number];
+	color: string;
+	createdAt: number;
+}
+
+export interface UplinkBeamEvent {
+	id: string;
+	nodeId: string;
+	color: string;
+	label: string;
+	createdAt: number;
+}
+
+export interface AgentSpeechBubble {
+	nodeId: string;
+	agentLabel: string;
+	headline: string;
+	body?: string;
+	kind: "thinking" | "uplink" | "building" | "speech" | "error";
+	liveModel?: boolean;
+	wireProtocol?: string;
+	turns?: number;
+	toolCount?: number;
+	mutationCount?: number;
+	updatedAt: number;
+}
+
+export interface DirectorBeat {
+	kind:
+		| "thinking"
+		| "external_uplink"
+		| "mcp_call"
+		| "building"
+		| "complete"
+		| "error";
+	agentId: string;
+	agentLabel: string;
+	providerId?: string;
+	targetGrid?: [number, number];
+	turn: number;
+	headline: string;
+	detail?: string;
+}
+
+/**
+ * Formats arbitrarily long local MLX / HuggingFace / Ollama model slugs
+ * cleanly for compact spatial HUD pills while preserving full ID in tooltips.
+ */
+export function shortModelName(model: string | undefined, maxLen = 22): string {
+	const raw = (model ?? "").trim();
+	if (!raw) return "model";
+	const tail = raw.includes("/") ? (raw.split("/").pop() ?? raw) : raw;
+	if (tail.length <= maxLen) return tail;
+	return `${tail.slice(0, maxLen - 1)}…`;
+}
+
+export type OsTaskKind = "user_goal" | "self_heal" | "idle_daemon";
+export type OsTaskPriority = "high" | "normal" | "background";
+export type OsTaskStatus =
+	| "queued"
+	| "running"
+	| "completed"
+	| "failed"
+	| "paused";
+
+export interface OsTask {
+	id: string;
+	title: string;
+	goal: string;
+	kind: OsTaskKind;
+	priority: OsTaskPriority;
+	status: OsTaskStatus;
+	assignedAgentId: string;
+	assignedAgentLabel: string;
+	recurring?: boolean;
+	cycleCount: number;
+	createdAt: number;
+	startedAt?: number;
+	completedAt?: number;
+	summary?: string;
+	providerUsed?: string;
+	liveModel?: boolean;
+	toolCount?: number;
+	mutationCount?: number;
+	/** Optional target node ID when this task is repairing a faulty node */
+	incidentFingerprint?: string;
+	targetNodeId?: string;
+	/** Whether the OS should speak the summary aloud upon completion */
+	speakReply?: boolean;
+}
+
+export interface ScheduledTaskSpec {
+	title: string;
+	goal: string;
+	priority: OsTaskPriority;
+	assignedAgentId?: string;
+	recurring?: boolean;
+}
+
+export interface WorldIntelItem {
+	id: string;
+	title: string;
+	summary: string;
+	source: string;
+	/** Open-ended record category tag (e.g. "news", "company", "repo", "paper", "seismic", "market", "api") */
+	category: string;
+	url?: string;
+	lat?: number;
+	lng?: number;
+	regionLabel?: string;
+	timestamp: number;
+	agentLabel?: string;
+	taskId?: string;
+}
+
+export interface HttpSinkDeliveryRecord {
+	at: number;
+	ok: boolean;
+	status: number;
+	latencyMs: number;
+	title: string;
+	error?: string;
+}
+
+export interface NodeOutputSnapshot {
+	nodeId: string;
+	label: string;
+	kind: string;
+	status: RuntimeStatus;
+	itemCount: number;
+	sampleItems: Array<{
+		title: string;
+		summary: string;
+		source: string;
+		category: string;
+		url?: string;
+		lat?: number;
+		lng?: number;
+	}>;
+	rawPreview?: string;
+	httpStatus?: number;
+	detectedFormat?: string;
+	upstreamItemCount?: number;
+	upstreamSampleKeys?: string[];
+	configSummary?: string;
+	wiredInputs?: string[];
+	wiredOutputs?: string[];
+	error?: string;
+	warning?: string;
+	updatedAt?: number;
+}
+
+export type OsIncidentSeverity = "error" | "warning";
+export type OsIncidentSource = "pipeline" | "topology" | "tool" | "runtime";
+export type OsIncidentStatus = "open" | "healing" | "resolved" | "suppressed";
+
+export interface OsIncident {
+	id: string;
+	fingerprint: string;
+	severity: OsIncidentSeverity;
+	source: OsIncidentSource;
+	nodeId?: string;
+	nodeLabel?: string;
+	title: string;
+	message: string;
+	hint: string;
+	configSummary?: string;
+	upstreamSampleKeys?: string[];
+	status: OsIncidentStatus;
+	firstSeenAt: number;
+	lastSeenAt: number;
+	healAttempts: number;
+	maxHealAttempts: number;
+	lastHealAt?: number;
+	lastAttemptSummary?: string;
+	resolvedAt?: number;
+}
+
+export interface OsRuntimeErrorRecord {
+	id: string;
+	source: "runtime" | "tool";
+	message: string;
+	detail?: string;
+	nodeId?: string;
+	timestamp: number;
+}
+
+export interface OsMemoryEntry {
+	id: string;
+	key: string;
+	value: string;
+	category: "fact" | "preference" | "watch" | "finding";
+	sourceAgent?: string;
+	updatedAt: number;
+}
+
+export interface DelegationBeamEvent {
+	id: string;
+	fromNodeId: string;
+	toNodeId: string;
+	label: string;
+	createdAt: number;
+}
+
+export interface VoiceSettings {
+	voiceName?: string;
+	rate: number;
+	ttsEndpoint?: string;
+	ttsModel?: string;
+	ttsVoice?: string;
+	ttsApiKey?: string;
+}
+
+/**
+ * Strips noisy Markdown syntax (`**`, `###`, backticks) into clean, cinematic prose
+ * for in-world 3D speech bubbles.
+ */
+export function toCleanSpeechText(raw: string, maxChars = 240): string {
+	const cleaned = raw
+		.replace(/```[\s\S]*?```/g, "")
+		.replace(/\*\*([^*]+)\*\*/g, "$1")
+		.replace(/\*([^*]+)\*/g, "$1")
+		.replace(/`([^`]+)`/g, "$1")
+		.replace(/^#{1,6}\s+/gm, "")
+		.replace(/^\s*[-*•]\s+/gm, "· ")
+		.replace(/\s+/g, " ")
+		.trim();
+	if (cleaned.length <= maxChars) return cleaned;
+	return `${cleaned.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+/**
+ * Prepares natural spoken prose for TTS (removes URLs, markdown, and bracket tags
+ * so the voice assistant speaks smoothly without reading syntax aloud).
+ */
+export function toSpokenText(raw: string, maxChars = 420): string {
+	const cleaned = raw
+		.replace(/```[\s\S]*?```/g, "")
+		.replace(/https?:\/\/\S+/g, "")
+		.replace(/\[[^\]]*\]/g, "")
+		.replace(/\*\*([^*]+)\*\*/g, "$1")
+		.replace(/\*([^*]+)\*/g, "$1")
+		.replace(/`([^`]+)`/g, "$1")
+		.replace(/^#{1,6}\s+/gm, "")
+		.replace(/[·•|]/g, ", ")
+		.replace(/\s+/g, " ")
+		.trim();
+	if (cleaned.length <= maxChars) return cleaned;
+	const cut = cleaned.slice(0, maxChars);
+	const lastDot = Math.max(
+		cut.lastIndexOf(". "),
+		cut.lastIndexOf("! "),
+		cut.lastIndexOf("? "),
+	);
+	return lastDot > 80 ? cut.slice(0, lastDot + 1) : `${cut.trimEnd()}.`;
+}
+
+export type JsonPrimitive = string | number | boolean | null;
+
+export interface GeoEntity {
+	id: string;
+	sourceNodeId: string;
+	lat: number;
+	lng: number;
+	altitude?: number;
+	heading?: number;
+	speed?: number;
+	category:
+		| "aircraft"
+		| "vessel"
+		| "satellite"
+		| "sensor"
+		| "event"
+		| "agent"
+		| string;
+	label?: string;
+	timestamp: number;
+	metadata?: Record<string, JsonPrimitive>;
+	trail?: [number, number][];
+}
+
+export interface GeoAlert {
+	id: string;
+	sourceNodeId: string;
+	entityId?: string;
+	lat: number;
+	lng: number;
+	severity: "info" | "warn" | "crit";
+	title: string;
+	detail: string;
+	timestamp: number;
+}
+
+export interface SpecialNodeSpec {
+	id: SpecialNodeKind;
+	name: string;
+	category: string;
+	summary: string;
+	fallbackComponentId: string;
+	swatch: string;
+	accent: string;
+	inputs: TypedPortDef[];
+	outputs: TypedPortDef[];
+	defaultConfig: NodeConfig;
+}
+
+export const REGION_PRESETS: Record<
+	NonNullable<NodeConfig["regionPreset"]>,
+	{ label: string; lat: number; lng: number; zoom: number }
+> = {
+	tokyo: { label: "Tokyo Bay · JP", lat: 35.62, lng: 139.84, zoom: 7.4 },
+	europe: { label: "North Sea · EU", lat: 52.1, lng: 4.5, zoom: 5.8 },
+	"us-west": {
+		label: "San Francisco Bay · US",
+		lat: 37.75,
+		lng: -122.42,
+		zoom: 7.2,
+	},
+	singapore: {
+		label: "Singapore Strait · SG",
+		lat: 1.28,
+		lng: 103.85,
+		zoom: 8.1,
+	},
+	global: { label: "Orbital Global", lat: 24.0, lng: 15.0, zoom: 2.2 },
+};
+
+export const SPECIAL_NODES: Record<SpecialNodeKind, SpecialNodeSpec> = {
+	"world-globe": {
+		id: "world-globe",
+		name: "3D World Globe",
+		category: "Geospatial & World",
+		summary:
+			"Live holographic 3D orbital globe accepting streaming geospatial entities & alerts. Click to dive seamlessly into Mapbox GL 3D.",
+		fallbackComponentId: "cdn",
+		swatch: "#1FC8B8",
+		accent: "#52F2E2",
+		inputs: [
+			{
+				id: "geo_stream",
+				name: "GeoStream",
+				note: "Live aircraft, vessels, sensors, or any geolocated JSON.",
+				contract: "geo_stream",
+				via: ["websocket", "sse", "https"],
+			},
+			{
+				id: "alerts",
+				name: "Alerts",
+				note: "Anomaly rings and tactical alerts projected onto the globe.",
+				contract: "data_stream",
+				via: ["otlp", "sse", "https"],
+			},
+			{
+				id: "camera_focus",
+				name: "CameraFocus",
+				note: "Region or coordinate focus directives.",
+				contract: "prompt_in",
+				via: ["mcp", "https"],
+			},
+		],
+		outputs: [
+			{
+				id: "selected_entity",
+				name: "SelectedEntity",
+				note: "Emits live telemetry when a user clicks an aircraft, ship, or event.",
+				contract: "geo_stream",
+				via: ["mcp", "websocket", "https"],
+			},
+			{
+				id: "region_events",
+				name: "RegionEvents",
+				note: "Sector boundary entries and geofence triggers.",
+				contract: "data_stream",
+				via: ["sse", "kafka"],
+			},
+		],
+		defaultConfig: {
+			regionPreset: "tokyo",
+			focusLat: 35.62,
+			focusLng: 139.84,
+			focusLabel: "Tokyo Bay · JP",
+		},
+	},
+	"local-llm-provider": {
+		id: "local-llm-provider",
+		name: "AI Model · Responses API",
+		category: "Local AI & Providers",
+		summary:
+			"Connects agents to real local or cloud models (Ollama, LM Studio, vLLM, llama.cpp, OpenAI) via the OpenAI Responses API (/v1/responses) with multi-turn tool calling.",
+		fallbackComponentId: "llm-inference-server",
+		swatch: "#8B5CF6",
+		accent: "#C8F150",
+		inputs: [
+			{
+				id: "inference_req",
+				name: "Responses Req",
+				note: "Multi-turn OpenAI Responses API tool-calling requests from connected agents.",
+				contract: "prompt_in",
+				via: ["openai", "https", "grpc"],
+			},
+		],
+		outputs: [
+			{
+				id: "llm_cap",
+				name: "LLM Capability",
+				note: "Supplies live Responses API inference & function calling to wired agents.",
+				contract: "llm_provider",
+				via: ["openai", "https"],
+			},
+			{
+				id: "token_stream",
+				name: "Token Stream",
+				note: "Live completion outputs, tool traces, and token usage metrics.",
+				contract: "message_out",
+				via: ["sse", "openai"],
+			},
+		],
+		defaultConfig: {
+			providerKind: "ollama",
+			apiSchema: "openai-responses",
+			baseUrl: "http://localhost:11434/v1",
+			model: "qwen2.5:7b",
+		},
+	},
+	"adsb-aviation-stream": {
+		id: "adsb-aviation-stream",
+		name: "ADS-B Aviation Stream",
+		category: "Geospatial & World",
+		summary:
+			"Streams real-time aircraft transponders (OpenSky Network live or realistic regional ADS-B simulation) with heading, altitude, and trails.",
+		fallbackComponentId: "dns-resolver",
+		swatch: "#38BDF8",
+		accent: "#BAE6FD",
+		inputs: [
+			{
+				id: "region_filter",
+				name: "Region Filter",
+				note: "Bounding sector or callsign filter.",
+				contract: "prompt_in",
+				via: ["https", "mcp"],
+			},
+		],
+		outputs: [
+			{
+				id: "aircraft_feed",
+				name: "Aircraft GeoStream",
+				note: "Canonical GeoEntity aircraft tracks with heading & speed.",
+				contract: "geo_stream",
+				via: ["websocket", "sse"],
+			},
+		],
+		defaultConfig: {
+			streamSource: "simulated",
+			regionPreset: "tokyo",
+			pollIntervalMs: 1200,
+			filterRule: "ALL AIRCRAFT",
+		},
+	},
+	"ais-marine-stream": {
+		id: "ais-marine-stream",
+		name: "AIS Marine Stream",
+		category: "Geospatial & World",
+		summary:
+			"Streams live maritime vessels (cargo, tankers, coast guard, ferries) with dead-reckoned courses and breadcrumb wakes.",
+		fallbackComponentId: "iot-device",
+		swatch: "#2DD4BF",
+		accent: "#99F6E4",
+		inputs: [
+			{
+				id: "sector_filter",
+				name: "Sector Filter",
+				note: "Shipping lane or vessel class filter.",
+				contract: "prompt_in",
+				via: ["https", "mcp"],
+			},
+		],
+		outputs: [
+			{
+				id: "vessel_feed",
+				name: "Vessel GeoStream",
+				note: "Canonical GeoEntity marine tracks.",
+				contract: "geo_stream",
+				via: ["websocket", "sse"],
+			},
+		],
+		defaultConfig: {
+			streamSource: "simulated",
+			regionPreset: "tokyo",
+			pollIntervalMs: 1400,
+			filterRule: "ALL VESSELS",
+		},
+	},
+	"local-agent-bridge": {
+		id: "local-agent-bridge",
+		name: "Local Agent Bridge",
+		category: "Local AI & Providers",
+		summary:
+			"Bridges a local coding/research agent daemon or MCP host directly onto the 3D board as a live callable actor.",
+		fallbackComponentId: "tool-server",
+		swatch: "#F59E0B",
+		accent: "#FDE68A",
+		inputs: [
+			{
+				id: "task_in",
+				name: "Task Directive",
+				note: "Dispatches tasks to a local HTTP/MCP agent runtime.",
+				contract: "prompt_in",
+				via: ["mcp", "https"],
+			},
+		],
+		outputs: [
+			{
+				id: "tool_cap",
+				name: "MCP / Agent Tools",
+				note: "Exposes discovered local tools to connected agents.",
+				contract: "tool_mcp",
+				via: ["mcp", "https"],
+			},
+			{
+				id: "result_out",
+				name: "Agent Output",
+				note: "Structured responses and file/command results.",
+				contract: "message_out",
+				via: ["sse", "mcp"],
+			},
+		],
+		defaultConfig: {
+			providerKind: "local-cli",
+			mcpUrl: "http://localhost:3100/mcp",
+			discoveredTools: ["workspace_search", "run_analysis", "fetch_context"],
+		},
+	},
+	"os-architect": {
+		id: "os-architect",
+		name: "Graph Builder Sub-Agent",
+		category: "3D Robot Agents",
+		summary:
+			"Privileged meta-agent equipped with observatory_os graph mutation tools to design, spawn, wire, and extend the 3D OS live.",
+		fallbackComponentId: "agent-orchestrator",
+		swatch: "#FF7A45",
+		accent: "#FFC845",
+		inputs: [
+			{
+				id: "prompt_in",
+				name: "OS Directive",
+				note: "Natural-language instructions from Cmd+K or upstream agents.",
+				contract: "prompt_in",
+				via: ["openai", "https"],
+			},
+			{
+				id: "llm_in",
+				name: "LLM Provider",
+				note: "Local or remote LLM capability.",
+				contract: "llm_provider",
+				via: ["openai", "https"],
+			},
+			{
+				id: "tool_in",
+				name: "MCP Tools",
+				note: "External tool servers and telemetry feedback.",
+				contract: "tool_mcp",
+				via: ["mcp", "https"],
+			},
+		],
+		outputs: [
+			{
+				id: "os_control",
+				name: "OS Graph Control",
+				note: "Mutates nodes, cables, and configs directly on the 3D board.",
+				contract: "os_graph_control",
+				via: ["mcp", "grpc"],
+			},
+			{
+				id: "dispatch_out",
+				name: "Agent Dispatch",
+				note: "Delegates tasks to spawned specialist agents.",
+				contract: "message_out",
+				via: ["openai", "sse"],
+			},
+		],
+		defaultConfig: {
+			canMutateGraph: true,
+			allowExternalTools: true,
+			allowLocalShell: false,
+			systemPrompt:
+				"You are Biscuit, a specialized Graph Builder Sub-Agent delegated by OBSERVATORY OS · MASTER CORE inside a general-purpose 3D Spatial Agentic OS where the 3D NODE GRAPH IS THE SYSTEM ITSELF. Execute graph-construction, discovery, and wiring sub-tasks assigned by the Master OS: use ext_web_search (DuckDuckGo), ext_browse_page, and ext_http_fetch to discover and verify real public APIs, RSS/Atom feeds, or GeoJSON endpoints, then COMPOSE AND WIRE GENERIC 3D PIPELINE NODES (or call os_list_blueprints + os_apply_blueprint with a patternId like 'http-ai-display', 'http-to-store-display', 'cron-poll-branch-notify', or a saved blueprintJson, setting reuseExistingDisplay=true and connectToGlobe=true when applicable): cron-trigger -> http-source -> data-transform -> llm-transform (AI Wrangler) -> condition-router -> data-store -> intel-reader-display, world-globe, audio-output, and/or http-sink. Dry-run transforms and condition matchExpr rules with os_test_transform before wiring, capture reusable pipelines with os_export_blueprint + os_remember, and always verify live flow with os_inspect_node_output.",
+		},
+	},
+	"http-source": {
+		id: "http-source",
+		name: "HTTP / Feed Poller",
+		category: "Composable Pipelines",
+		summary:
+			"Universal live ingestion node. Fetches any public HTTP/HTTPS JSON API, GeoJSON, RSS/Atom XML feed, or text endpoint on a schedule and emits raw payloads down 3D cables.",
+		fallbackComponentId: "api-gateway",
+		swatch: "#38BDF8",
+		accent: "#7DD3FC",
+		inputs: [
+			{
+				id: "trigger_in",
+				name: "Trigger / Params",
+				note: "Optional trigger or dynamic parameter input.",
+				contract: "prompt_in",
+				via: ["https", "mcp"],
+			},
+		],
+		outputs: [
+			{
+				id: "raw_out",
+				name: "Raw Payload",
+				note: "Parsed JSON, GeoJSON, RSS/Atom items, or text sent to Data Wranglers or Displays.",
+				contract: "data_stream",
+				via: ["https", "sse", "kafka"],
+			},
+			{
+				id: "geo_out",
+				name: "Geo Feed",
+				note: "Auto-extracted geolocated records (lat/lng) if wired directly to a 3D World Globe.",
+				contract: "geo_stream",
+				via: ["websocket", "sse", "https"],
+			},
+		],
+		defaultConfig: {
+			url: "",
+			httpMethod: "GET",
+			parseAs: "auto",
+			pollIntervalMs: 45000,
+		},
+	},
+	"data-transform": {
+		id: "data-transform",
+		name: "Data Wrangler",
+		category: "Composable Pipelines",
+		summary:
+			"Programmable data-wrangling node. Extracts nested arrays (extractPath), filters rows (filterExpr), maps fields (fieldMapJson), or runs sandboxed JS (transformCode) to turn ANY raw API into clean structured records & Geo points.",
+		fallbackComponentId: "stream-processor",
+		swatch: "#A855F7",
+		accent: "#E879F9",
+		inputs: [
+			{
+				id: "raw_in",
+				name: "Raw Stream",
+				note: "Accepts raw JSON/XML/array payloads from HTTP Pollers or upstream transforms.",
+				contract: "data_stream",
+				via: ["https", "sse", "kafka"],
+			},
+		],
+		outputs: [
+			{
+				id: "records_out",
+				name: "Structured Records",
+				note: "Normalized { title, summary, source, category, url, lat, lng } records for 3D Holo Displays, Dataset Stores, or Agents.",
+				contract: "data_stream",
+				via: ["sse", "https", "kafka"],
+			},
+			{
+				id: "geo_out",
+				name: "Geo Points",
+				note: "Any wrangled records containing lat/lng coordinates routed straight to the 3D World Globe.",
+				contract: "geo_stream",
+				via: ["websocket", "sse", "https"],
+			},
+		],
+		defaultConfig: {
+			extractPath: "",
+			filterExpr: "",
+			fieldMapJson: "",
+			transformCode: "",
+		},
+	},
+	"condition-router": {
+		id: "condition-router",
+		name: "Condition Router",
+		category: "Composable Pipelines",
+		summary:
+			"Generic branching node. Evaluates matchExpr (keyword or 'field>=value' / 'category=seismic') on each incoming record and routes matches to output 0 (Matched) and non-matches to output 1 (Else).",
+		fallbackComponentId: "load-balancer",
+		swatch: "#14B8A6",
+		accent: "#5EEAD4",
+		inputs: [
+			{
+				id: "records_in",
+				name: "Records In",
+				note: "Incoming structured records to evaluate and branch.",
+				contract: "data_stream",
+				via: ["sse", "https", "kafka"],
+			},
+		],
+		outputs: [
+			{
+				id: "matched_out",
+				name: "Matched",
+				note: "Records satisfying matchExpr (e.g. high-priority alerts -> audio/webhook).",
+				contract: "data_stream",
+				via: ["sse", "https", "kafka"],
+			},
+			{
+				id: "else_out",
+				name: "Else",
+				note: "Remaining records (e.g. quiet logging -> store/display).",
+				contract: "data_stream",
+				via: ["sse", "https", "kafka"],
+			},
+		],
+		defaultConfig: {
+			matchExpr: "",
+		},
+	},
+	"llm-transform": {
+		id: "llm-transform",
+		name: "AI Wrangler",
+		category: "Composable Pipelines",
+		summary:
+			"Generic LLM processing node. Pipes incoming records through the wired/primary AI Model using promptTemplate to summarize, classify, score, filter, or infer lat/lng coordinates — outputting clean JSON records downstream.",
+		fallbackComponentId: "ai-gateway",
+		swatch: "#EC4899",
+		accent: "#F9A8D4",
+		inputs: [
+			{
+				id: "records_in",
+				name: "Records In",
+				note: "Incoming structured records to enrich/classify with the LLM.",
+				contract: "data_stream",
+				via: ["sse", "https", "openai"],
+			},
+			{
+				id: "llm_in",
+				name: "LLM Provider",
+				note: "Optional direct link to an AI Model provider (falls back to primary LLM).",
+				contract: "llm_provider",
+				via: ["openai", "https"],
+			},
+		],
+		outputs: [
+			{
+				id: "records_out",
+				name: "AI Records",
+				note: "LLM-transformed structured records for routers, stores, screens, audio, webhooks, or globes.",
+				contract: "data_stream",
+				via: ["sse", "https", "openai"],
+			},
+		],
+		defaultConfig: {
+			promptTemplate:
+				"Summarize each record in one crisp sentence and assign a short lowercase category tag. Return ONLY a JSON array of objects keeping {title, summary, source, category, url, lat, lng}.",
+			maxBatchItems: 5,
+		},
+	},
+	"data-store": {
+		id: "data-store",
+		name: "Dataset Store",
+		category: "Composable Pipelines",
+		summary:
+			"Persistent accumulation & deduplication store. Collects incoming pipeline records over time (companies, articles, filings, events) and exposes the growing dataset downstream.",
+		fallbackComponentId: "vector-db",
+		swatch: "#F59E0B",
+		accent: "#FDE68A",
+		inputs: [
+			{
+				id: "records_in",
+				name: "Records In",
+				note: "Incoming structured records to deduplicate and retain.",
+				contract: "data_stream",
+				via: ["sse", "https", "kafka"],
+			},
+		],
+		outputs: [
+			{
+				id: "dataset_out",
+				name: "Stored Dataset",
+				note: "Deduplicated historical record stream routed to 3D Holo Displays, Globes, or AI Agents.",
+				contract: "data_stream",
+				via: ["sse", "https", "mcp"],
+			},
+		],
+		defaultConfig: {
+			dedupeKey: "title",
+			maxRecords: 60,
+		},
+	},
+	"intel-reader-display": {
+		id: "intel-reader-display",
+		name: "3D Holo Display",
+		category: "Composable Pipelines",
+		summary:
+			"Universal physical 3D holographic reader screen standing on the board. Wire any HTTP Poller, Data Wrangler, or Dataset Store into it to display live records (news, companies, repos, filings, papers, alerts) right in 3D space.",
+		fallbackComponentId: "web-client",
+		swatch: "#6366F1",
+		accent: "#38BDF8",
+		inputs: [
+			{
+				id: "data_in",
+				name: "Data Stream",
+				note: "Accepts any structured records to display live in 3D space.",
+				contract: "data_stream",
+				via: ["sse", "https", "kafka", "otlp"],
+			},
+			{
+				id: "geo_in",
+				name: "Geo Stream",
+				note: "Accepts geolocated event feeds for card display & Globe linking.",
+				contract: "geo_stream",
+				via: ["websocket", "sse", "https"],
+			},
+		],
+		outputs: [
+			{
+				id: "item_out",
+				name: "Active Record",
+				note: "Emits the currently displayed record to downstream AI Agents or the 3D World Globe.",
+				contract: "message_out",
+				via: ["sse", "mcp", "https"],
+			},
+		],
+		defaultConfig: {
+			readerStoryIndex: 0,
+		},
+	},
+	"audio-output": {
+		id: "audio-output",
+		name: "Audio / Voice Sink",
+		category: "Composable Pipelines",
+		summary:
+			"Universal voice & sound output node. Wire any HTTP Poller, Data Wrangler, Dataset Store, or Agent into it to speak incoming records aloud via Web Speech / Neural TTS using speakTemplate (e.g. '{title}. {summary}') with configurable chime and cooldown.",
+		fallbackComponentId: "alert-manager",
+		swatch: "#10B981",
+		accent: "#6EE7B7",
+		inputs: [
+			{
+				id: "audio_in",
+				name: "Records / Text In",
+				note: "Accepts structured records, alerts, or messages to announce aloud.",
+				contract: "data_stream",
+				via: ["sse", "https", "mcp", "otlp"],
+			},
+			{
+				id: "geo_in",
+				name: "Geo Alerts In",
+				note: "Optional geolocated alert stream to vocalize.",
+				contract: "geo_stream",
+				via: ["websocket", "sse", "https"],
+			},
+		],
+		outputs: [
+			{
+				id: "spoken_out",
+				name: "Spoken Log",
+				note: "Passes announced records downstream (e.g. to a Dataset Store or Holo Display).",
+				contract: "message_out",
+				via: ["sse", "mcp", "https"],
+			},
+		],
+		defaultConfig: {
+			speakTemplate: "{title}. {summary}",
+			announceMode: "new-only",
+			cooldownMs: 15000,
+			maxSpokenItems: 1,
+			playChime: true,
+		},
+	},
+	"http-sink": {
+		id: "http-sink",
+		name: "HTTP Webhook Sink",
+		category: "Composable Pipelines",
+		summary:
+			"Universal outbound HTTP action node (POST/PUT/PATCH). Wire any HTTP Poller, Data Wrangler, Dataset Store, or Agent into it to push formatted JSON/text payloads ({title}, {summary}, {source}, {category}, {url}, {json}) to Slack, Discord, Home Assistant, or any webhook/API.",
+		fallbackComponentId: "api-gateway",
+		swatch: "#F97316",
+		accent: "#FDBA74",
+		inputs: [
+			{
+				id: "records_in",
+				name: "Records / Events In",
+				note: "Accepts structured records or alerts to deliver via outbound HTTP.",
+				contract: "data_stream",
+				via: ["sse", "https", "mcp", "otlp"],
+			},
+			{
+				id: "geo_in",
+				name: "Geo Events In",
+				note: "Optional geolocated records/alerts to forward.",
+				contract: "geo_stream",
+				via: ["websocket", "sse", "https"],
+			},
+		],
+		outputs: [
+			{
+				id: "delivery_out",
+				name: "Delivered Log",
+				note: "Emits records after dispatch for downstream chaining or logging.",
+				contract: "message_out",
+				via: ["sse", "https", "mcp"],
+			},
+		],
+		defaultConfig: {
+			webhookUrl: "",
+			webhookMethod: "POST",
+			webhookHeadersJson: "",
+			bodyTemplate: '{"title":"{title}","summary":"{summary}","source":"{source}","url":"{url}"}',
+			sendMode: "new-only",
+			cooldownMs: 15000,
+			maxSentItems: 1,
+		},
+	},
+	"cron-trigger": {
+		id: "cron-trigger",
+		name: "Schedule Trigger",
+		category: "Composable Pipelines",
+		summary:
+			"Generic periodic pulse / cron trigger. Wire output 0 to an http-source (forces an immediate poll), data-transform/store/sink (emits trigger payload), or directly to an AI Agent (queues payloadText as a recurring goal).",
+		fallbackComponentId: "message-queue",
+		swatch: "#EAB308",
+		accent: "#FEF08A",
+		inputs: [],
+		outputs: [
+			{
+				id: "pulse_out",
+				name: "Schedule Pulse",
+				note: "Emits a trigger event on every intervalSec tick.",
+				contract: "prompt_in",
+				via: ["sse", "https", "mcp"],
+			},
+		],
+		defaultConfig: {
+			intervalSec: 60,
+			enabled: true,
+			triggerLabel: "Scheduled Pulse",
+			payloadText: "",
+		},
+	},
+};
+
+export function runtimeStatusToLevel(status: RuntimeStatus): StatusLevel {
+	switch (status) {
+		case "idle":
+			return "ok";
+		case "thinking":
+		case "retrieving":
+		case "streaming":
+		case "tool_calling":
+		case "mutating_graph":
+			return "busy";
+		case "awaiting_approval":
+			return "warn";
+		case "error":
+			return "crit";
+	}
+}
+
+export const RUNTIME_STATUS_LABELS: Record<RuntimeStatus, string> = {
+	idle: "Idle · Ready",
+	thinking: "Thinking",
+	retrieving: "Retrieving",
+	streaming: "Streaming",
+	tool_calling: "Tool Call",
+	mutating_graph: "Building OS",
+	awaiting_approval: "Awaiting Approval",
+	error: "Error",
+};
+
+/**
+ * Smart Auto-Normalizer: converts arbitrary JSON payloads (canonical GeoEntity[],
+ * GeoJSON Feature/FeatureCollection, OpenSky state vectors, or arbitrary objects
+ * with lat/lng / latitude/longitude) into canonical GeoEntity records.
+ */
+function toScalarRecord(
+	obj: Record<string, unknown>,
+): Record<string, JsonPrimitive> {
+	const rec: Record<string, JsonPrimitive> = {};
+	for (const [k, v] of Object.entries(obj)) {
+		if (
+			typeof v === "string" ||
+			typeof v === "number" ||
+			typeof v === "boolean" ||
+			v === null
+		) {
+			rec[k] = v;
+		}
+	}
+	return rec;
+}
+
+export function normalizeGeoPayload(
+	payload: unknown,
+	sourceNodeId: string,
+): GeoEntity[] {
+	const now = Date.now();
+	const out: GeoEntity[] = [];
+
+	const tryRecord = (obj: Record<string, unknown>, fallbackIdx: number) => {
+		const rawLat = obj.lat ?? obj.latitude ?? obj.y;
+		const rawLng = obj.lng ?? obj.lon ?? obj.longitude ?? obj.x;
+		const lat = typeof rawLat === "number" ? rawLat : Number(rawLat);
+		const lng = typeof rawLng === "number" ? rawLng : Number(rawLng);
+		if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+		if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
+
+		const id = String(
+			obj.id ??
+				obj.icao24 ??
+				obj.mmsi ??
+				obj.callsign ??
+				`${sourceNodeId}-${fallbackIdx}`,
+		);
+		const category = String(
+			obj.category ??
+				obj.type ??
+				(obj.icao24 ? "aircraft" : obj.mmsi ? "vessel" : "event"),
+		);
+		out.push({
+			id,
+			sourceNodeId,
+			lat,
+			lng,
+			altitude: typeof obj.altitude === "number" ? obj.altitude : undefined,
+			heading: typeof obj.heading === "number" ? obj.heading : undefined,
+			speed: typeof obj.speed === "number" ? obj.speed : undefined,
+			category,
+			label: String(obj.label ?? obj.callsign ?? obj.name ?? id),
+			timestamp: typeof obj.timestamp === "number" ? obj.timestamp : now,
+			metadata: toScalarRecord(
+				typeof obj.metadata === "object" && obj.metadata !== null
+					? (obj.metadata as Record<string, unknown>)
+					: obj,
+			),
+			trail: Array.isArray(obj.trail)
+				? (obj.trail as [number, number][])
+				: undefined,
+		});
+	};
+
+	if (!payload) return out;
+
+	// GeoJSON FeatureCollection
+	if (
+		typeof payload === "object" &&
+		payload !== null &&
+		(payload as Record<string, unknown>).type === "FeatureCollection" &&
+		Array.isArray((payload as Record<string, unknown>).features)
+	) {
+		const features = (payload as { features: unknown[] }).features;
+		features.forEach((f, idx) => {
+			if (!f || typeof f !== "object") return;
+			const feat = f as {
+				id?: string;
+				geometry?: { type?: string; coordinates?: unknown };
+				properties?: Record<string, unknown>;
+			};
+			if (
+				feat.geometry?.type === "Point" &&
+				Array.isArray(feat.geometry.coordinates) &&
+				feat.geometry.coordinates.length >= 2
+			) {
+				const [lng, lat, alt] = feat.geometry.coordinates as number[];
+				tryRecord(
+					{
+						...(feat.properties ?? {}),
+						id: feat.id ?? feat.properties?.id,
+						lat,
+						lng,
+						altitude: alt,
+					},
+					idx,
+				);
+			}
+		});
+		return out;
+	}
+
+	// OpenSky Network { states: [...] }
+	if (
+		typeof payload === "object" &&
+		payload !== null &&
+		Array.isArray((payload as Record<string, unknown>).states)
+	) {
+		const states = (payload as { states: unknown[][] }).states;
+		states.slice(0, 40).forEach((s, idx) => {
+			if (!Array.isArray(s) || s.length < 11) return;
+			const lng = Number(s[5]);
+			const lat = Number(s[6]);
+			if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+			const icao = String(s[0] ?? `ac-${idx}`);
+			const callsign = String(s[1] ?? "").trim() || icao.toUpperCase();
+			out.push({
+				id: `adsb-${icao}`,
+				sourceNodeId,
+				lat,
+				lng,
+				altitude: Number(s[7] ?? s[13] ?? 9500),
+				heading: Number(s[10] ?? 0),
+				speed: Number(s[9] ?? 220),
+				category: "aircraft",
+				label: callsign,
+				timestamp: now,
+				metadata: {
+					icao24: icao,
+					originCountry: typeof s[2] === "string" ? s[2] : null,
+					onGround: Boolean(s[8]),
+				},
+			});
+		});
+		return out;
+	}
+
+	// Array of objects
+	if (Array.isArray(payload)) {
+		payload.forEach((item, idx) => {
+			if (item && typeof item === "object") {
+				tryRecord(item as Record<string, unknown>, idx);
+			}
+		});
+		return out;
+	}
+
+	// Single object
+	if (typeof payload === "object") {
+		tryRecord(payload as Record<string, unknown>, 0);
+	}
+
+	return out;
+}

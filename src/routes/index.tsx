@@ -1,0 +1,3449 @@
+import { createFileRoute } from "@tanstack/solid-router";
+import {
+	createEffect,
+	createMemo,
+	createSignal,
+	onCleanup,
+	onMount,
+	Show,
+} from "solid-js";
+import {
+	CommandBar,
+	Control,
+	type EdgePulseCommand,
+	type EffectCommand,
+	GlobeOverlay,
+	IsometricGrid,
+	NodeRing3D,
+	OsTaskDeck,
+	type PacketCommand,
+	Page,
+	type PlacementBlueprint,
+	type PortRef,
+	SpatialPopover,
+	Status,
+	Theme,
+	Typography,
+} from "../components/ui";
+import {
+	type AgentChatMessage,
+	type AgentSpeechBubble,
+	type ConstructionBeamEvent,
+	type DelegationBeamEvent,
+	type DirectorBeat,
+	type GeoAlert,
+	type GeoEntity,
+	type GhostProposal,
+	type GraphEdge,
+	type GraphNode,
+	type HttpSinkDeliveryRecord,
+	isPipelinePrimitiveKind,
+	type NodeConfig,
+	type NodeOutputSnapshot,
+	type OsIncident,
+	type OsMemoryEntry,
+	type OsRuntimeErrorRecord,
+	type OsTask,
+	REGION_PRESETS,
+	type RuntimeStatus,
+	SPECIAL_NODES,
+	shortModelName,
+	type UplinkBeamEvent,
+	type VoiceSettings,
+	type WorldIntelItem,
+} from "../lib/graph-ir";
+import { protocols, sharedProtocols } from "../lib/mockup-catalog";
+import {
+	pickNextAutoHealIncident,
+	reconcileOsDiagnostics,
+} from "../lib/os-diagnostics";
+import {
+	type AgentDirectiveResult,
+	createStarterEdges,
+	createStarterNodes,
+	deriveAlertsFromEntities,
+	executeAgentDirective,
+	findSmartGridCell,
+	getNodePorts,
+	LiveGeoStreamManager,
+	resolveConnectedMcpNodes,
+	resolveConnectedProvider,
+} from "../lib/os-runtime";
+import {
+	clearPersistedWorkspace,
+	exportWorkspaceJson,
+	loadPersistedWorkspace,
+	type PersistedOsWorkspace,
+	parseImportedWorkspace,
+	savePersistedWorkspace,
+} from "../lib/os-storage";
+import { GraphPipelineEngine } from "../lib/pipeline-engine";
+import { ObservatorySoundEngine } from "../lib/sound-engine";
+import {
+	createIdleArchitectDirective,
+	createOsTask,
+	createSelfHealDirective,
+	createTaskFromSpec,
+	deriveTaskTitle,
+	hasOpenUserGoals,
+	pickAgentForTask,
+	selectNextQueuedTask,
+} from "../lib/task-scheduler";
+import {
+	isVoiceInputSupported,
+	ObservatoryVoiceEngine,
+} from "../lib/voice-engine";
+import {
+	buildBlueprintFromPattern,
+	extractWorkflowBlueprint,
+	instantiateBlueprint,
+	instantiateBlueprintSmart,
+	parseWorkflowBlueprint,
+} from "../lib/workflow-blueprint";
+import { ObservatoryAudioMixer } from "../lib/audio-mixer";
+import { classifyUtteranceIntent } from "../lib/intent-classifier";
+import {
+	armGlassesVoice,
+	cancelGlassesVoice,
+	glassesRelayUrl,
+	pushGlassesHudStatus,
+	waitForGlassesTranscript,
+} from "../lib/glasses-voice";
+import {
+	type PublisherHudStatus,
+	startGlassesPublisher,
+} from "../../glasses/relay/publisher";
+import { type SidecarMode, VoiceBridge } from "../services/voiceBridge";
+import {
+	type DiscoveredProvider,
+	discoverLocalProviders,
+	executeHttpSinkNode,
+	runLlmAgentTurn,
+	synthesizeOpenAiSpeech,
+} from "../server/runtime-bridge";
+
+export const Route = createFileRoute("/")({ component: ObservatoryHome });
+
+/** localStorage read that survives SSR (Node exposes a throwing getter). */
+function readStoredMicSource(): "device" | "glasses" {
+  try {
+    if (typeof localStorage !== "undefined") {
+      const v = localStorage.getItem("ovg-mic-source");
+      if (v === "device" || v === "glasses") return v;
+    }
+  } catch {
+    // SSR / private mode — default applies
+  }
+  return "device";
+}
+
+function ObservatoryHome() {
+	// Unified live Graph IR state
+	const [nodes, setNodes] = createSignal<GraphNode[]>(createStarterNodes());
+	const [edges, setEdges] = createSignal<GraphEdge[]>(createStarterEdges());
+	const [ghostProposal, setGhostProposal] = createSignal<GhostProposal | null>(
+		null,
+	);
+	const [runtimeRunning, setRuntimeRunning] = createSignal(true);
+	const [governanceMode, setGovernanceMode] = createSignal<
+		"autonomous" | "approval"
+	>("autonomous");
+	const [allowDemoFallback, setAllowDemoFallback] = createSignal(true);
+	const [discoveredProviders, setDiscoveredProviders] = createSignal<
+		DiscoveredProvider[]
+	>([]);
+	const [liveModelOnline, setLiveModelOnline] = createSignal(false);
+
+	// Persistent multi-turn agent conversation + Responses API tool execution traces
+	const [chatByNode, setChatByNode] = createSignal<
+		Record<string, AgentChatMessage[]>
+	>({});
+
+	// Live geospatial stream stores
+	const [entitiesBySource, setEntitiesBySource] = createSignal<
+		Record<string, GeoEntity[]>
+	>({});
+	const [alertsByGlobe, setAlertsByGlobe] = createSignal<
+		Record<string, GeoAlert[]>
+	>({});
+	const [agentAlerts, setAgentAlerts] = createSignal<GeoAlert[]>([]);
+
+	// Spatial UI overlays (zero persistent 2D sidebars!)
+	const [selectedId, setSelectedId] = createSignal<string | null>("architect");
+	const [ringOpen, setRingOpen] = createSignal(false);
+	const [commsFocusSeq, setCommsFocusSeq] = createSignal(0);
+	const [taskDeckOpen, setTaskDeckOpen] = createSignal(false);
+	const [taskDeckTab, setTaskDeckTab] = createSignal<
+		"tasks" | "intel" | "health" | "os"
+	>("tasks");
+	const [expandedGlobeId, setExpandedGlobeId] = createSignal<string | null>(
+		null,
+	);
+
+	// OS Priority Task Scheduler, Autonomous Idle Mind, Kernel Diagnostics & Persistent Memory
+	const [tasks, setTasks] = createSignal<OsTask[]>([]);
+	const [incidents, setIncidents] = createSignal<OsIncident[]>([]);
+	// Glasses integration: push workspace snapshots to the G2 relay so the
+	// Even G2 plugin / dashboard widget can show live state. Silent no-op
+	// when the relay (glasses/relay/server.mjs) isn't running.
+	onMount(() => {
+		const stopPub = startGlassesPublisher(() => {
+			const nodeItemCounts: Record<string, number> = {};
+			for (const snap of pipelineSnapshots()) {
+				nodeItemCounts[snap.nodeId] = snap.itemCount;
+			}
+			return {
+				nodes: nodes(),
+				edges: edges(),
+				tasks: tasks(),
+				incidents: incidents(),
+				intel: intelFeed().slice(0, 8),
+				edgeCounts: pipelineEdgeCounts(),
+				nodeItemCounts,
+				governance: governanceMode(),
+				hudStatus: g2HudStatus(),
+			};
+		});
+		// Poll one-shot commands sent from the Even G2 glasses or companion UI.
+		const cmdTimer = window.setInterval(async () => {
+			try {
+				const res = await fetch(`${glassesRelayUrl()}/api/glasses/command`, {
+					headers: { accept: "application/json" },
+				});
+				if (!res.ok) return;
+				const body = (await res.json()) as {
+					command?: {
+						action?: string;
+						text?: string;
+						nodeId?: string;
+					} | null;
+				};
+				const cmd = body.command;
+				if (!cmd?.action) return;
+				if (cmd.action === "run_directive" && cmd.text?.trim()) {
+					enqueueUserGoal(cmd.text.trim(), { fromVoice: false });
+				} else if (cmd.action === "poll_all") {
+					const httpIds = nodes()
+						.filter((n) => !n.isGhost && n.specialKind === "http-source")
+						.map((n) => n.id);
+					void runPipelinePass(httpIds);
+					logWhisper("Glasses requested immediate poll of all HTTP pipelines.");
+				} else if (cmd.action === "focus_node" && cmd.nodeId) {
+					const target = nodes().find((n) => n.id === cmd.nodeId);
+					if (target) {
+						setSelectedId(target.id);
+						setPopover({
+							nodeId: target.id,
+							mode: "config",
+							anchor: { x: 260, y: 150 },
+						});
+						logWhisper(`Glasses focused node: ${target.label}`);
+					}
+				} else if (cmd.action === "fire_node" && cmd.nodeId) {
+					const target = nodes().find((n) => !n.isGhost && n.id === cmd.nodeId);
+					if (target) {
+						if (target.specialKind === "audio-output") {
+							processAudioOutputSinks(
+								nodes(),
+								pipelineRecordsByAudioOutput(),
+								target.id,
+							);
+						} else if (target.specialKind === "http-sink") {
+							void processHttpSinks(
+								nodes(),
+								pipelineRecordsByHttpSink(),
+								target.id,
+							);
+						} else {
+							void runPipelinePass(target.id);
+						}
+						logWhisper(`Glasses triggered node: ${target.label}`);
+					}
+				}
+			} catch {
+				// Relay offline — silent no-op.
+			}
+		}, 2000);
+		return () => {
+			stopPub();
+			window.clearInterval(cmdTimer);
+		};
+	});
+	const [runtimeErrors, setRuntimeErrors] = createSignal<
+		OsRuntimeErrorRecord[]
+	>([]);
+	const [autoHealEnabled, setAutoHealEnabled] = createSignal(true);
+	const [pipelineRecordsByNode, setPipelineRecordsByNode] = createSignal<
+		Record<string, WorldIntelItem[]>
+	>({});
+	const [pipelineRecordsByReader, setPipelineRecordsByReader] = createSignal<
+		Record<string, WorldIntelItem[]>
+	>({});
+	const [pipelineRecordsByAudioOutput, setPipelineRecordsByAudioOutput] =
+		createSignal<Record<string, WorldIntelItem[]>>({});
+	const [pipelineRecordsByHttpSink, setPipelineRecordsByHttpSink] =
+		createSignal<Record<string, WorldIntelItem[]>>({});
+	const [pipelineEdgeCounts, setPipelineEdgeCounts] = createSignal<
+		Record<string, number>
+	>({});
+	const [sinkDeliveriesByNode, setSinkDeliveriesByNode] = createSignal<
+		Record<string, HttpSinkDeliveryRecord[]>
+	>({});
+	const announcedAudioKeys = new Map<string, Set<string>>();
+	const lastAudioSpeakAt = new Map<string, number>();
+	// Proactive Master OS voice narrator (graph changes, new live intel, heals/alerts)
+	const narratedIntelKeys = new Set<string>();
+	let narratorSeeded = false;
+	let lastOsNarrationAt = 0;
+	let lastIntelNarrationAt = 0;
+	const dispatchedSinkKeys = new Map<string, Set<string>>();
+	const lastSinkDispatchAt = new Map<string, number>();
+	const sinkFailureStreaks = new Map<string, number>();
+	const [pipelineGeoEntitiesByGlobe, setPipelineGeoEntitiesByGlobe] =
+		createSignal<Record<string, GeoEntity[]>>({});
+	const [pipelineGeoAlertsByGlobe, setPipelineGeoAlertsByGlobe] = createSignal<
+		Record<string, GeoAlert[]>
+	>({});
+	const [pipelineSnapshots, setPipelineSnapshots] = createSignal<
+		NodeOutputSnapshot[]
+	>([]);
+	const [manualIntel, setManualIntel] = createSignal<WorldIntelItem[]>([]);
+	const [memories, setMemories] = createSignal<OsMemoryEntry[]>([]);
+	const [schedulerBusy, setSchedulerBusy] = createSignal(false);
+	const [idleEnabled, setIdleEnabled] = createSignal(true);
+	const [idleIntervalSec, setIdleIntervalSec] = createSignal(45);
+	const [idleCountdown, setIdleCountdown] = createSignal(22);
+	const [announceIdle, setAnnounceIdle] = createSignal(false);
+	const [ambientIntelDismissed, setAmbientIntelDismissed] = createSignal(false);
+	const [ambientIntelIdx, setAmbientIntelIdx] = createSignal(0);
+
+	// Bidirectional Voice, Spatial Soundscape & Persistence State
+	const [voiceSupported, setVoiceSupported] = createSignal(false);
+	const [listening, setListening] = createSignal(false);
+	const [micLevel, setMicLevel] = createSignal(0);
+	const [interimTranscript, setInterimTranscript] = createSignal("");
+	const [voiceReplyEnabled, setVoiceReplyEnabled] = createSignal(true);
+	const [conversationMode, setConversationMode] = createSignal(false);
+	// Voice input source: "device" = Web Speech API on this machine's mic,
+	// "glasses" = Even G2 mic streamed to the relay (glasses/relay/server.mjs)
+	// and transcribed there (whisper.cpp / OpenAI-compatible STT).
+	const [micSource, setMicSource] = createSignal<"device" | "glasses">(
+		readStoredMicSource(),
+	);
+	createEffect(() => {
+		try {
+			if (typeof localStorage !== "undefined")
+				localStorage.setItem("ovg-mic-source", micSource());
+		} catch {
+			// SSR / private mode — persistence is best-effort
+		}
+	});
+	const [speakingNodeId, setSpeakingNodeId] = createSignal<string | null>(null);
+	const [duplexSpeaking, setDuplexSpeaking] = createSignal(false);
+	const [voiceSidecarMode, setVoiceSidecarMode] =
+		createSignal<SidecarMode>("disconnected");
+	const [g2HudStatus, setG2HudStatus] = createSignal<PublisherHudStatus | null>(
+		null,
+	);
+	const [voiceSettings, setVoiceSettings] = createSignal<VoiceSettings>({
+		rate: 1.04,
+	});
+	const [sfxEnabled, setSfxEnabled] = createSignal(true);
+	const [lastSavedAt, setLastSavedAt] = createSignal<number | null>(null);
+	const [returnFromGlobeSeq, setReturnFromGlobeSeq] = createSignal(0);
+	const [selectedGeoEntity, setSelectedGeoEntity] =
+		createSignal<GeoEntity | null>(null);
+	const [globeAnalysis, setGlobeAnalysis] = createSignal<{
+		loading: boolean;
+		agentLabel?: string;
+		providerUsed?: string;
+		text?: string;
+	} | null>(null);
+
+	const [popover, setPopover] = createSignal<{
+		nodeId: string;
+		mode: "config" | "prompt";
+		anchor: { x: number; y: number };
+	} | null>(null);
+
+	// Direct 3D manipulation state
+	const [placement, setPlacement] = createSignal<PlacementBlueprint | null>(
+		null,
+	);
+	const [placementTurn, setPlacementTurn] = createSignal(0);
+	const [targetCell, setTargetCell] = createSignal<[number, number] | null>(
+		null,
+	);
+	const [movingNodeId, setMovingNodeId] = createSignal<string | null>(null);
+	const [hoveredPort, setHoveredPort] = createSignal<PortRef | null>(null);
+	const [wiringFrom, setWiringFrom] = createSignal<PortRef | null>(null);
+	const [effectCmd, setEffectCmd] = createSignal<EffectCommand | null>(null);
+	const [packetCmd, setPacketCmd] = createSignal<PacketCommand | null>(null);
+	const [edgePulseCmd, setEdgePulseCmd] = createSignal<EdgePulseCommand | null>(
+		null,
+	);
+	const [constructionBeams, setConstructionBeams] = createSignal<
+		ConstructionBeamEvent[]
+	>([]);
+	const [uplinkBeams, setUplinkBeams] = createSignal<UplinkBeamEvent[]>([]);
+	const [delegationBeams, setDelegationBeams] = createSignal<
+		DelegationBeamEvent[]
+	>([]);
+	const [speechBubble, setSpeechBubble] =
+		createSignal<AgentSpeechBubble | null>(null);
+	const [celebratingNodeId, setCelebratingNodeId] = createSignal<string | null>(
+		null,
+	);
+	const [directorBeat, setDirectorBeat] = createSignal<DirectorBeat | null>(
+		null,
+	);
+	const [cinemaCam, setCinemaCam] = createSignal(true);
+	const [whisper, setWhisper] = createSignal(
+		"Press Cmd+K or V to talk to Observatory OS · Master Core · Space for 3D Ring",
+	);
+
+	let seq = 0;
+	let nodeCounter = 20;
+	let idleMissionIdx = 0;
+	let streamPulseTick = 0;
+	let workspaceHydrated = false;
+	let persistTimer: number | undefined;
+	const manualReaderTouchAt = new Map<string, number>();
+	const geoManager = new LiveGeoStreamManager();
+	const pipelineEngine = new GraphPipelineEngine();
+	const voiceEngine = new ObservatoryVoiceEngine();
+	const audioMixer = new ObservatoryAudioMixer();
+	const voiceBridge = new VoiceBridge(audioMixer);
+	const soundEngine = new ObservatorySoundEngine();
+
+	const reflectG2Hud = (tag: "VOX" | "ARCH", text: string, ttlMs = 6000) => {
+		const clean = text.replace(/[^\x20-\x7E]/g, " ").trim().slice(0, 48);
+		const now = Date.now();
+		setG2HudStatus(
+			clean ? { tag, text: clean, at: now, expiresAt: now + ttlMs } : null,
+		);
+		void pushGlassesHudStatus(tag, clean, ttlMs);
+	};
+
+	createEffect(() => {
+		const src = micSource() === "glasses" ? "glasses" : "mac";
+		void voiceBridge.setInputSource(src);
+	});
+
+	createEffect(() => {
+		soundEngine.setEnabled(sfxEnabled());
+	});
+
+	const logWhisper = (text: string) => setWhisper(text);
+
+	const upsertMemories = (incoming: OsMemoryEntry[]) => {
+		if (incoming.length === 0) return;
+		setMemories((prev) => {
+			const map = new Map<string, OsMemoryEntry>();
+			for (const entry of prev) {
+				map.set(entry.key.trim().toLowerCase(), entry);
+			}
+			for (const entry of incoming) {
+				map.set(entry.key.trim().toLowerCase(), entry);
+			}
+			return [...map.values()]
+				.sort((a, b) => b.updatedAt - a.updatedAt)
+				.slice(0, 60);
+		});
+	};
+
+	const handleAddMemory = (
+		key: string,
+		value: string,
+		category: OsMemoryEntry["category"],
+	) => {
+		upsertMemories([
+			{
+				id: `mem-user-${Date.now()}`,
+				key,
+				value,
+				category,
+				sourceAgent: "Operator",
+				updatedAt: Date.now(),
+			},
+		]);
+		logWhisper(`Saved OS memory: ${key}`);
+	};
+
+	const handleDeleteMemory = (id: string) => {
+		setMemories((prev) => prev.filter((m) => m.id !== id));
+	};
+
+	const recordRuntimeError = (err: OsRuntimeErrorRecord) => {
+		setRuntimeErrors((prev) => [...prev.slice(-11), err]);
+	};
+
+	const syncDiagnosticsNow = (
+		overrideSnapshots?: NodeOutputSnapshot[],
+	): OsIncident[] => {
+		const res = reconcileOsDiagnostics({
+			nodes: nodes(),
+			edges: edges(),
+			snapshots: overrideSnapshots ?? pipelineSnapshots(),
+			previousIncidents: incidents(),
+			runtimeErrors: runtimeErrors(),
+		});
+		setIncidents(res.incidents);
+
+		for (const healed of res.newlyResolved) {
+			if (healed.healAttempts > 0) {
+				logWhisper(`✓ OS Self-Healed: ${healed.title}`);
+				soundEngine.playComplete();
+				narrateAsMasterOs(
+					`System self-healed: ${healed.title}.`,
+					"alert",
+					4000,
+				);
+				upsertMemories([
+					{
+						id: `mem-heal-${Date.now()}-${healed.id}`,
+						key: `healed_${(healed.nodeId ?? "system").slice(0, 28)}`,
+						value: `Auto-repaired '${healed.title}' after ${healed.healAttempts} attempt(s).`,
+						category: "finding",
+						sourceAgent: "OS Kernel",
+						updatedAt: Date.now(),
+					},
+				]);
+			}
+		}
+		return res.incidents;
+	};
+
+	const openErrorIncidents = createMemo(() =>
+		incidents().filter(
+			(i) =>
+				i.status !== "resolved" &&
+				i.status !== "suppressed" &&
+				i.severity === "error",
+		),
+	);
+	const healingIncident = createMemo(
+		() => incidents().find((i) => i.status === "healing") ?? null,
+	);
+
+	// Live records routed strictly over wired 3D cables into each 3D Holo Display node
+	const intelByReader = () => pipelineRecordsByReader();
+
+	// Unified live feed = all records flowing through active generic pipeline nodes + explicit os_publish_intel cards
+	const intelFeed = createMemo<WorldIntelItem[]>(() => {
+		const combined: WorldIntelItem[] = [];
+		const seen = new Set<string>();
+		// Prefer downstream display/store/transform records before raw http-source records
+		for (const list of Object.values(pipelineRecordsByReader())) {
+			for (const item of list) {
+				if (seen.has(item.title)) continue;
+				seen.add(item.title);
+				combined.push(item);
+			}
+		}
+		for (const list of Object.values(pipelineRecordsByNode())) {
+			for (const item of list) {
+				if (seen.has(item.title)) continue;
+				seen.add(item.title);
+				combined.push(item);
+			}
+		}
+		for (const item of manualIntel()) {
+			if (seen.has(item.title)) continue;
+			seen.add(item.title);
+			combined.push(item);
+		}
+		return combined.sort((a, b) => b.timestamp - a.timestamp).slice(0, 48);
+	});
+
+	const buildWorkspaceSnapshot = (): PersistedOsWorkspace => ({
+		version: 2,
+		savedAt: Date.now(),
+		nodes: nodes().filter((n) => !n.isGhost),
+		edges: edges().filter((e) => !e.isGhost),
+		memories: memories(),
+		intel: intelFeed().slice(0, 36),
+		storeBuffers: pipelineEngine.exportStoreBuffers(
+			new Set(nodes().filter((n) => !n.isGhost).map((n) => n.id)),
+			60,
+		),
+		cronLastRuns: pipelineEngine.exportCronTimestamps(
+			new Set(nodes().filter((n) => !n.isGhost).map((n) => n.id)),
+		),
+		sinkDeliveries: sinkDeliveriesByNode(),
+		voiceSettings: voiceSettings(),
+		sfxEnabled: sfxEnabled(),
+		cinemaCam: cinemaCam(),
+		idleEnabled: idleEnabled(),
+		autoHealEnabled: autoHealEnabled(),
+		idleIntervalSec: idleIntervalSec(),
+	});
+
+	const handleExportWorkspace = () => {
+		const json = exportWorkspaceJson(buildWorkspaceSnapshot());
+		const blob = new Blob([json], { type: "application/json" });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement("a");
+		a.href = url;
+		a.download = `observatory-os-${new Date().toISOString().slice(0, 10)}.json`;
+		a.click();
+		URL.revokeObjectURL(url);
+		logWhisper("Exported Observatory Spatial OS workspace snapshot (.json).");
+	};
+
+	const handleExportBlueprint = () => {
+		const selected = selectedId();
+		const bp = extractWorkflowBlueprint(
+			nodes(),
+			edges(),
+			`Observatory Pipeline ${new Date().toISOString().slice(0, 10)}`,
+			selected ? [selected] : undefined,
+		);
+		if (bp.nodes.length === 0) {
+			logWhisper("No pipeline nodes available to export as a blueprint.");
+			return;
+		}
+		const blob = new Blob([JSON.stringify(bp, null, 2)], {
+			type: "application/json",
+		});
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement("a");
+		a.href = url;
+		a.download = `observatory-pipeline-${new Date().toISOString().slice(0, 10)}.json`;
+		a.click();
+		URL.revokeObjectURL(url);
+		logWhisper(
+			`Exported reusable blueprint "${bp.name}" (${bp.nodes.length} nodes, ${bp.edges.length} links).`,
+		);
+	};
+
+	const handleImportBlueprint = (rawJson: string) => {
+		const bp = parseWorkflowBlueprint(rawJson);
+		if (!bp) {
+			logWhisper("Invalid pipeline blueprint JSON.");
+			return;
+		}
+		const placed = instantiateBlueprint(bp, nodes(), edges());
+		if (placed.nodes.length === 0) {
+			logWhisper("5x5 board is full — could not merge blueprint nodes.");
+			return;
+		}
+		setNodes((prev) => [...prev, ...placed.nodes]);
+		setEdges((prev) => [...prev, ...placed.edges]);
+		soundEngine.playSpawn();
+		logWhisper(
+			`Merged blueprint "${bp.name}" (+${placed.nodes.length} nodes, +${placed.edges.length} links${placed.skippedCount > 0 ? `, ${placed.skippedCount} skipped (board full)` : ""}).`,
+		);
+	};
+
+	const handleApplyBlueprintPattern = (patternId: string) => {
+		const bp = buildBlueprintFromPattern({
+			patternId,
+			prefix: `${patternId.split("-")[0]}-${String(Date.now()).slice(-3)}`,
+			labelPrefix: "Flow",
+		});
+		if (!bp) return;
+		const placed = instantiateBlueprintSmart(bp, nodes(), edges(), {
+			reuseExistingDisplay: true,
+			connectToGlobe: true,
+		});
+		if (placed.nodes.length === 0) {
+			logWhisper("5x5 board is full — free a tile before stamping a blueprint.");
+			return;
+		}
+		setNodes((prev) => [...prev, ...placed.nodes]);
+		setEdges((prev) => [...prev, ...placed.edges]);
+		soundEngine.playSpawn();
+		logWhisper(
+			`Stamped blueprint "${bp.name}" (+${placed.nodes.length} nodes, +${placed.edges.length} links${placed.skippedCount > 0 ? `, ${placed.skippedCount} skipped` : ""}).`,
+		);
+	};
+
+	const handleImportWorkspace = (rawJson: string) => {
+		const parsed = parseImportedWorkspace(rawJson);
+		if (!parsed) {
+			logWhisper("Could not import snapshot — invalid Observatory JSON file.");
+			return;
+		}
+		setNodes(parsed.nodes);
+		setEdges(parsed.edges);
+		setMemories(parsed.memories);
+		setManualIntel(parsed.intel);
+		if (parsed.voiceSettings) setVoiceSettings(parsed.voiceSettings);
+		if (parsed.sfxEnabled !== undefined) setSfxEnabled(parsed.sfxEnabled);
+		if (parsed.cinemaCam !== undefined) setCinemaCam(parsed.cinemaCam);
+		if (parsed.idleEnabled !== undefined) setIdleEnabled(parsed.idleEnabled);
+		if (parsed.autoHealEnabled !== undefined) {
+			setAutoHealEnabled(parsed.autoHealEnabled);
+		}
+		if (parsed.idleIntervalSec !== undefined) {
+			setIdleIntervalSec(parsed.idleIntervalSec);
+			setIdleCountdown(parsed.idleIntervalSec);
+		}
+		setAmbientIntelDismissed(false);
+		setAmbientIntelIdx(0);
+		soundEngine.playComplete();
+		logWhisper(
+			`Restored snapshot: ${parsed.nodes.length} nodes, ${parsed.edges.length} links, ${parsed.memories.length} memories.`,
+		);
+	};
+
+	const activeRunningTask = createMemo(
+		() => tasks().find((t) => t.status === "running") ?? null,
+	);
+	const queuedTaskCount = createMemo(
+		() => tasks().filter((t) => t.status === "queued").length,
+	);
+	const activeAmbientIntel = createMemo(() => {
+		const list = intelFeed();
+		if (list.length === 0) return null;
+		return list[ambientIntelIdx() % list.length] ?? list[0];
+	});
+	const anyVoiceSpeaking = createMemo(
+		() => Boolean(speakingNodeId()) || duplexSpeaking(),
+	);
+	const autoOsActive = createMemo(
+		() => idleEnabled() && !schedulerBusy() && !listening(),
+	);
+
+	const resolveVoiceRole = (nodeId: string): string => {
+		if (nodeId === "master-os" || nodeId === "os") return "os";
+		const node = nodes().find((n) => n.id === nodeId);
+		if (!node) return nodeId;
+		if (node.specialKind === "audio-output") return "alert";
+		if (node.agentPresetId) return node.agentPresetId;
+		if (node.id === "warden-guard" || node.label.toLowerCase().includes("warden"))
+			return "warden";
+		if (node.id === "architect" || node.label.toLowerCase().includes("biscuit"))
+			return "biscuit";
+		return "subagent";
+	};
+
+	/**
+	 * Proactive Master OS voice narrator: speaks concise updates about graph
+	 * mutations, incoming intel from any live source, and OS health events
+	 * through Kokoro-82M (`alertGain`, driving lip-sync and ducking Moshi).
+	 */
+	const narrateAsMasterOs = (
+		text: string,
+		role: "os" | "alert" = "os",
+		cooldownMs = 7000,
+	) => {
+		if (!voiceReplyEnabled() || listening() || audioMixer.isAlertSpeaking) return;
+		const now = Date.now();
+		if (now - lastOsNarrationAt < cooldownMs) return;
+		const clean = text.trim();
+		if (!clean) return;
+		lastOsNarrationAt = now;
+		void audioMixer.playAlertAudio({
+			text: clean,
+			role,
+			rate: voiceSettings().rate ?? 1.04,
+			onStart: () => {
+				setSpeakingNodeId("master-os");
+				reflectG2Hud("VOX", clean.slice(0, 42), 5000);
+			},
+			onEnd: () => {
+				setSpeakingNodeId((cur) => (cur === "master-os" ? null : cur));
+			},
+		});
+	};
+
+	// Watch live incoming intel from ANY pipeline source and have Master OS
+	// announce interesting fresh discoveries with calm rate-limiting.
+	createEffect(() => {
+		const feed = intelFeed();
+		if (feed.length === 0) return;
+		if (!narratorSeeded) {
+			for (const it of feed) {
+				narratedIntelKeys.add(`${it.title}|${it.source}`.toLowerCase());
+			}
+			narratorSeeded = true;
+			return;
+		}
+		const now = Date.now();
+		const fresh = feed.filter(
+			(it) => !narratedIntelKeys.has(`${it.title}|${it.source}`.toLowerCase()),
+		);
+		if (fresh.length === 0) return;
+		for (const it of fresh) {
+			narratedIntelKeys.add(`${it.title}|${it.source}`.toLowerCase());
+		}
+		if (narratedIntelKeys.size > 240) {
+			const tail = [...narratedIntelKeys].slice(-120);
+			narratedIntelKeys.clear();
+			for (const k of tail) narratedIntelKeys.add(k);
+		}
+		if (now - lastIntelNarrationAt < 22_000) return;
+		// Skip if an autonomous audio-output node is actively wired and handling alerts
+		const hasAudioSink = nodes().some(
+			(n) => !n.isGhost && n.specialKind === "audio-output",
+		);
+		if (hasAudioSink && now - lastOsNarrationAt < 12_000) return;
+		const top = fresh[0];
+		if (!top) return;
+		lastIntelNarrationAt = now;
+		const source = top.source ? `${top.source}` : "a live feed";
+		narrateAsMasterOs(
+			`New update from ${source}: ${top.title}.`,
+			"os",
+			6000,
+		);
+	});
+
+	const speakAsNode = (nodeId: string, text: string, resumeConv = false) => {
+		const vs = voiceSettings();
+		const role = resolveVoiceRole(nodeId);
+		const playDuckedAlert = (neuralAudioDataUrl?: string) => {
+			setSpeakingNodeId(nodeId);
+			void audioMixer
+				.playAlertAudio({
+					text,
+					neuralAudioDataUrl,
+					role,
+					rate: vs.rate ?? 1.04,
+					onStart: () => {
+						setSpeakingNodeId(nodeId);
+						reflectG2Hud("VOX", `Alert: ${text.slice(0, 34)}`, 5000);
+					},
+					onEnd: () => {
+						setSpeakingNodeId((cur) => (cur === nodeId ? null : cur));
+						if (resumeConv && conversationMode() && !listening()) {
+							window.setTimeout(() => {
+								if (conversationMode() && !voiceBridge.isActive) {
+									startVoiceListening();
+								}
+							}, 380);
+						}
+					},
+				})
+				.then((ok) => {
+					if (!ok) setSpeakingNodeId(null);
+				});
+		};
+
+		if (vs.ttsEndpoint?.trim()) {
+			void synthesizeOpenAiSpeech({
+				data: {
+					endpoint: vs.ttsEndpoint.trim(),
+					model: vs.ttsModel,
+					voice: vs.ttsVoice,
+					apiKey: vs.ttsApiKey,
+					text,
+				},
+			})
+				.then((res) => {
+					playDuckedAlert(res.ok ? res.audioDataUrl : undefined);
+				})
+				.catch(() => {
+					playDuckedAlert(undefined);
+				});
+			return;
+		}
+		// Default: routes directly to local Kokoro-82M (mlx-audio) POST /tts
+		playDuckedAlert(undefined);
+	};
+
+	const stopVoiceSpeaking = () => {
+		voiceBridge.bargeIn();
+		audioMixer.stopAlerts();
+		voiceEngine.stopSpeaking();
+		setDuplexSpeaking(false);
+		setSpeakingNodeId(null);
+	};
+
+	// ----- Glasses-mic voice input (Even G2 → relay → STT → here) -----
+	let glassesVoiceCancel = false;
+
+	const startGlassesVoiceListening = async () => {
+		glassesVoiceCancel = false;
+		setListening(true);
+		setMicLevel(0);
+		soundEngine.playMicStart();
+		logWhisper(
+			`🎙 Glasses mic armed via ${glassesRelayUrl()} — speak; the session ends on silence.`,
+		);
+		const arm = await armGlassesVoice();
+		if (!arm.ok) {
+			setListening(false);
+			logWhisper(arm.error ?? "Could not arm the glasses mic.");
+			return;
+		}
+		const since = Date.now() - 2000;
+		const res = await waitForGlassesTranscript({
+			since,
+			timeoutMs: 45_000,
+			onTick: (st) => {
+				setMicLevel(st.active ? Math.max(0.1, Math.min(1, st.level)) : 0);
+				if (st.finalizing) setInterimTranscript("Transcribing on relay…");
+			},
+		});
+		setListening(false);
+		setInterimTranscript("");
+		setMicLevel(0);
+		if (glassesVoiceCancel) {
+			logWhisper("Glasses voice input cancelled.");
+			return;
+		}
+		if (res.ok && res.text) {
+			logWhisper(`🎙 Glasses heard: "${res.text}"`);
+			enqueueUserGoal(res.text, {
+				fromVoice: true,
+				speakReply: true,
+			});
+		} else {
+			logWhisper(res.error ?? "Glasses voice input failed.");
+		}
+	};
+
+	const startVoiceListening = () => {
+		setInterimTranscript("");
+		const sidecarActive =
+			voiceBridge.isConnected &&
+			(voiceBridge.sidecarMode === "moshi_mlx" ||
+				voiceBridge.sidecarMode === "standby" ||
+				voiceBridge.sidecarMode === "loading");
+		if (sidecarActive) {
+			const targetSrc = micSource() === "glasses" ? "glasses" : "mac";
+			void voiceBridge.setInputSource(targetSrc).then(async () => {
+				const res = await voiceBridge.startInput();
+				if (res.ok) {
+					setListening(true);
+					soundEngine.playMicStart();
+					const label =
+						targetSrc === "glasses"
+							? "G2 glasses mic → moshi_mlx (8-bit) live"
+							: "Mac AudioWorklet → moshi_mlx (8-bit) live";
+					logWhisper(`🎙 ${label}`);
+					reflectG2Hud(
+						"VOX",
+						targetSrc === "glasses" ? "G2 MIC LIVE" : "MAC MIC LIVE",
+						6000,
+					);
+				} else {
+					logWhisper(res.error ?? "Could not start full-duplex voice stream.");
+				}
+			});
+			return;
+		}
+		if (micSource() === "glasses") {
+			void startGlassesVoiceListening();
+			return;
+		}
+		voiceEngine.startListening({
+			onStart: () => {
+				setListening(true);
+				soundEngine.playMicStart();
+				logWhisper("🎙 Listening… speak a goal or talk to Observatory OS.");
+				reflectG2Hud("VOX", "LISTENING", 6000);
+			},
+			onInterim: (txt) => {
+				setInterimTranscript(txt);
+				audioMixer.setMicLevel(Math.max(0.2, micLevel()));
+			},
+			onLevel: (lvl) => {
+				setMicLevel(lvl);
+				audioMixer.setMicLevel(lvl);
+			},
+			onFinal: (spokenText) => {
+				setListening(false);
+				setInterimTranscript("");
+				setMicLevel(0);
+				audioMixer.setMicLevel(0);
+				enqueueUserGoal(spokenText, {
+					fromVoice: true,
+					speakReply: true,
+				});
+			},
+			onError: (msg) => {
+				setListening(false);
+				setInterimTranscript("");
+				setMicLevel(0);
+				audioMixer.setMicLevel(0);
+				logWhisper(msg);
+			},
+			onEnd: () => {
+				setListening(false);
+				setMicLevel(0);
+				audioMixer.setMicLevel(0);
+			},
+		});
+	};
+
+	const toggleMic = () => {
+		if (listening()) {
+			if (voiceBridge.isActive) {
+				void voiceBridge.stopInput();
+			}
+			if (micSource() === "glasses") {
+				glassesVoiceCancel = true;
+				void cancelGlassesVoice();
+			}
+			voiceEngine.stopListening();
+			soundEngine.playMicStop();
+			setListening(false);
+			setInterimTranscript("");
+			setMicLevel(0);
+			audioMixer.setMicLevel(0);
+			reflectG2Hud("VOX", "IDLE", 2500);
+			return;
+		}
+		startVoiceListening();
+	};
+
+	const pulseEdge = (edgeId: string) => {
+		seq += 1;
+		setEdgePulseCmd({ seq, edgeId });
+	};
+
+	const firePortPacket = (port: PortRef) => {
+		seq += 1;
+		setPacketCmd({ seq, port });
+	};
+
+	const setNodeStatus = (
+		nodeId: string,
+		status: RuntimeStatus,
+		lastEvent?: string,
+	) => {
+		setNodes((prev) =>
+			prev.map((n) =>
+				n.id === nodeId
+					? {
+							...n,
+							runtimeState: {
+								...n.runtimeState,
+								status,
+								lastEvent: lastEvent ?? n.runtimeState.lastEvent,
+								lastUpdatedAt: Date.now(),
+							},
+						}
+					: n,
+			),
+		);
+	};
+
+	const updateNode = (id: string, patch: Partial<GraphNode>) => {
+		setNodes((prev) => prev.map((n) => (n.id === id ? { ...n, ...patch } : n)));
+	};
+
+	const updateNodeConfig = (id: string, patch: Partial<NodeConfig>) => {
+		setNodes((prev) =>
+			prev.map((n) =>
+				n.id === id
+					? {
+							...n,
+							config: { ...n.config, ...patch },
+							region:
+								patch.focusLat !== undefined &&
+								patch.focusLng !== undefined &&
+								patch.focusLabel
+									? {
+											label: patch.focusLabel,
+											lat: patch.focusLat,
+											lng: patch.focusLng,
+										}
+									: n.region,
+						}
+					: n,
+			),
+		);
+	};
+
+	const handleStepReader = (nodeId: string, delta: number) => {
+		const list = intelByReader()[nodeId] ?? [];
+		if (list.length === 0) return;
+		const node = nodes().find((n) => n.id === nodeId);
+		if (!node) return;
+		const cur = node.config.readerStoryIndex ?? 0;
+		const next = (((cur + delta) % list.length) + list.length) % list.length;
+		manualReaderTouchAt.set(nodeId, Date.now());
+		updateNodeConfig(nodeId, { readerStoryIndex: next });
+		soundEngine.playRingTick();
+	};
+
+	const handleReadReaderStory = (nodeId: string) => {
+		const list = intelByReader()[nodeId] ?? [];
+		if (list.length === 0) return;
+		const node = nodes().find((n) => n.id === nodeId);
+		const idx =
+			(((node?.config.readerStoryIndex ?? 0) % list.length) + list.length) %
+			list.length;
+		const story = list[idx];
+		if (!story) return;
+		const speaker = pickAgentForTask(nodes());
+		speakAsNode(
+			speaker?.id ?? nodeId,
+			`${story.source}: ${story.title}. ${story.summary}`,
+			false,
+		);
+	};
+
+	const handleFocusReaderGlobe = (nodeId: string) => {
+		const list = intelByReader()[nodeId] ?? [];
+		if (list.length === 0) return;
+		const node = nodes().find((n) => n.id === nodeId);
+		const idx =
+			(((node?.config.readerStoryIndex ?? 0) % list.length) + list.length) %
+			list.length;
+		const story = list[idx];
+		const globe = nodes().find((n) => n.specialKind === "world-globe");
+		if (
+			!story ||
+			!globe ||
+			story.lat === undefined ||
+			story.lng === undefined
+		) {
+			return;
+		}
+		updateNodeConfig(globe.id, {
+			focusLat: story.lat,
+			focusLng: story.lng,
+			focusLabel: story.regionLabel ?? story.title.slice(0, 28),
+		});
+		setExpandedGlobeId(globe.id);
+	};
+
+	// Derive live GeoEntity[] flowing into each 3D World Globe node via connected edges
+	// (includes ADS-B aircraft, AIS vessels, AND any geolocated records routed from generic HTTP/Wrangler/Store nodes!)
+	const geoEntitiesByGlobe = createMemo<Record<string, GeoEntity[]>>(() => {
+		const bySrc = entitiesBySource();
+		const pipeGeo = pipelineGeoEntitiesByGlobe();
+		const result: Record<string, GeoEntity[]> = {};
+		const curEdges = edges();
+
+		for (const node of nodes()) {
+			if (node.specialKind !== "world-globe") continue;
+			const incomingSources = curEdges
+				.filter((e) => e.toNode === node.id && e.toPort === 0)
+				.map((e) => e.fromNode);
+			const combined: GeoEntity[] = [];
+			for (const srcId of incomingSources) {
+				const list = bySrc[srcId];
+				if (list) combined.push(...list);
+			}
+			for (const item of pipeGeo[node.id] ?? []) {
+				combined.push(item);
+			}
+			result[node.id] = combined;
+		}
+		return result;
+	});
+
+	// Combined alerts per globe (Recon Scout stream alerts + wired generic pipeline geo pins + explicit LLM os_emit_alert alerts)
+	const combinedAlertsByGlobe = createMemo<Record<string, GeoAlert[]>>(() => {
+		const streamAlerts = alertsByGlobe();
+		const pipeAlerts = pipelineGeoAlertsByGlobe();
+		const manual = agentAlerts();
+		const out: Record<string, GeoAlert[]> = {};
+		for (const n of nodes()) {
+			if (n.specialKind !== "world-globe") continue;
+			out[n.id] = [
+				...(streamAlerts[n.id] ?? []),
+				...(pipeAlerts[n.id] ?? []),
+				...manual,
+			];
+		}
+		return out;
+	});
+
+	const formatAudioTemplate = (
+		template: string | undefined,
+		item: WorldIntelItem,
+	): string => {
+		const tpl = template?.trim() || "{title}. {summary}";
+		return tpl
+			.replaceAll("{title}", item.title)
+			.replaceAll("{summary}", item.summary)
+			.replaceAll("{source}", item.source)
+			.replaceAll("{category}", item.category)
+			.replaceAll("{region}", item.regionLabel ?? "")
+			.replace(/\s+/g, " ")
+			.trim();
+	};
+
+	const processAudioOutputSinks = (
+		curNodes: GraphNode[],
+		audioMap: Record<string, WorldIntelItem[]>,
+		forceSpeakNodeId?: string,
+	) => {
+		const now = Date.now();
+		for (const node of curNodes) {
+			if (node.isGhost || node.specialKind !== "audio-output") continue;
+			const list = audioMap[node.id] ?? [];
+			if (list.length === 0) continue;
+
+			const forced = forceSpeakNodeId === node.id;
+			const seen = announcedAudioKeys.get(node.id) ?? new Set<string>();
+			const isFirstLoad = !announcedAudioKeys.has(node.id);
+			if (isFirstLoad) announcedAudioKeys.set(node.id, seen);
+
+			const mode = node.config.announceMode ?? "new-only";
+			const cooldownMs = Math.max(2000, node.config.cooldownMs ?? 15000);
+			const lastAt = lastAudioSpeakAt.get(node.id) ?? 0;
+
+			// Seed initial existing records quietly in new-only mode so reload doesn't blast TTS
+			if (!forced && isFirstLoad && mode === "new-only") {
+				for (const item of list) {
+					seen.add(`${item.title}|${item.source}`.toLowerCase());
+				}
+				setNodeStatus(
+					node.id,
+					"streaming",
+					`Armed · ${list.length} records queued (waiting for new)`,
+				);
+				continue;
+			}
+
+			const candidates = forced
+				? list
+				: mode === "latest"
+					? list
+					: list.filter(
+							(it) => !seen.has(`${it.title}|${it.source}`.toLowerCase()),
+						);
+			if (candidates.length === 0) continue;
+			if (!forced && (now - lastAt < cooldownMs || listening() || !voiceReplyEnabled())) {
+				continue;
+			}
+
+			const maxItems = Math.max(1, Math.min(3, node.config.maxSpokenItems ?? 1));
+			const toSpeak = candidates.slice(0, maxItems);
+			for (const it of toSpeak) {
+				seen.add(`${it.title}|${it.source}`.toLowerCase());
+			}
+			// Cap per-node seen cache so memory never grows unbounded
+			if (seen.size > 200) {
+				const trimmed = [...seen].slice(-120);
+				announcedAudioKeys.set(node.id, new Set(trimmed));
+			}
+
+			const spoken = toSpeak
+				.map((it) => formatAudioTemplate(node.config.speakTemplate, it))
+				.filter(Boolean)
+				.join(" Next: ");
+			if (!spoken) continue;
+
+			lastAudioSpeakAt.set(node.id, now);
+			if (node.config.playChime !== false) soundEngine.playAlert();
+			speakAsNode(node.id, spoken, false);
+			setNodeStatus(node.id, "streaming", `Speaking: ${toSpeak[0].title.slice(0, 48)}`);
+			logWhisper(`[${node.label}] ${toSpeak[0].title}`);
+		}
+	};
+
+	const formatWebhookBody = (
+		template: string | undefined,
+		item: WorldIntelItem,
+	): string => {
+		const tpl =
+			template?.trim() ||
+			'{"title":"{title}","summary":"{summary}","source":"{source}","url":"{url}"}';
+		const escapeJson = (s: string) => JSON.stringify(s).slice(1, -1);
+		const looksJson = tpl.startsWith("{") || tpl.startsWith("[");
+		const enc = (s: string) => (looksJson ? escapeJson(s) : s);
+		return tpl
+			.replaceAll("{json}", JSON.stringify(item))
+			.replaceAll("{title}", enc(item.title))
+			.replaceAll("{summary}", enc(item.summary))
+			.replaceAll("{source}", enc(item.source))
+			.replaceAll("{category}", enc(item.category))
+			.replaceAll("{url}", enc(item.url ?? ""))
+			.replaceAll("{region}", enc(item.regionLabel ?? ""))
+			.replaceAll("{lat}", item.lat !== undefined ? String(item.lat) : "null")
+			.replaceAll("{lng}", item.lng !== undefined ? String(item.lng) : "null");
+	};
+
+	const processHttpSinks = async (
+		curNodes: GraphNode[],
+		sinkMap: Record<string, WorldIntelItem[]>,
+		forceNodeId?: string,
+	) => {
+		const now = Date.now();
+		for (const node of curNodes) {
+			if (node.isGhost || node.specialKind !== "http-sink") continue;
+			const url = node.config.webhookUrl?.trim() ?? "";
+			const list = sinkMap[node.id] ?? [];
+			if (!url || list.length === 0) continue;
+
+			const forced = forceNodeId === node.id;
+			const seen = dispatchedSinkKeys.get(node.id) ?? new Set<string>();
+			const isFirstLoad = !dispatchedSinkKeys.has(node.id);
+			if (isFirstLoad) dispatchedSinkKeys.set(node.id, seen);
+
+			const mode = node.config.sendMode ?? "new-only";
+			const baseCooldown = Math.max(2000, node.config.cooldownMs ?? 15000);
+			const streak = sinkFailureStreaks.get(node.id) ?? 0;
+			const backoffMs =
+				streak > 0
+					? Math.min(300_000, baseCooldown * 2 ** Math.min(streak, 4))
+					: baseCooldown;
+			const lastAt = lastSinkDispatchAt.get(node.id) ?? 0;
+
+			// Seed existing items on initial load in new-only mode so reload never blasts webhooks.
+			if (!forced && isFirstLoad && mode === "new-only") {
+				for (const it of list) {
+					seen.add(`${it.title}|${it.source}`.toLowerCase());
+				}
+				setNodeStatus(
+					node.id,
+					"streaming",
+					`Armed · ${list.length} records seen (waiting for new)`,
+				);
+				continue;
+			}
+
+			const candidates = forced
+				? list
+				: mode === "latest"
+					? list
+					: list.filter(
+							(it) => !seen.has(`${it.title}|${it.source}`.toLowerCase()),
+						);
+			if (candidates.length === 0) continue;
+			if (!forced && now - lastAt < backoffMs) continue;
+
+			const maxItems = Math.max(1, Math.min(3, node.config.maxSentItems ?? 1));
+			const toSend = candidates.slice(0, maxItems);
+			lastSinkDispatchAt.set(node.id, now);
+			for (const it of toSend) {
+				seen.add(`${it.title}|${it.source}`.toLowerCase());
+			}
+			if (seen.size > 200) {
+				dispatchedSinkKeys.set(node.id, new Set([...seen].slice(-120)));
+			}
+
+			for (const it of toSend) {
+				try {
+					const res = await executeHttpSinkNode({
+						data: {
+							url,
+							method: node.config.webhookMethod ?? "POST",
+							headersJson: node.config.webhookHeadersJson,
+							body: formatWebhookBody(node.config.bodyTemplate, it),
+						},
+					});
+					const entry: HttpSinkDeliveryRecord = {
+						at: Date.now(),
+						ok: res.ok,
+						status: res.status,
+						latencyMs: res.latencyMs,
+						title: it.title,
+						error: res.error,
+					};
+					setSinkDeliveriesByNode((prev) => ({
+						...prev,
+						[node.id]: [entry, ...(prev[node.id] ?? [])].slice(0, 5),
+					}));
+					if (res.ok) {
+						sinkFailureStreaks.set(node.id, 0);
+						setNodes((prev) =>
+							prev.map((n) => {
+								if (n.id !== node.id) return n;
+								const m = (n.runtimeState.metrics ?? {}) as Record<
+									string,
+									unknown
+								>;
+								const sentCount =
+									(typeof m.sentCount === "number" ? m.sentCount : 0) + 1;
+								return {
+									...n,
+									runtimeState: {
+										...n.runtimeState,
+										status: "streaming",
+										metrics: { ...m, sentCount } as typeof n.runtimeState.metrics,
+										lastEvent: `HTTP ${res.status} (${res.latencyMs}ms) · ${it.title.slice(0, 36)}`,
+										error: undefined,
+										lastUpdatedAt: Date.now(),
+									},
+								};
+							}),
+						);
+						for (const e of edges()) {
+							if (e.fromNode === node.id) pulseEdge(e.id);
+						}
+					} else {
+						const nextStreak = (sinkFailureStreaks.get(node.id) ?? 0) + 1;
+						sinkFailureStreaks.set(node.id, nextStreak);
+						const retrySec = Math.round(
+							Math.min(300_000, backoffMs * 2) / 1000,
+						);
+						setNodes((prev) =>
+							prev.map((n) => {
+								if (n.id !== node.id) return n;
+								const m = (n.runtimeState.metrics ?? {}) as Record<
+									string,
+									unknown
+								>;
+								const deliveryErrors =
+									(typeof m.deliveryErrors === "number"
+										? m.deliveryErrors
+										: 0) + 1;
+								return {
+									...n,
+									runtimeState: {
+										...n.runtimeState,
+										status: "error",
+										metrics: {
+											...m,
+											deliveryErrors,
+										} as typeof n.runtimeState.metrics,
+										lastEvent: `${res.error ?? `HTTP ${res.status}`} (retry in ${retrySec}s)`,
+										error: res.error ?? `HTTP ${res.status} dispatch error`,
+										lastUpdatedAt: Date.now(),
+									},
+								};
+							}),
+						);
+					}
+				} catch (err) {
+					const nextStreak = (sinkFailureStreaks.get(node.id) ?? 0) + 1;
+					sinkFailureStreaks.set(node.id, nextStreak);
+					const errMsg =
+						err instanceof Error ? err.message : "Webhook dispatch failed";
+					setSinkDeliveriesByNode((prev) => ({
+						...prev,
+						[node.id]: [
+							{
+								at: Date.now(),
+								ok: false,
+								status: 0,
+								latencyMs: 0,
+								title: it.title,
+								error: errMsg,
+							},
+							...(prev[node.id] ?? []),
+						].slice(0, 5),
+					}));
+					setNodes((prev) =>
+						prev.map((n) => {
+							if (n.id !== node.id) return n;
+							const m = (n.runtimeState.metrics ?? {}) as Record<
+								string,
+								unknown
+							>;
+							const deliveryErrors =
+								(typeof m.deliveryErrors === "number" ? m.deliveryErrors : 0) +
+								1;
+							return {
+								...n,
+								runtimeState: {
+									...n.runtimeState,
+									status: "error",
+									metrics: {
+										...m,
+										deliveryErrors,
+									} as typeof n.runtimeState.metrics,
+									lastEvent: errMsg,
+									error: errMsg,
+									lastUpdatedAt: Date.now(),
+								},
+							};
+						}),
+					);
+				}
+			}
+		}
+	};
+
+	const runPipelinePass = async (
+		forceNodeTarget?: string | string[],
+	): Promise<NodeOutputSnapshot[]> => {
+		const curNodes = nodes();
+		const curEdges = edges();
+		const validNodeIds = new Set(curNodes.map((n) => n.id));
+		pipelineEngine.pruneStoreBuffers(validNodeIds);
+		for (const map of [
+			announcedAudioKeys,
+			lastAudioSpeakAt,
+			dispatchedSinkKeys,
+			lastSinkDispatchAt,
+			sinkFailureStreaks,
+		]) {
+			for (const id of [...map.keys()]) {
+				if (!validNodeIds.has(id)) map.delete(id);
+			}
+		}
+		const hasPipelineNodes = curNodes.some(
+			(n) =>
+				!n.isGhost &&
+				(isPipelinePrimitiveKind(n.specialKind) ||
+					n.specialKind === "intel-reader-display" ||
+					n.specialKind === "audio-output" ||
+					n.specialKind === "http-sink" ||
+					n.specialKind === "cron-trigger" ||
+					n.specialKind === "condition-router" ||
+					n.specialKind === "llm-transform"),
+		);
+		if (!hasPipelineNodes) {
+			syncDiagnosticsNow([]);
+			return [];
+		}
+
+		const forceNodeIds = Array.isArray(forceNodeTarget)
+			? forceNodeTarget
+			: forceNodeTarget
+				? [forceNodeTarget]
+				: undefined;
+
+		const llmNode = primaryLlmNode();
+		const llmProvider = llmNode
+			? {
+					providerKind: llmNode.config.providerKind,
+					apiSchema: llmNode.config.apiSchema,
+					baseUrl: llmNode.config.baseUrl,
+					model: llmNode.config.model,
+					apiKey: llmNode.config.apiKey,
+					apiKeyEnvVar: llmNode.config.apiKeyEnvVar,
+				}
+			: undefined;
+
+		const res = await pipelineEngine.stepGraph(curNodes, curEdges, {
+			forceNodeIds,
+			llmProvider,
+		});
+		if (!res.unchanged) {
+			setPipelineRecordsByNode(res.recordsByNode);
+			setPipelineRecordsByReader(res.recordsByReader);
+			setPipelineRecordsByAudioOutput(res.recordsByAudioOutput);
+			setPipelineRecordsByHttpSink(res.recordsByHttpSink);
+			setPipelineGeoEntitiesByGlobe(res.geoEntitiesByGlobe);
+			setPipelineGeoAlertsByGlobe(res.geoAlertsByGlobe);
+			setPipelineEdgeCounts(res.edgeCountsById);
+			setPipelineSnapshots(res.nodeSnapshots);
+		}
+
+		if (res.statusUpdates.length > 0) {
+			const updateById = new Map(
+				res.statusUpdates.map((st) => [st.nodeId, st]),
+			);
+			setNodes((prev) => {
+				let changed = false;
+				const next = prev.map((n) => {
+					const st = updateById.get(n.id);
+					if (!st) return n;
+					const prevMetrics = n.runtimeState.metrics ?? {};
+					const nextMetrics = st.metrics
+						? { ...prevMetrics, ...st.metrics }
+						: prevMetrics;
+					const metricsChanged = Boolean(
+						st.metrics &&
+							((st.metrics.latencyMs !== undefined &&
+								prevMetrics.latencyMs !== st.metrics.latencyMs) ||
+								(st.metrics.throughput !== undefined &&
+									prevMetrics.throughput !== st.metrics.throughput) ||
+								(st.metrics.entityCount !== undefined &&
+									prevMetrics.entityCount !== st.metrics.entityCount) ||
+								(st.metrics.tokensPerSec !== undefined &&
+									prevMetrics.tokensPerSec !== st.metrics.tokensPerSec)),
+					);
+					if (
+						n.runtimeState.status === st.status &&
+						n.runtimeState.lastEvent === st.lastEvent &&
+						n.runtimeState.error === st.error &&
+						!metricsChanged
+					) {
+						return n;
+					}
+					changed = true;
+					return {
+						...n,
+						runtimeState: {
+							...n.runtimeState,
+							status: st.status,
+							lastEvent: st.lastEvent,
+							error: st.error,
+							metrics: nextMetrics,
+							lastUpdatedAt: Date.now(),
+						},
+					};
+				});
+				return changed ? next : prev;
+			});
+		}
+		if (res.refreshedAny) {
+			setAmbientIntelDismissed(false);
+			setAmbientIntelIdx(0);
+			soundEngine.playUplink();
+		}
+		for (const eid of res.pulsedEdgeIds) {
+			pulseEdge(eid);
+		}
+		if (res.triggeredAgentGoals.length > 0) {
+			for (const trg of res.triggeredAgentGoals) {
+				const agent = curNodes.find((n) => n.id === trg.targetAgentId);
+				if (!agent) continue;
+				const task = createOsTask({
+					title: trg.title,
+					goal: trg.goal,
+					kind: "idle_daemon",
+					priority: "normal",
+					agent,
+					speakReply: false,
+				});
+				setTasks((prev) => [...prev.slice(-29), task]);
+				logWhisper(`⏱ Schedule trigger queued "${trg.title}" → ${agent.label}`);
+			}
+			void pumpTaskQueue();
+		}
+		if (!res.unchanged || (forceNodeIds && forceNodeIds.length > 0)) {
+			processAudioOutputSinks(curNodes, res.recordsByAudioOutput);
+			void processHttpSinks(curNodes, res.recordsByHttpSink);
+			syncDiagnosticsNow(res.nodeSnapshots);
+		}
+		return res.nodeSnapshots;
+	};
+
+	// Primary AI Model provider node on the board (for top-bar live connection indicator)
+	const primaryLlmNode = createMemo(
+		() =>
+			nodes().find((n) => n.specialKind === "local-llm-provider") ??
+			nodes().find((n) => n.componentId === "llm-inference-server") ??
+			null,
+	);
+
+	// Auto-discover local Ollama / LM Studio / vLLM / llama.cpp & server OpenAI env on startup
+	const scanProvidersOnStartup = async () => {
+		try {
+			const found = await discoverLocalProviders();
+			setDiscoveredProviders(found);
+			const online = found.find((p) => p.online && p.models.length > 0);
+			const llm = primaryLlmNode();
+			if (online && llm) {
+				setLiveModelOnline(true);
+				setAllowDemoFallback(false);
+				updateNodeConfig(llm.id, {
+					providerKind: online.kind,
+					apiSchema: online.apiSchema,
+					baseUrl: online.baseUrl,
+					model: online.models[0],
+					apiKeyEnvVar: online.envKeyConfigured,
+				});
+				updateNode(llm.id, {
+					label: `${online.label.split(" ")[0]} · ${shortModelName(online.models[0], 18)}`,
+				});
+				setNodeStatus(
+					llm.id,
+					"idle",
+					`LIVE · ${online.baseUrl}/responses (${online.models.length} models)`,
+				);
+				logWhisper(
+					`Connected live AI Model: ${online.label} (${online.models[0]}) via OpenAI Responses API.`,
+				);
+			} else if (llm) {
+				setLiveModelOnline(false);
+				setNodeStatus(
+					llm.id,
+					"idle",
+					"No local LLM detected · Click Config to connect Ollama / LM Studio / OpenAI",
+				);
+			}
+		} catch {
+			// Ignore startup scan error
+		}
+	};
+
+	// Auto-persist workspace cleanly to localStorage ONLY when structural data changes
+	let lastPersistedSig = "";
+	createEffect(() => {
+		const snap = buildWorkspaceSnapshot();
+		if (!workspaceHydrated) return;
+		const structuralSig = JSON.stringify({
+			nodes: snap.nodes.map((n) => ({
+				id: n.id,
+				componentId: n.componentId,
+				specialKind: n.specialKind,
+				agentPresetId: n.agentPresetId,
+				label: n.label,
+				grid: n.grid,
+				turn: n.turn,
+				typeIndex: n.typeIndex,
+				config: n.config,
+			})),
+			edges: snap.edges,
+			memories: snap.memories,
+			intelCount: snap.intel.length,
+			intelHead: snap.intel[0]?.id ?? "",
+			storeCounts: Object.entries(snap.storeBuffers ?? {})
+				.map(([k, v]) => `${k}:${v.length}`)
+				.join(","),
+			cronRuns: Object.entries(snap.cronLastRuns ?? {})
+				.map(([k, v]) => `${k}:${v}`)
+				.join(","),
+			sinkLogCounts: Object.entries(snap.sinkDeliveries ?? {})
+				.map(([k, v]) => `${k}:${v.length}:${v[0]?.at ?? 0}`)
+				.join(","),
+			voiceSettings: snap.voiceSettings,
+			sfxEnabled: snap.sfxEnabled,
+			cinemaCam: snap.cinemaCam,
+			idleEnabled: snap.idleEnabled,
+			autoHealEnabled: snap.autoHealEnabled,
+			idleIntervalSec: snap.idleIntervalSec,
+		});
+		if (structuralSig === lastPersistedSig) return;
+		lastPersistedSig = structuralSig;
+		window.clearTimeout(persistTimer);
+		persistTimer = window.setTimeout(() => {
+			savePersistedWorkspace(snap);
+			setLastSavedAt(snap.savedAt);
+		}, 900);
+	});
+
+	// Live client runtime loop: steps ADS-B & AIS streams, pulses 3D cables, runs Scout anomaly watch
+	onMount(() => {
+		const saved = loadPersistedWorkspace();
+		if (saved) {
+			setNodes(saved.nodes);
+			setEdges(saved.edges);
+			setMemories(saved.memories);
+			setManualIntel(saved.intel);
+			if (saved.storeBuffers) {
+				pipelineEngine.hydrateStoreBuffers(saved.storeBuffers);
+			}
+			if (saved.cronLastRuns) {
+				pipelineEngine.hydrateCronTimestamps(saved.cronLastRuns);
+			}
+			if (saved.sinkDeliveries) {
+				setSinkDeliveriesByNode(saved.sinkDeliveries);
+			}
+			if (saved.voiceSettings) setVoiceSettings(saved.voiceSettings);
+			if (saved.sfxEnabled !== undefined) setSfxEnabled(saved.sfxEnabled);
+			if (saved.cinemaCam !== undefined) setCinemaCam(saved.cinemaCam);
+			if (saved.idleEnabled !== undefined) setIdleEnabled(saved.idleEnabled);
+			if (saved.autoHealEnabled !== undefined) {
+				setAutoHealEnabled(saved.autoHealEnabled);
+			}
+			if (saved.idleIntervalSec !== undefined) {
+				setIdleIntervalSec(saved.idleIntervalSec);
+				setIdleCountdown(saved.idleIntervalSec);
+			}
+			setLastSavedAt(saved.savedAt);
+			nodeCounter = Math.max(nodeCounter, saved.nodes.length + 25);
+			logWhisper(
+				`Restored Observatory OS (${saved.nodes.length} nodes · ${saved.memories.length} memories).`,
+			);
+		}
+		workspaceHydrated = true;
+		void scanProvidersOnStartup();
+		let tickStreamsInFlight = false;
+		const tickStreams = async () => {
+			if (!runtimeRunning() || tickStreamsInFlight) return;
+			tickStreamsInFlight = true;
+			try {
+				streamPulseTick += 1;
+				const curNodes = nodes();
+				const curEdges = edges();
+				const geoStreamNodes = curNodes.filter(
+					(n) =>
+						n.specialKind === "adsb-aviation-stream" ||
+						n.specialKind === "ais-marine-stream",
+				);
+
+				// 1. Execute generic topological DAG pipelines (http-source -> data-transform -> data-store -> 3D Holo Display / World Globe)
+				await runPipelinePass();
+				if (streamPulseTick % 4 === 0) {
+					// Gentle visual heartbeat packets along active pipeline edges
+					const recs = pipelineRecordsByNode();
+					for (const e of curEdges) {
+						if ((recs[e.fromNode]?.length ?? 0) > 0) pulseEdge(e.id);
+					}
+				}
+
+				// 2. Step live ADS-B & AIS geospatial stream nodes
+				if (geoStreamNodes.length > 0) {
+					const nextSourceMap: Record<string, GeoEntity[]> = {
+						...entitiesBySource(),
+					};
+
+					for (const sn of geoStreamNodes) {
+						const list = await geoManager.stepStreamNode(sn);
+						nextSourceMap[sn.id] = list;
+						setNodeStatus(
+							sn.id,
+							"streaming",
+							`Streaming ${list.length} ${sn.specialKind === "adsb-aviation-stream" ? "aircraft" : "vessels"}`,
+						);
+						for (const e of curEdges) {
+							if (e.fromNode === sn.id) pulseEdge(e.id);
+						}
+					}
+
+					setEntitiesBySource(nextSourceMap);
+				}
+
+				// 3. Update connected 3D World Globes (aircraft + vessels + wired world news/seismic events!)
+				const liveGlobeEntsMap = geoEntitiesByGlobe();
+				const nextAlertsByGlobe: Record<string, GeoAlert[]> = {};
+				for (const globe of curNodes) {
+					if (globe.specialKind !== "world-globe") continue;
+					const globeEnts = liveGlobeEntsMap[globe.id] ?? [];
+
+					if (
+						(globe.runtimeState.metrics.entityCount ?? 0) !==
+							globeEnts.length ||
+						(globeEnts.length > 0 && globe.runtimeState.status !== "streaming")
+					) {
+						setNodes((prev) =>
+							prev.map((n) =>
+								n.id === globe.id
+									? {
+											...n,
+											runtimeState: {
+												...n.runtimeState,
+												status: globeEnts.length > 0 ? "streaming" : "idle",
+												metrics: {
+													...n.runtimeState.metrics,
+													entityCount: globeEnts.length,
+												},
+												lastEvent:
+													globeEnts.length > 0
+														? `Tracking ${globeEnts.length} live entities & events`
+														: n.runtimeState.lastEvent,
+											},
+										}
+									: n,
+							),
+						);
+					}
+
+					// Check if a Scout Agent is wired to push alerts into this Globe (port 1)
+					const alertEdge = curEdges.find(
+						(e) => e.toNode === globe.id && e.toPort === 1,
+					);
+					if (alertEdge && globeEnts.length > 0) {
+						const scout = curNodes.find((n) => n.id === alertEdge.fromNode);
+						if (scout) {
+							const alerts = deriveAlertsFromEntities(scout, globeEnts);
+							nextAlertsByGlobe[globe.id] = alerts;
+							if (alerts.length > 0) {
+								pulseEdge(alertEdge.id);
+								for (const ae of curEdges) {
+									if (ae.fromNode === scout.id && ae.id !== alertEdge.id) {
+										pulseEdge(ae.id);
+									}
+								}
+							}
+						}
+					}
+				}
+				if (
+					Object.keys(nextAlertsByGlobe).length > 0 ||
+					Object.keys(alertsByGlobe()).length > 0
+				) {
+					setAlertsByGlobe(nextAlertsByGlobe);
+				}
+
+				// 4. Gently cycle active headline on wired 3D Holo Reader displays every ~10s
+				if (streamPulseTick % 8 === 0) {
+					const readerMap = intelByReader();
+					const now = Date.now();
+					for (const reader of curNodes) {
+						if (reader.specialKind !== "intel-reader-display") continue;
+						const stories = readerMap[reader.id] ?? [];
+						if (stories.length <= 1) continue;
+						const lastTouch = manualReaderTouchAt.get(reader.id) ?? 0;
+						if (now - lastTouch < 18000) continue;
+						const curIdx = reader.config.readerStoryIndex ?? 0;
+						updateNodeConfig(reader.id, {
+							readerStoryIndex: (curIdx + 1) % stories.length,
+						});
+					}
+				}
+			} catch (err) {
+				console.error("[Observatory] tickStreams error:", err);
+			} finally {
+				tickStreamsInFlight = false;
+			}
+		};
+
+		setVoiceSupported(isVoiceInputSupported());
+		voiceBridge.setCallbacks({
+			onConnectionChange: (_connected, mode, detail) => {
+				setVoiceSidecarMode(mode);
+				if (mode === "moshi_mlx") {
+					logWhisper(`🎙 Full-duplex voice online: ${detail ?? "moshi_mlx 8-bit"}`);
+				}
+			},
+			onLevel: (lvl) => {
+				setMicLevel(lvl);
+			},
+			onSpeakingChange: (sp) => {
+				setDuplexSpeaking(sp);
+			},
+			onAssistantToken: (tok) => {
+				setInterimTranscript((prev) => `${prev}${tok}`.slice(-140));
+			},
+			onUserTranscript: (ev) => {
+				const tag = ev.source === "glasses" ? "G2" : "Mac";
+				logWhisper(`🎙 ${tag} heard: "${ev.text}"`);
+				setInterimTranscript(ev.text);
+				const llm = primaryLlmNode();
+				void classifyUtteranceIntent(ev.text, {
+					baseUrl: llm?.config.baseUrl,
+					model: llm?.config.model,
+					apiKey: llm?.config.apiKey,
+				}).then((cls) => {
+					if (cls.intent === "goal") {
+						setIdleCountdown(idleIntervalSec());
+						reflectG2Hud("ARCH", `Planning: ${ev.text.slice(0, 32)}`, 8000);
+						enqueueUserGoal(ev.text, {
+							fromVoice: true,
+							speakReply: false,
+						});
+					} else {
+						reflectG2Hud("VOX", `Chat: ${ev.text.slice(0, 36)}`, 4000);
+					}
+				});
+			},
+			onError: (msg) => {
+				logWhisper(`Voice sidecar: ${msg}`);
+			},
+		});
+		voiceBridge.connect();
+		const timer = window.setInterval(() => void tickStreams(), 1300);
+		const ambientTicker = window.setInterval(() => {
+			if (intelFeed().length > 1) {
+				setAmbientIntelIdx((i) => i + 1);
+			}
+		}, 11000);
+
+		// Capture uncaught browser runtime exceptions & rejected promises into OS Kernel Diagnostics
+		const onWinError = (ev: ErrorEvent) => {
+			if (!ev.message) return;
+			recordRuntimeError({
+				id: `rt-err-${Date.now()}`,
+				source: "runtime",
+				message: ev.message.slice(0, 180),
+				detail: ev.filename
+					? `${ev.filename.split("/").pop()}:${ev.lineno}`
+					: undefined,
+				timestamp: Date.now(),
+			});
+			syncDiagnosticsNow();
+		};
+		const onUnhandledRejection = (ev: PromiseRejectionEvent) => {
+			const msg =
+				ev.reason instanceof Error
+					? ev.reason.message
+					: String(ev.reason ?? "Unhandled promise rejection");
+			recordRuntimeError({
+				id: `rt-rej-${Date.now()}`,
+				source: "runtime",
+				message: msg.slice(0, 180),
+				timestamp: Date.now(),
+			});
+			syncDiagnosticsNow();
+		};
+		window.addEventListener("error", onWinError);
+		window.addEventListener("unhandledrejection", onUnhandledRejection);
+
+		// 1-second OS Kernel Heartbeat: pumps Priority Queue, drives Self-Healing Watchdog, and runs Idle Mind
+		const osHeartbeat = window.setInterval(() => {
+			if (!runtimeRunning()) return;
+			// Pump any waiting queued task if scheduler is free
+			if (!schedulerBusy() && selectNextQueuedTask(tasks())) {
+				void pumpTaskQueue();
+				return;
+			}
+			// Autonomous Self-Healing Watchdog: repair persistent faults automatically (with grace window + backoff!)
+			if (
+				autoHealEnabled() &&
+				liveModelOnline() &&
+				!schedulerBusy() &&
+				!hasOpenUserGoals(tasks())
+			) {
+				const candidate = pickNextAutoHealIncident(incidents());
+				if (candidate) {
+					enqueueSelfHealIncident(candidate, false);
+					return;
+				}
+			}
+			// Idle Mind countdown ONLY when no open user goals exist and scheduler is idle
+			if (!idleEnabled() || schedulerBusy() || hasOpenUserGoals(tasks())) {
+				return;
+			}
+			setIdleCountdown((prev) => {
+				if (prev <= 1) {
+					void triggerIdleMissionNow();
+					return idleIntervalSec();
+				}
+				return prev - 1;
+			});
+		}, 1000);
+
+		const onGlobalKey = (e: KeyboardEvent) => {
+			if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+				e.preventDefault();
+				setRingOpen(false);
+				setPopover(null);
+				setCommsFocusSeq((s) => s + 1);
+				return;
+			}
+			if (
+				e.target instanceof HTMLInputElement ||
+				e.target instanceof HTMLTextAreaElement ||
+				e.target instanceof HTMLSelectElement
+			) {
+				return;
+			}
+			if (
+				e.key.toLowerCase() === "v" &&
+				!e.metaKey &&
+				!e.ctrlKey &&
+				!e.altKey
+			) {
+				e.preventDefault();
+				toggleMic();
+				return;
+			}
+			if (
+				e.key.toLowerCase() === "t" &&
+				!e.metaKey &&
+				!e.ctrlKey &&
+				!e.altKey
+			) {
+				e.preventDefault();
+				setTaskDeckOpen((v) => !v);
+				return;
+			}
+			if (
+				e.code === "Space" &&
+				!ringOpen() &&
+				!taskDeckOpen() &&
+				!expandedGlobeId()
+			) {
+				e.preventDefault();
+				setTargetCell(null);
+				setRingOpen(true);
+			}
+		};
+
+		window.addEventListener("keydown", onGlobalKey);
+		onCleanup(() => {
+			window.clearTimeout(persistTimer);
+			window.clearInterval(timer);
+			window.clearInterval(ambientTicker);
+			window.clearInterval(osHeartbeat);
+			window.removeEventListener("keydown", onGlobalKey);
+			window.removeEventListener("error", onWinError);
+			window.removeEventListener("unhandledrejection", onUnhandledRejection);
+			voiceBridge.dispose();
+			audioMixer.dispose();
+			voiceEngine.dispose();
+			soundEngine.dispose();
+		});
+	});
+
+	// Materialize mutations onto the live 3D board (with staggered animations!)
+	const commitMutation = (
+		newNodes: GraphNode[],
+		newEdges: GraphEdge[],
+		configUpdates: Array<{ nodeId: string; patch: Partial<NodeConfig> }>,
+		removedNodeIds: string[],
+		removedEdgeIds: string[],
+		proposerNodeId: string,
+	) => {
+		for (const u of configUpdates) {
+			updateNodeConfig(u.nodeId, u.patch);
+		}
+		if (removedEdgeIds.length > 0) {
+			const delEdges = new Set(removedEdgeIds);
+			setEdges((prev) => prev.filter((e) => !delEdges.has(e.id)));
+		}
+		if (removedNodeIds.length > 0) {
+			const delSet = new Set(removedNodeIds);
+			setNodes((prev) => prev.filter((n) => !delSet.has(n.id)));
+			setEdges((prev) =>
+				prev.filter((e) => !delSet.has(e.fromNode) && !delSet.has(e.toNode)),
+			);
+		}
+
+		// Proactively narrate graph mutations through the Master OS voice
+		if (newNodes.length > 0 || newEdges.length > 0 || removedNodeIds.length > 0) {
+			const parts: string[] = [];
+			if (newNodes.length === 1) {
+				parts.push(`Added ${newNodes[0].label} to the graph`);
+			} else if (newNodes.length > 1) {
+				parts.push(
+					`Added ${newNodes.length} new nodes including ${newNodes[0].label}`,
+				);
+			}
+			if (newEdges.length > 0 && newNodes.length === 0) {
+				parts.push(`Connected ${newEdges.length} new pipeline link${newEdges.length === 1 ? "" : "s"}`);
+			} else if (newEdges.length > 0) {
+				parts.push(`wired ${newEdges.length} link${newEdges.length === 1 ? "" : "s"}`);
+			}
+			if (removedNodeIds.length > 0) {
+				parts.push(`removed ${removedNodeIds.length} node${removedNodeIds.length === 1 ? "" : "s"}`);
+			}
+			if (parts.length > 0) {
+				narrateAsMasterOs(`${parts.join(", and ")}.`, "os", 5000);
+			}
+		}
+
+		// Stagger new nodes so users watch the 3D OS construct itself live
+		newNodes.forEach((node, idx) => {
+			window.setTimeout(() => {
+				setNodes((prev) =>
+					prev.some((x) => x.id === node.id)
+						? prev
+						: [...prev, { ...node, isGhost: false }],
+				);
+				soundEngine.playSpawn(node.grid[0] / 2.5);
+				setConstructionBeams((prev) => [
+					...prev.slice(-10),
+					{
+						id: `beam-${node.id}-${Date.now()}`,
+						fromNodeId: proposerNodeId,
+						targetGrid: node.grid,
+						color: "#FF7A45",
+						createdAt: Date.now(),
+					},
+				]);
+			}, idx * 220);
+		});
+
+		window.setTimeout(
+			() => {
+				setEdges((prev) => {
+					const seen = new Set(prev.map((e) => e.id));
+					const additions = newEdges
+						.filter((e) => !seen.has(e.id))
+						.map((e) => ({ ...e, isGhost: false }));
+					if (additions.length > 0) soundEngine.playConnect();
+					return [...prev, ...additions];
+				});
+				for (const e of newEdges) {
+					pulseEdge(e.id);
+				}
+				void runPipelinePass();
+			},
+			newNodes.length * 220 + 140,
+		);
+	};
+
+	const runArchitectOrAgent = async (
+		nodeId: string,
+		prompt: string,
+		opts?: { isIdle?: boolean; taskId?: string },
+	): Promise<AgentDirectiveResult> => {
+		const userMsg: AgentChatMessage = {
+			id: `msg-u-${Date.now()}`,
+			role: "user",
+			text: prompt,
+			timestamp: Date.now(),
+		};
+		const priorHistory = chatByNode()[nodeId] ?? [];
+		if (!opts?.isIdle) {
+			setChatByNode((prev) => ({
+				...prev,
+				[nodeId]: [...priorHistory, userMsg],
+			}));
+		}
+
+		const res = await executeAgentDirective(nodeId, prompt, {
+			getNodes: nodes,
+			getEdges: edges,
+			getHistory: () => (opts?.isIdle ? [] : priorHistory),
+			getMemories: memories,
+			getPipelineOutputs: pipelineSnapshots,
+			getIncidents: incidents,
+			getRuntimeErrors: runtimeErrors,
+			onRecordRuntimeError: recordRuntimeError,
+			onVerifyAfterMutation: async (mutatedNodeIds) => {
+				const snapshots = await runPipelinePass(mutatedNodeIds);
+				const freshIncidents = syncDiagnosticsNow(snapshots);
+				return { snapshots, incidents: freshIncidents };
+			},
+			getLiveTelemetry: () => ({
+				entities: Object.values(entitiesBySource()).flat(),
+				alerts: [...Object.values(alertsByGlobe()).flat(), ...agentAlerts()],
+			}),
+			allowDemoFallback,
+			governanceMode,
+			shouldPreempt: () => Boolean(opts?.isIdle && hasOpenUserGoals(tasks())),
+			setNodeStatus,
+			onCommitMutation: commitMutation,
+			onProposeGhost: setGhostProposal,
+			onEmitAlerts: (newAlerts) => {
+				setAgentAlerts((prev) => [...prev.slice(-24), ...newAlerts]);
+				soundEngine.playAlert();
+				logWhisper(
+					`Agent projected ${newAlerts.length} live alert${newAlerts.length === 1 ? "" : "s"} onto the 3D World Globe.`,
+				);
+			},
+			onPublishIntel: (items) => {
+				const tagged = items.map((it) => ({ ...it, taskId: opts?.taskId }));
+				setManualIntel((prev) => [...tagged, ...prev].slice(0, 36));
+				setAmbientIntelDismissed(false);
+				setAmbientIntelIdx(0);
+				logWhisper(
+					`Published ${items.length} Live Intel update${items.length === 1 ? "" : "s"}.`,
+				);
+			},
+			onSaveMemories: (entries) => {
+				upsertMemories(entries);
+				logWhisper(
+					`Agent stored ${entries.length} persistent OS memor${entries.length === 1 ? "y" : "ies"}.`,
+				);
+			},
+			onDelegateTasks: (_fromId, delegations, beams) => {
+				if (beams.length > 0) {
+					setDelegationBeams((prev) => [...prev.slice(-10), ...beams]);
+					soundEngine.playDelegate();
+				}
+				const created: OsTask[] = [];
+				for (const d of delegations) {
+					const target = nodes().find((n) => n.id === d.toNodeId);
+					if (!target) continue;
+					created.push(
+						createOsTask({
+							title: d.title,
+							goal: d.goal,
+							kind: "user_goal",
+							priority: "normal",
+							agent: target,
+							speakReply: voiceReplyEnabled(),
+						}),
+					);
+				}
+				if (created.length > 0) {
+					setTasks((prev) => [...prev, ...created]);
+					logWhisper(
+						`Delegated ${created.length} peer robot mission${created.length === 1 ? "" : "s"} across the 3D board!`,
+					);
+				}
+			},
+			onScheduleTasks: (specs) => {
+				const created: OsTask[] = [];
+				for (const s of specs) {
+					const t = createTaskFromSpec(s, nodes());
+					if (t) created.push(t);
+				}
+				if (created.length > 0) {
+					setTasks((prev) => [...prev, ...created]);
+					logWhisper(
+						`Agent self-scheduled ${created.length} follow-up OS task${created.length === 1 ? "" : "s"}.`,
+					);
+				}
+			},
+			onPulseEdge: pulseEdge,
+			onBeam: (beam) =>
+				setConstructionBeams((prev) => [...prev.slice(-10), beam]),
+			onUplink: (uplink) => {
+				soundEngine.playUplink();
+				setUplinkBeams((prev) => [...prev.slice(-8), uplink]);
+			},
+			onSpeech: setSpeechBubble,
+			onDirectorBeat: (beat) => {
+				setDirectorBeat(beat);
+				if (beat.kind === "thinking") soundEngine.playThinking();
+				logWhisper(`[Turn ${beat.turn}] ${beat.agentLabel}: ${beat.headline}`);
+			},
+			onCelebrate: (id) => {
+				soundEngine.playComplete();
+				setCelebratingNodeId(id);
+				window.setTimeout(() => {
+					setCelebratingNodeId((cur) => (cur === id ? null : cur));
+				}, 3200);
+			},
+			onLog: logWhisper,
+		});
+
+		if (res.liveModel) setLiveModelOnline(true);
+
+		const assistantMsg: AgentChatMessage = {
+			id: `msg-a-${Date.now()}`,
+			role: "assistant",
+			text: res.reply,
+			timestamp: Date.now(),
+			providerUsed: res.providerUsed,
+			wireProtocol: res.wireProtocol,
+			liveModel: res.liveModel,
+			connectionError: res.connectionError,
+			turns: res.turns,
+			totalTokens: res.totalTokens,
+			toolTrace: res.trace,
+		};
+		setChatByNode((prev) => ({
+			...prev,
+			[nodeId]: [...(prev[nodeId] ?? []), assistantMsg],
+		}));
+
+		logWhisper(
+			`[${res.liveModel ? `LIVE · ${res.wireProtocol}` : res.wireProtocol} · ${shortModelName(res.providerUsed.split(":").pop(), 18)}] ${res.reply.slice(0, 110)}`,
+		);
+		return res;
+	};
+
+	const updateTaskById = (taskId: string, patch: Partial<OsTask>) => {
+		setTasks((prev) =>
+			prev.map((t) => (t.id === taskId ? { ...t, ...patch } : t)),
+		);
+	};
+
+	const pumpTaskQueue = async () => {
+		if (schedulerBusy()) return;
+		const next = selectNextQueuedTask(tasks());
+		if (!next) return;
+
+		setSchedulerBusy(true);
+		setIdleCountdown(idleIntervalSec());
+		updateTaskById(next.id, {
+			status: "running",
+			startedAt: Date.now(),
+			cycleCount: next.cycleCount + 1,
+		});
+
+		try {
+			// If idle fires before a live local/cloud AI model is connected, inform cleanly without faking vertical pipelines
+			if (next.kind === "idle_daemon" && !liveModelOnline()) {
+				const summary =
+					"Master OS Auto-OS standing by — connect a live local AI model (Ollama / LM Studio / vLLM / OpenAI) on the AI Model node so the OS can autonomously explore and delegate builds to Biscuit · Graph Builder.";
+				setSpeechBubble({
+					nodeId: next.assignedAgentId,
+					agentLabel: next.assignedAgentLabel,
+					headline: "Idle Architect · Connect Local AI Model",
+					body: summary,
+					kind: "speech",
+					updatedAt: Date.now(),
+				});
+				updateTaskById(next.id, {
+					status: "completed",
+					completedAt: Date.now(),
+					summary,
+					liveModel: false,
+				});
+				setNodeStatus(next.assignedAgentId, "idle", "Awaiting live AI model");
+				logWhisper(summary);
+			} else {
+				const res = await runArchitectOrAgent(next.assignedAgentId, next.goal, {
+					isIdle: next.kind === "idle_daemon",
+					taskId: next.id,
+				});
+				const failed = res.wireProtocol === "error";
+				updateTaskById(next.id, {
+					status: failed ? "failed" : "completed",
+					completedAt: Date.now(),
+					summary: res.reply,
+					providerUsed: res.providerUsed,
+					liveModel: res.liveModel,
+					toolCount: res.trace.length,
+					mutationCount: res.mutationCount,
+				});
+
+				// Post-repair verification for self_heal missions
+				if (next.kind === "self_heal" && next.incidentFingerprint) {
+					const fp = next.incidentFingerprint;
+					setIncidents((prev) =>
+						prev.map((inc) =>
+							inc.fingerprint === fp
+								? {
+										...inc,
+										status:
+											inc.healAttempts >= inc.maxHealAttempts
+												? "suppressed"
+												: "open",
+										lastAttemptSummary: res.reply.slice(0, 160),
+									}
+								: inc,
+						),
+					);
+					await runPipelinePass(next.targetNodeId);
+				}
+
+				// Speak response aloud for user goals (or idle briefs if opted in)
+				const shouldSpeak =
+					!failed &&
+					voiceReplyEnabled() &&
+					(next.speakReply || (next.kind === "idle_daemon" && announceIdle()));
+				if (shouldSpeak) {
+					speakAsNode(
+						next.assignedAgentId,
+						res.reply,
+						next.kind === "user_goal" && conversationMode(),
+					);
+				}
+
+				// Re-queue recurring user goals gently after idleIntervalSec
+				if (next.recurring && !failed) {
+					window.setTimeout(() => {
+						const ag = pickAgentForTask(
+							nodes(),
+							next.assignedAgentId,
+							"user_goal",
+						);
+						if (!ag) return;
+						setTasks((prev) => [
+							...prev,
+							createOsTask({
+								title: next.title,
+								goal: next.goal,
+								kind: "user_goal",
+								priority: "normal",
+								agent: ag,
+								recurring: true,
+								speakReply: false,
+							}),
+						]);
+					}, idleIntervalSec() * 1000);
+				}
+			}
+		} finally {
+			setSchedulerBusy(false);
+			setIdleCountdown(idleIntervalSec());
+			// Immediately pick up next queued task if operator queued another goal!
+			if (selectNextQueuedTask(tasks())) {
+				window.setTimeout(() => void pumpTaskQueue(), 260);
+			}
+		}
+	};
+
+	const enqueueUserGoal = (
+		prompt: string,
+		opts?: { fromVoice?: boolean; recurring?: boolean; speakReply?: boolean },
+	) => {
+		const clean = prompt.trim();
+		if (!clean) return;
+		stopVoiceSpeaking();
+		const agent = pickAgentForTask(nodes(), undefined, "user_goal");
+		if (!agent) {
+			logWhisper("No Agent on board. Spawn one from the 3D Ring.");
+			return;
+		}
+		const task = createOsTask({
+			title: deriveTaskTitle(clean),
+			goal: clean,
+			kind: "user_goal",
+			priority: "high",
+			agent,
+			recurring: opts?.recurring,
+			speakReply: opts?.speakReply ?? voiceReplyEnabled(),
+		});
+		setIdleCountdown(idleIntervalSec());
+		reflectG2Hud("ARCH", "Planning next move...", 7000);
+		setTasks((prev) => [...prev.slice(-29), task]);
+		logWhisper(
+			`${opts?.fromVoice ? "🎙" : "⌘"} Master OS queued goal → delegating to ${agent.label}: "${task.title}"`,
+		);
+		void pumpTaskQueue();
+	};
+
+	const enqueueSelfHealIncident = (incident: OsIncident, manual = false) => {
+		const alreadyActive = tasks().some(
+			(t) =>
+				t.kind === "self_heal" &&
+				t.incidentFingerprint === incident.fingerprint &&
+				(t.status === "queued" || t.status === "running"),
+		);
+		if (alreadyActive) return;
+
+		const agent = pickAgentForTask(nodes(), undefined, "self_heal", true);
+		if (!agent) return;
+
+		const directive = createSelfHealDirective(incident, nodes(), edges());
+		const now = Date.now();
+		setIncidents((prev) =>
+			prev.map((inc) =>
+				inc.fingerprint === incident.fingerprint
+					? {
+							...inc,
+							status: "healing",
+							healAttempts: inc.healAttempts + 1,
+							maxHealAttempts: manual
+								? Math.max(inc.maxHealAttempts, inc.healAttempts + 2)
+								: inc.maxHealAttempts,
+							lastHealAt: now,
+						}
+					: inc,
+			),
+		);
+
+		// Fire an amber diagnostic scan beam from Biscuit to the faulty 3D node
+		const faultyNode = incident.nodeId
+			? nodes().find((n) => n.id === incident.nodeId)
+			: undefined;
+		if (faultyNode) {
+			setConstructionBeams((prev) => [
+				...prev.slice(-10),
+				{
+					id: `beam-heal-${faultyNode.id}-${now}`,
+					fromNodeId: agent.id,
+					targetGrid: faultyNode.grid,
+					color: "#F59E0B",
+					createdAt: now,
+				},
+			]);
+		}
+
+		const task = createOsTask({
+			title: directive.title,
+			goal: directive.goal,
+			kind: "self_heal",
+			priority: "high",
+			agent,
+			incidentFingerprint: directive.incidentFingerprint,
+			targetNodeId: directive.targetNodeId,
+			speakReply: false,
+		});
+		setTasks((prev) => [...prev.slice(-29), task]);
+		logWhisper(
+			`🔧 ${manual ? "Manual" : "Auto-Heal"} dispatched ${agent.label} to repair: ${incident.title}`,
+		);
+		void pumpTaskQueue();
+	};
+
+	const dismissIncident = (fingerprint: string) => {
+		setIncidents((prev) =>
+			prev.map((inc) =>
+				inc.fingerprint === fingerprint
+					? { ...inc, status: "suppressed" }
+					: inc,
+			),
+		);
+	};
+
+	const triggerIdleMissionNow = async () => {
+		if (schedulerBusy() || hasOpenUserGoals(tasks())) return;
+		const directive = createIdleArchitectDirective(
+			nodes(),
+			edges(),
+			memories(),
+			idleMissionIdx,
+		);
+		idleMissionIdx += 1;
+		const agent = pickAgentForTask(
+			nodes(),
+			undefined,
+			"idle_daemon",
+			directive.requiresArchitect,
+		);
+		if (!agent) return;
+		const task = createOsTask({
+			title: directive.title,
+			goal: directive.goal,
+			kind: "idle_daemon",
+			priority: "background",
+			agent,
+			speakReply: announceIdle(),
+		});
+		setTasks((prev) => [...prev.slice(-29), task]);
+		void pumpTaskQueue();
+	};
+
+	const approveGhost = () => {
+		const prop = ghostProposal();
+		if (!prop) return;
+		setGhostProposal(null);
+		commitMutation(prop.nodes, prop.edges, [], [], [], prop.proposerNodeId);
+		setNodeStatus(
+			prop.proposerNodeId,
+			"idle",
+			`Materialized ${prop.nodes.length} nodes`,
+		);
+		logWhisper(
+			`Approved & materialized ${prop.nodes.length} nodes and ${prop.edges.length} routed 3D cables.`,
+		);
+	};
+
+	const rejectGhost = () => {
+		const prop = ghostProposal();
+		if (!prop) return;
+		setGhostProposal(null);
+		setNodeStatus(
+			prop.proposerNodeId,
+			"idle",
+			"Blueprint rejected by operator",
+		);
+		logWhisper("Rejected Ghost Blueprint proposal.");
+	};
+
+	// When user clicks an aircraft or ship on the expanded Mapbox GL 3D Globe:
+	// emit OUT:SelectedEntity to any connected downstream AI Agent!
+	const handleGlobeEntityClick = async (entity: GeoEntity | null) => {
+		setSelectedGeoEntity(entity);
+		if (!entity) {
+			setGlobeAnalysis(null);
+			return;
+		}
+		const globeId = expandedGlobeId();
+		if (!globeId) return;
+
+		const outEdge = edges().find(
+			(e) => e.fromNode === globeId && e.fromPort === 0,
+		);
+		if (outEdge) pulseEdge(outEdge.id);
+
+		const targetAgent = outEdge
+			? nodes().find((n) => n.id === outEdge.toNode)
+			: nodes().find((n) => n.agentPresetId);
+
+		if (!targetAgent) {
+			setGlobeAnalysis({
+				loading: false,
+				agentLabel: "Unwired Globe",
+				text: "Wire Globe OUT:SelectedEntity to a Recon Scout agent to get automatic local LLM intelligence on clicked entities.",
+			});
+			return;
+		}
+
+		setGlobeAnalysis({ loading: true, agentLabel: targetAgent.label });
+		setNodeStatus(
+			targetAgent.id,
+			"thinking",
+			`Analyzing ${entity.label ?? entity.id}…`,
+		);
+
+		const { providerNode, providerEdge } = resolveConnectedProvider(
+			targetAgent.id,
+			nodes(),
+			edges(),
+		);
+		if (providerEdge) pulseEdge(providerEdge.id);
+		const connectedMcp = resolveConnectedMcpNodes(
+			targetAgent.id,
+			nodes(),
+			edges(),
+		)
+			.filter((m) => (m.node.config.discoveredToolSchemas?.length ?? 0) > 0)
+			.map((m) => ({
+				nodeId: m.node.id,
+				label: m.node.label,
+				url: m.node.config.mcpUrl ?? "",
+				tools: m.node.config.discoveredToolSchemas ?? [],
+			}));
+
+		try {
+			const res = await runLlmAgentTurn({
+				data: {
+					agentNodeId: targetAgent.id,
+					agentLabel: targetAgent.label,
+					prompt: `Analyze this live ${entity.category} entity selected on the 3D Globe: callsign=${entity.label}, lat=${entity.lat.toFixed(3)}, lng=${entity.lng.toFixed(3)}, heading=${entity.heading ?? 0}°, speed=${entity.speed ?? 0}, altitude=${entity.altitude ?? 0}m, metadata=${JSON.stringify(entity.metadata ?? {})}. Provide a concise 2-sentence tactical intelligence assessment. You may call os_emit_alert if you detect an anomaly.`,
+					systemPrompt: targetAgent.config.systemPrompt,
+					providerKind: providerNode?.config.providerKind ?? "ollama",
+					apiSchema: providerNode?.config.apiSchema ?? "openai-responses",
+					baseUrl: providerNode?.config.baseUrl ?? "http://localhost:11434/v1",
+					model: providerNode?.config.model ?? "qwen2.5:7b",
+					apiKey: providerNode?.config.apiKey,
+					apiKeyEnvVar: providerNode?.config.apiKeyEnvVar,
+					allowGraphTools: false,
+					allowExternalTools: targetAgent.config.allowExternalTools !== false,
+					allowLocalShell: false,
+					allowDemoFallback: allowDemoFallback(),
+					connectedMcpServers: connectedMcp,
+					liveTelemetry: {
+						entities: geoEntitiesByGlobe()[globeId] ?? [],
+						alerts: combinedAlertsByGlobe()[globeId] ?? [],
+					},
+					graphSnapshot: { nodes: [], edges: [] },
+				},
+			});
+			if (res.emittedAlerts.length > 0) {
+				setAgentAlerts((prev) => [...prev.slice(-20), ...res.emittedAlerts]);
+			}
+			if (res.liveModel) setLiveModelOnline(true);
+			setNodeStatus(
+				targetAgent.id,
+				res.wireProtocol === "error" ? "error" : "idle",
+				`Analyzed ${entity.label}`,
+			);
+			setGlobeAnalysis({
+				loading: false,
+				agentLabel: targetAgent.label,
+				providerUsed: `${res.liveModel ? "LIVE · " : ""}${res.providerUsed} (${res.wireProtocol})`,
+				text: res.reply,
+			});
+			logWhisper(`[${targetAgent.label}] Analyzed ${entity.label}`);
+		} catch {
+			setNodeStatus(targetAgent.id, "error", "Analysis failed");
+			setGlobeAnalysis({
+				loading: false,
+				agentLabel: targetAgent.label,
+				text: "Could not complete entity analysis.",
+			});
+		}
+	};
+
+	// Node placement & direct board manipulation
+	const spawnBlueprintAt = (
+		bp: PlacementBlueprint,
+		cell: [number, number],
+		turn: number,
+	) => {
+		nodeCounter += 1;
+		const id = `node-${nodeCounter}`;
+		const spec = bp.specialKind ? SPECIAL_NODES[bp.specialKind] : undefined;
+		const defaultReg = REGION_PRESETS.tokyo;
+
+		const newNode: GraphNode = {
+			id,
+			componentId: bp.componentId,
+			specialKind: bp.specialKind,
+			agentPresetId: bp.agentPresetId,
+			label: bp.label,
+			category:
+				spec?.category ?? (bp.kind === "agent" ? "3D Robot Agents" : "System"),
+			grid: cell,
+			turn,
+			typeIndex: 0,
+			stateIndex: 0,
+			region: {
+				label: defaultReg.label,
+				lat: defaultReg.lat,
+				lng: defaultReg.lng,
+			},
+			config: { ...(spec?.defaultConfig ?? {}) },
+			runtimeState: {
+				status:
+					bp.specialKind === "adsb-aviation-stream" ||
+					bp.specialKind === "ais-marine-stream"
+						? "streaming"
+						: "idle",
+				metrics: {},
+				lastEvent: "Placed on 3D build plate",
+			},
+		};
+		setNodes((prev) => [...prev, newNode]);
+		soundEngine.playSpawn(cell[0] / 2.5);
+		setSelectedId(id);
+		setTargetCell(null);
+		logWhisper(`Placed ${bp.label} at [${cell[0]}, ${cell[1]}].`);
+	};
+
+	const handleConnectPorts = (outRef: PortRef, inRef: PortRef) => {
+		if (outRef.nodeId === inRef.nodeId) return;
+		const fromNode = nodes().find((n) => n.id === outRef.nodeId);
+		const toNode = nodes().find((n) => n.id === inRef.nodeId);
+		if (!fromNode || !toNode) return;
+
+		const outDef = getNodePorts(fromNode).outputs[outRef.index];
+		const inDef = getNodePorts(toNode).inputs[inRef.index];
+		if (!outDef || !inDef) return;
+
+		const connId = `${outRef.nodeId}:${outRef.index}->${inRef.nodeId}:${inRef.index}`;
+		if (edges().some((c) => c.id === connId)) {
+			firePortPacket(outRef);
+			return;
+		}
+
+		const shared = sharedProtocols(outDef, inDef);
+		const proto = shared[0] ?? outDef.via[0] ?? "https";
+		setEdges((prev) => [
+			...prev,
+			{
+				id: connId,
+				fromNode: outRef.nodeId,
+				fromPort: outRef.index,
+				toNode: inRef.nodeId,
+				toPort: inRef.index,
+				protocol: proto,
+				contract: outDef.contract,
+			},
+		]);
+		firePortPacket(outRef);
+		soundEngine.playConnect();
+		window.setTimeout(() => void runPipelinePass(), 120);
+		logWhisper(
+			`Wired ${fromNode.label} (${outDef.name}) → ${toNode.label} (${inDef.name}) via ${protocols[proto]?.name ?? proto}.`,
+		);
+	};
+
+	const popoverDetail = createMemo(() => {
+		const p = popover();
+		if (!p) return null;
+		const node = nodes().find((n) => n.id === p.nodeId);
+		if (!node) return null;
+		return { ...p, node };
+	});
+
+	const expandedGlobeNode = createMemo(() => {
+		const gid = expandedGlobeId();
+		if (!gid) return null;
+		return nodes().find((n) => n.id === gid) ?? null;
+	});
+
+	return (
+		<Page>
+			<div class="sr-only" aria-live="polite">
+				{whisper()}
+			</div>
+
+			{/* Ultra-Slim Floating Spatial Command Pill (Zero Sidebars!) */}
+			<Page.Header>
+				<div class="os-brand">
+					<span class="os-brand__mark" aria-hidden="true">
+						OB
+					</span>
+					<Typography.Title>Observatory</Typography.Title>
+					<Control.Button
+						pressed={runtimeRunning()}
+						onClick={() => setRuntimeRunning((v) => !v)}
+						title="Pause or resume live graph streams"
+					>
+						<Status.Dot level={runtimeRunning() ? "ok" : "off"} />
+						<span>{runtimeRunning() ? "LIVE" : "PAUSED"}</span>
+					</Control.Button>
+					<Control.Button
+						pressed={governanceMode() === "approval"}
+						onClick={() =>
+							setGovernanceMode((m) =>
+								m === "autonomous" ? "approval" : "autonomous",
+							)
+						}
+						title="Toggle Warden Governance: Autonomous execution vs Ghost Blueprint approval"
+					>
+						{governanceMode() === "approval" ? "Warden: Approval" : "Auto OS"}
+					</Control.Button>
+					<Control.Button
+						onClick={() => {
+							const llm = primaryLlmNode();
+							if (llm) {
+								setSelectedId(llm.id);
+								setPopover({
+									nodeId: llm.id,
+									mode: "config",
+									anchor: { x: 240, y: 120 },
+								});
+							}
+						}}
+						title={`${primaryLlmNode()?.config.model ?? "No model"} (${primaryLlmNode()?.config.baseUrl ?? ""}) — click to configure`}
+					>
+						<Status.Dot level={liveModelOnline() ? "ok" : "warn"} />
+						<span class="os-model-pill-text">
+							{liveModelOnline()
+								? shortModelName(primaryLlmNode()?.config.model, 20)
+								: "Connect AI Model"}
+						</span>
+					</Control.Button>
+					<Show when={openErrorIncidents().length > 0 || healingIncident()}>
+						<Control.Button
+							pressed={taskDeckOpen() && taskDeckTab() === "health"}
+							onClick={() => {
+								setTaskDeckTab("health");
+								setTaskDeckOpen(true);
+							}}
+							title="Open OS Kernel Diagnostics & Autonomous Self-Healing"
+						>
+							<Status.Dot level={healingIncident() ? "busy" : "crit"} />
+							<span>
+								{healingIncident()
+									? "Healing Fault…"
+									: `${openErrorIncidents().length} Fault${openErrorIncidents().length === 1 ? "" : "s"}`}
+							</span>
+						</Control.Button>
+					</Show>
+					<Control.Button
+						pressed={taskDeckOpen()}
+						onClick={() => {
+							setTaskDeckTab("tasks");
+							setTaskDeckOpen((v) => !v);
+						}}
+						title="Open OS Task Scheduler, Diagnostics & Live World Intel (hotkey: T)"
+					>
+						<Status.Dot
+							level={schedulerBusy() ? "busy" : idleEnabled() ? "ok" : "off"}
+						/>
+						<span>
+							{schedulerBusy()
+								? "OS Working"
+								: idleEnabled()
+									? `Idle Mind · ${idleCountdown()}s`
+									: "Idle Off"}
+						</span>
+					</Control.Button>
+					<Control.Button
+						variant="primary"
+						onClick={() => {
+							setTargetCell(null);
+							setRingOpen(true);
+						}}
+						title="Open 3D Circular Node Ring (Space)"
+					>
+						◎ 3D Ring
+					</Control.Button>
+					<Control.Button
+						variant="ghost"
+						pressed={sfxEnabled()}
+						onClick={() => setSfxEnabled((v) => !v)}
+						title={
+							sfxEnabled()
+								? "Spatial sound effects ON (click to mute)"
+								: "Spatial sound effects muted"
+						}
+						aria-label="Toggle spatial sound effects"
+					>
+						{sfxEnabled() ? "♪" : "🔇"}
+					</Control.Button>
+					<Control.Button
+						variant="ghost"
+						onClick={() => {
+							stopVoiceSpeaking();
+							voiceEngine.stopListening();
+							clearPersistedWorkspace();
+							setNodes(createStarterNodes());
+							setEdges(createStarterEdges());
+							setGhostProposal(null);
+							setEntitiesBySource({});
+							setPipelineRecordsByNode({});
+							setPipelineRecordsByReader({});
+							setPipelineRecordsByAudioOutput({});
+							setPipelineRecordsByHttpSink({});
+							setPipelineEdgeCounts({});
+							setSinkDeliveriesByNode({});
+							announcedAudioKeys.clear();
+							lastAudioSpeakAt.clear();
+							dispatchedSinkKeys.clear();
+							lastSinkDispatchAt.clear();
+							sinkFailureStreaks.clear();
+							setPipelineGeoEntitiesByGlobe({});
+							setPipelineGeoAlertsByGlobe({});
+							setPipelineSnapshots([]);
+							setManualIntel([]);
+							pipelineEngine.reset();
+							setAlertsByGlobe({});
+							setAgentAlerts([]);
+							setTasks([]);
+							setIncidents([]);
+							setRuntimeErrors([]);
+							setMemories([]);
+							setChatByNode({});
+							setSpeechBubble(null);
+							setDirectorBeat(null);
+							setPopover(null);
+							setLastSavedAt(null);
+							setSelectedId("architect");
+							void scanProvidersOnStartup();
+							logWhisper("Reset board & cleared saved Observatory workspace.");
+						}}
+						title="Reset to starter OS kernel"
+					>
+						Reset
+					</Control.Button>
+				</div>
+
+				<Theme.Switcher />
+			</Page.Header>
+
+			{/* 100% Full-Viewport Interactive 3D World */}
+			<Page.Main aria-label="Observatory 3D spatial Agentic OS board">
+				<IsometricGrid
+					nodes={nodes()}
+					connections={edges()}
+					edgeCountsById={pipelineEdgeCounts()}
+					ghostProposal={ghostProposal()}
+					onApproveGhost={approveGhost}
+					onRejectGhost={rejectGhost}
+					geoEntitiesByGlobe={geoEntitiesByGlobe()}
+					geoAlertsByGlobe={combinedAlertsByGlobe()}
+					intelByReader={intelByReader()}
+					onStepReader={handleStepReader}
+					onReadReaderStory={handleReadReaderStory}
+					onFocusReaderGlobe={handleFocusReaderGlobe}
+					constructionBeams={constructionBeams()}
+					uplinkBeams={uplinkBeams()}
+					delegationBeams={delegationBeams()}
+					speechBubble={speechBubble()}
+					onDismissSpeech={() => setSpeechBubble(null)}
+					onInspectSpeech={(nodeId, anchor) => {
+						setSelectedId(nodeId);
+						setPopover({ nodeId, mode: "prompt", anchor });
+					}}
+					speakingNodeId={speakingNodeId()}
+					voiceListening={listening()}
+					voiceSpeaking={anyVoiceSpeaking()}
+					autoOsActive={autoOsActive()}
+					getLipSyncMetrics={() => audioMixer.getLipSyncMetrics()}
+					onSpeakToggle={(txt) => {
+						const sb = speechBubble();
+						if (!sb) return;
+						if (speakingNodeId() === sb.nodeId) {
+							stopVoiceSpeaking();
+						} else {
+							speakAsNode(sb.nodeId, txt, false);
+						}
+					}}
+					celebratingNodeId={celebratingNodeId()}
+					directorBeat={directorBeat()}
+					cinemaCam={cinemaCam()}
+					onToggleCinemaCam={() => setCinemaCam((v) => !v)}
+					selectedId={selectedId()}
+					onSelect={(id) => {
+						setSelectedId(id);
+						if (!id) setPopover(null);
+						else setTargetCell(null);
+					}}
+					onOpenPopover={(nodeId, mode, anchor) =>
+						setPopover({ nodeId, mode, anchor })
+					}
+					onExpandGlobe={(nodeId) => {
+						setPopover(null);
+						setExpandedGlobeId(nodeId);
+					}}
+					returnFromGlobeSeq={returnFromGlobeSeq()}
+					hoveredPort={hoveredPort()}
+					onHoverPort={setHoveredPort}
+					wiringFrom={wiringFrom()}
+					onWiringChange={setWiringFrom}
+					onConnectPorts={handleConnectPorts}
+					onDisconnect={(edgeId) => {
+						setEdges((prev) => prev.filter((e) => e.id !== edgeId));
+						syncDiagnosticsNow();
+						logWhisper("Severed 3D cable.");
+					}}
+					onPortPulse={firePortPacket}
+					placement={placement()}
+					placementTurn={placementTurn()}
+					onRotatePlacement={() => setPlacementTurn((t) => (t + 1) % 4)}
+					onPlaceAtCell={(cell) => {
+						const bp = placement();
+						if (bp) spawnBlueprintAt(bp, cell, placementTurn());
+					}}
+					onCancelPlacement={() => {
+						setPlacement(null);
+						setTargetCell(null);
+					}}
+					movingNodeId={movingNodeId()}
+					onStartMove={(id) => {
+						setPlacement(null);
+						setMovingNodeId(id);
+					}}
+					onMoveNodeToCell={(nodeId, cell) => {
+						updateNode(nodeId, { grid: cell });
+						setMovingNodeId(null);
+						logWhisper(`Relocated node to [${cell[0]}, ${cell[1]}].`);
+					}}
+					onRotateNode={(nodeId) => {
+						const cur = nodes().find((n) => n.id === nodeId);
+						if (!cur) return;
+						updateNode(nodeId, { turn: (cur.turn + 1) % 4 });
+					}}
+					onDeleteNode={(nodeId) => {
+						setNodes((prev) => prev.filter((n) => n.id !== nodeId));
+						setEdges((prev) =>
+							prev.filter((e) => e.fromNode !== nodeId && e.toNode !== nodeId),
+						);
+						if (selectedId() === nodeId) setSelectedId(null);
+						if (popover()?.nodeId === nodeId) setPopover(null);
+						syncDiagnosticsNow();
+						logWhisper("Removed node from 3D board.");
+					}}
+					onEmptyCellPick={(cell) => {
+						setPopover(null);
+						setTargetCell(cell);
+						setRingOpen(true);
+					}}
+					effectCommand={effectCmd()}
+					packetCommand={packetCmd()}
+					edgePulseCommand={edgePulseCmd()}
+				/>
+
+				{/* 3D Circular Ring Spawner Overlay */}
+				<Show when={ringOpen()}>
+					<NodeRing3D
+						targetCell={targetCell()}
+						onSelectPlace={(bp) => {
+							setRingOpen(false);
+							const target = targetCell();
+							if (target) {
+								spawnBlueprintAt(bp, target, placementTurn());
+								return;
+							}
+							setMovingNodeId(null);
+							setWiringFrom(null);
+							setPlacement(bp);
+							logWhisper(`Armed ${bp.label}. Click an empty 3D slot.`);
+						}}
+						onQuickDrop={(bp) => {
+							setRingOpen(false);
+							const cell = targetCell() ?? findSmartGridCell(nodes());
+							if (cell) spawnBlueprintAt(bp, cell, placementTurn());
+						}}
+						onTickSound={() => soundEngine.playRingTick()}
+						onClose={() => {
+							setRingOpen(false);
+							setTargetCell(null);
+						}}
+					/>
+				</Show>
+
+				{/* Contextual Anchored Spatial Popover (only when user clicks Config or Prompt on a 3D node) */}
+				<Show when={popoverDetail()}>
+					{(d) => (
+						<SpatialPopover
+							node={d().node}
+							mode={d().mode}
+							anchor={d().anchor}
+							edges={edges()}
+							allNodes={nodes()}
+							chatHistory={chatByNode()[d().node.id] ?? []}
+							discoveredProviders={discoveredProviders()}
+							allowDemoFallback={allowDemoFallback()}
+							onToggleDemoFallback={() => setAllowDemoFallback((v) => !v)}
+							onProvidersDiscovered={setDiscoveredProviders}
+							onModelVerified={(ok) => {
+								if (ok) {
+									setLiveModelOnline(true);
+									setAllowDemoFallback(false);
+								}
+							}}
+							onClearChat={(nodeId) =>
+								setChatByNode((prev) => ({ ...prev, [nodeId]: [] }))
+							}
+							liveEntities={
+								d().node.specialKind === "world-globe"
+									? (geoEntitiesByGlobe()[d().node.id] ?? [])
+									: (entitiesBySource()[d().node.id] ?? [])
+							}
+							onModeChange={(m) =>
+								setPopover((prev) => (prev ? { ...prev, mode: m } : null))
+							}
+							onUpdateConfig={updateNodeConfig}
+							onUpdateNode={updateNode}
+							onSendPrompt={runArchitectOrAgent}
+							onTriggerAction={(nodeId, name, fx) => {
+								seq += 1;
+								setEffectCmd({ seq, nodeId, fx });
+								logWhisper(`Triggered 3D action: ${name}`);
+							}}
+							onDisconnect={(edgeId) => {
+								setEdges((prev) => prev.filter((e) => e.id !== edgeId));
+								logWhisper("Disconnected cable.");
+							}}
+							onExpandGlobe={(nodeId) => {
+								setPopover(null);
+								setExpandedGlobeId(nodeId);
+							}}
+							onPollHttpNode={(nodeId) => void runPipelinePass(nodeId)}
+							onTestAudioNode={(nodeId) =>
+								processAudioOutputSinks(
+									nodes(),
+									pipelineRecordsByAudioOutput(),
+									nodeId,
+								)
+							}
+							onTestHttpSink={(nodeId) =>
+								void processHttpSinks(
+									nodes(),
+									pipelineRecordsByHttpSink(),
+									nodeId,
+								)
+							}
+							onFireCronNode={(nodeId) => void runPipelinePass(nodeId)}
+							sinkDeliveries={sinkDeliveriesByNode()[d().node.id] ?? []}
+							edgeCountsById={pipelineEdgeCounts()}
+							pipelineSnapshot={
+								pipelineSnapshots().find((s) => s.nodeId === d().node.id) ??
+								null
+							}
+							activeIncident={
+								incidents().find(
+									(inc) =>
+										inc.nodeId === d().node.id &&
+										inc.status !== "resolved" &&
+										inc.status !== "suppressed",
+								) ?? null
+							}
+							onRepairIncident={(inc) => {
+								setPopover(null);
+								enqueueSelfHealIncident(inc, true);
+							}}
+							onClose={() => setPopover(null)}
+						/>
+					)}
+				</Show>
+
+				{/* Always-Ready Non-Blocking Bottom Voice + Text Cinema Comms Dock */}
+				<Show when={!expandedGlobeId() && !ringOpen()}>
+					<CommandBar
+						focusSeq={commsFocusSeq()}
+						governanceMode={governanceMode()}
+						allowDemoFallback={allowDemoFallback()}
+						liveModelOnline={liveModelOnline()}
+						activeModelShort={
+							primaryLlmNode()
+								? shortModelName(primaryLlmNode()?.config.model, 22)
+								: "No AI Model"
+						}
+						activeModelFull={
+							primaryLlmNode()
+								? `${primaryLlmNode()?.config.providerKind ?? "ollama"} · ${primaryLlmNode()?.config.model ?? "model"} (${primaryLlmNode()?.config.baseUrl ?? ""})`
+								: "No AI Model node on board"
+						}
+						voiceSupported={voiceSupported()}
+						micSource={micSource()}
+						sidecarMode={voiceSidecarMode()}
+						listening={listening()}
+						speaking={anyVoiceSpeaking()}
+						voiceReplyEnabled={voiceReplyEnabled()}
+						conversationMode={conversationMode()}
+						micLevel={micLevel()}
+						interimTranscript={interimTranscript()}
+						busy={schedulerBusy()}
+						activeTaskTitle={activeRunningTask()?.title}
+						queuedCount={queuedTaskCount()}
+						intelCount={intelFeed().length}
+						idleEnabled={idleEnabled()}
+						idleCountdownSec={idleCountdown()}
+						onToggleMic={toggleMic}
+						onToggleMicSource={() =>
+							setMicSource((m) => (m === "device" ? "glasses" : "device"))
+						}
+						onToggleVoiceReply={() => {
+							setVoiceReplyEnabled((v) => {
+								if (v) stopVoiceSpeaking();
+								return !v;
+							});
+						}}
+						onToggleConversation={() => {
+							setConversationMode((v) => {
+								const next = !v;
+								if (next) {
+									setVoiceReplyEnabled(true);
+									if (!listening() && !speakingNodeId()) startVoiceListening();
+								} else {
+									voiceEngine.stopListening();
+									setListening(false);
+								}
+								return next;
+							});
+						}}
+						onStopSpeaking={stopVoiceSpeaking}
+						onOpenTaskDeck={() => setTaskDeckOpen((v) => !v)}
+						onToggleGovernance={() =>
+							setGovernanceMode((m) =>
+								m === "autonomous" ? "approval" : "autonomous",
+							)
+						}
+						onToggleDemoFallback={() => setAllowDemoFallback((v) => !v)}
+						onConfigureModel={() => {
+							const llm = primaryLlmNode();
+							if (llm) {
+								setSelectedId(llm.id);
+								setPopover({
+									nodeId: llm.id,
+									mode: "config",
+									anchor: { x: 260, y: 120 },
+								});
+							}
+						}}
+						onSubmitGoal={(prompt, fromVoice) =>
+							enqueueUserGoal(prompt, {
+								fromVoice,
+								speakReply: voiceReplyEnabled(),
+							})
+						}
+					/>
+				</Show>
+
+				{/* Ambient Live Intel Broadcast Pill (Top-Left Non-Intrusive Cinema Ribbon) */}
+				<Show
+					when={
+						!expandedGlobeId() &&
+						!ringOpen() &&
+						!ambientIntelDismissed() &&
+						activeAmbientIntel()
+					}
+				>
+					{(item) => (
+						<aside
+							class="ambient-intel-pill"
+							aria-label="Live world intel broadcast"
+						>
+							<span class={`os-intel-cat os-intel-cat--${item().category}`}>
+								{item().category.toUpperCase()}
+							</span>
+							<button
+								type="button"
+								class="ambient-intel-pill__headline"
+								title={`${item().source}: ${item().title}`}
+								onClick={() => setTaskDeckOpen(true)}
+							>
+								{item().source} · {item().title}
+							</button>
+							<div class="ambient-intel-pill__actions">
+								<Show
+									when={item().lat !== undefined && item().lng !== undefined}
+								>
+									<button
+										type="button"
+										class="iso-speech-bubble__btn"
+										title="Jump to 3D World Globe location"
+										onClick={() => {
+											const globe = nodes().find(
+												(n) => n.specialKind === "world-globe",
+											);
+											if (
+												globe &&
+												item().lat !== undefined &&
+												item().lng !== undefined
+											) {
+												updateNodeConfig(globe.id, {
+													focusLat: item().lat,
+													focusLng: item().lng,
+													focusLabel:
+														item().regionLabel ?? item().title.slice(0, 28),
+												});
+												setExpandedGlobeId(globe.id);
+											}
+										}}
+									>
+										🌍
+									</button>
+								</Show>
+								<button
+									type="button"
+									class="iso-speech-bubble__btn"
+									title="Read intel briefing aloud"
+									onClick={() => {
+										const ag = pickAgentForTask(nodes());
+										if (ag) {
+											speakAsNode(
+												ag.id,
+												`${item().title}. ${item().summary}`,
+												false,
+											);
+										}
+									}}
+								>
+									🔊
+								</button>
+								<button
+									type="button"
+									class="iso-speech-bubble__btn"
+									aria-label="Dismiss ambient intel banner"
+									onClick={() => setAmbientIntelDismissed(true)}
+								>
+									✕
+								</button>
+							</div>
+						</aside>
+					)}
+				</Show>
+
+				{/* On-Demand Floating Spatial OS Task Scheduler, Diagnostics & Live World Intel Deck */}
+				<Show when={taskDeckOpen()}>
+					<OsTaskDeck
+						tasks={tasks()}
+						intel={intelFeed()}
+						incidents={incidents()}
+						autoHealEnabled={autoHealEnabled()}
+						initialTab={taskDeckTab()}
+						memories={memories()}
+						voiceSettings={voiceSettings()}
+						sfxEnabled={sfxEnabled()}
+						lastSavedAt={lastSavedAt()}
+						idleEnabled={idleEnabled()}
+						idleIntervalSec={idleIntervalSec()}
+						idleCountdownSec={idleCountdown()}
+						announceIdle={announceIdle()}
+						busy={schedulerBusy()}
+						onToggleIdle={() => setIdleEnabled((v) => !v)}
+						onToggleAutoHeal={() => setAutoHealEnabled((v) => !v)}
+						onRepairIncident={(inc) => {
+							setTaskDeckOpen(false);
+							enqueueSelfHealIncident(inc, true);
+						}}
+						onDismissIncident={dismissIncident}
+						onFocusNode={(nodeId) => {
+							setSelectedId(nodeId);
+							setTaskDeckOpen(false);
+						}}
+						onChangeIdleInterval={(sec) => {
+							setIdleIntervalSec(sec);
+							setIdleCountdown(sec);
+						}}
+						onToggleAnnounceIdle={() => setAnnounceIdle((v) => !v)}
+						onRunIdleNow={() => void triggerIdleMissionNow()}
+						onAddGoal={(goal, recurring) =>
+							enqueueUserGoal(goal, { recurring })
+						}
+						onRemoveTask={(taskId) =>
+							setTasks((prev) => prev.filter((t) => t.id !== taskId))
+						}
+						onReplaySpeech={(txt) => {
+							const ag = pickAgentForTask(nodes());
+							if (ag) speakAsNode(ag.id, txt, false);
+						}}
+						onFocusIntel={(item) => {
+							const globe = nodes().find(
+								(n) => n.specialKind === "world-globe",
+							);
+							if (globe && item.lat !== undefined && item.lng !== undefined) {
+								updateNodeConfig(globe.id, {
+									focusLat: item.lat,
+									focusLng: item.lng,
+									focusLabel: item.regionLabel ?? item.title.slice(0, 28),
+								});
+								setTaskDeckOpen(false);
+								setExpandedGlobeId(globe.id);
+							}
+						}}
+						onInvestigateIntel={(item) => {
+							setTaskDeckOpen(false);
+							enqueueUserGoal(
+								`Investigate this live intel item in depth using external search/HTTP tools and update our 3D Observatory board if relevant: "${item.title}" (${item.source}) — ${item.summary}`,
+								{ speakReply: voiceReplyEnabled() },
+							);
+						}}
+						onClearCompleted={() =>
+							setTasks((prev) =>
+								prev.filter(
+									(t) => t.status === "running" || t.status === "queued",
+								),
+							)
+						}
+						onAddMemory={handleAddMemory}
+						onDeleteMemory={handleDeleteMemory}
+						onUpdateVoiceSettings={(patch) =>
+							setVoiceSettings((prev) => ({ ...prev, ...patch }))
+						}
+						onToggleSfx={() => setSfxEnabled((v) => !v)}
+						onExportWorkspace={handleExportWorkspace}
+						onImportWorkspace={handleImportWorkspace}
+						onExportBlueprint={handleExportBlueprint}
+						onImportBlueprint={handleImportBlueprint}
+						onApplyBlueprintPattern={handleApplyBlueprintPattern}
+						onClose={() => setTaskDeckOpen(false)}
+					/>
+				</Show>
+
+				{/* Full-Viewport Seamless Mapbox GL 3D Globe Expansion */}
+				<Show when={expandedGlobeNode()}>
+					{(globe) => (
+						<GlobeOverlay
+							globeNode={globe()}
+							entities={geoEntitiesByGlobe()[globe().id] ?? []}
+							alerts={combinedAlertsByGlobe()[globe().id] ?? []}
+							selectedEntity={selectedGeoEntity()}
+							agentAnalysis={globeAnalysis()}
+							onSelectEntity={(ent) => void handleGlobeEntityClick(ent)}
+							onFocusRegion={(rp) => {
+								const reg = REGION_PRESETS[rp];
+								updateNodeConfig(globe().id, {
+									regionPreset: rp,
+									focusLat: reg.lat,
+									focusLng: reg.lng,
+									focusLabel: reg.label,
+								});
+							}}
+							onClose={() => {
+								setExpandedGlobeId(null);
+								setSelectedGeoEntity(null);
+								setGlobeAnalysis(null);
+								setReturnFromGlobeSeq((s) => s + 1);
+							}}
+						/>
+					)}
+				</Show>
+			</Page.Main>
+
+			{/* Minimal Floating Whisper Telemetry Pill */}
+			<Page.Footer>
+				<div class="os-whisper-ticker">
+					<Status.Dot level={runtimeRunning() ? "ok" : "off"} />
+					<span>{whisper()}</span>
+				</div>
+			</Page.Footer>
+		</Page>
+	);
+}

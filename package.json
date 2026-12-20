@@ -1,0 +1,47 @@
+{
+  "name": "observatory",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev-all.mjs",
+    "dev:web": "vite dev --port 3000",
+    "dev:voice": "bash voice-sidecar/start.sh",
+    "dev:relay": "node glasses/relay/server.mjs",
+    "generate-routes": "vite build",
+    "build": "vite build",
+    "start": "node .output/server/index.mjs",
+    "preview": "vite preview",
+    "format": "biome format",
+    "lint": "biome lint",
+    "check": "biome check"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "^4.1.18",
+    "@tanstack/solid-router": "latest",
+    "@tanstack/solid-router-devtools": "latest",
+    "@tanstack/solid-start": "latest",
+    "gsap": "^3.15.1",
+    "mapbox-gl": "^3.36.0",
+    "maplibre-gl": "^6.21.0",
+    "nitro": "3.0.260610-beta",
+    "solid-js": "^1.9.12",
+    "tailwindcss": "^4.1.18",
+    "three": "^0.187.0",
+    "three-bvh-csg": "0.0.18",
+    "three-mesh-bvh": "0.9.15"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.4.5",
+    "@tanstack/devtools-vite": "latest",
+    "@types/three": "^0.187.0",
+    "typescript": "^6.0.2",
+    "vite": "^8.0.0",
+    "vite-plugin-solid": "^2.11.12"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "lightningcss"
+    ]
+  }
+}

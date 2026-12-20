@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta
+      name="theme-color"
+      content="#ECEDF0"
+      media="(prefers-color-scheme: light)"
+    />
+    <meta
+      name="theme-color"
+      content="#11141A"
+      media="(prefers-color-scheme: dark)"
+    />
+    <title>System Components</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..100,400..700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    />
+    <link rel="stylesheet" href="styles.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+          "gsap": "https://cdn.jsdelivr.net/npm/gsap@3.15.0/index.js"
+        }
+      }
+    </script>
+    <script type="module" src="main.js"></script>
+  </head>
+  <body>
+    <div class="app" id="app">
+      <!-- Index -->
+      <aside
+        class="index"
+        id="index"
+        aria-label="Component index"
+        data-open="false"
+      >
+        <div class="index__bar">
+          <label class="search">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" />
+              <path d="M21 21l-6 -6" />
+            </svg>
+            <span class="sr-only">Search components</span>
+            <input
+              class="search__input"
+              id="search"
+              type="search"
+              placeholder="Name or protocol"
+              autocomplete="off"
+              spellcheck="false"
+              enterkeyhint="search"
+              aria-keyshortcuts="/"
+              aria-controls="index-list"
+            />
+            <kbd class="search__key" aria-hidden="true">/</kbd>
+          </label>
+          <button
+            class="icon-btn index__close"
+            id="index-close"
+            type="button"
+            aria-label="Close index"
+          >
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M18 6l-12 12" />
+              <path d="M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+        <fieldset class="filters">
+          <legend class="sr-only">Category</legend>
+          <div class="filters__track" id="filters" data-all-label="All"></div>
+        </fieldset>
+        <p
+          class="index__count"
+          id="index-count"
+          aria-live="polite"
+          data-one="component"
+          data-many="components"
+        ></p>
+        <div class="index__list" id="index-list"></div>
+        <div class="index__empty" id="index-empty" hidden>
+          <p>
+            Nothing matches
+            <q id="empty-query"></q>
+            .
+          </p>
+          <button class="btn" id="clear-search" type="button">
+            Clear search
+          </button>
+        </div>
+      </aside>
+
+      <!-- Stage -->
+      <main class="stage" id="stage">
+        <div class="stage__viewport" id="viewport">
+          <canvas class="stage__canvas" id="scene" role="img"></canvas>
+          <div
+            class="proxies"
+            id="proxies"
+            data-in="Input"
+            data-out="Output"
+          ></div>
+          <p class="stage__fallback" id="fallback" hidden>
+            This browser can’t draw the 3D model. Every facet in the datasheet
+            still works.
+          </p>
+        </div>
+        <header class="stage__head">
+          <div class="stage__title">
+            <p class="eyebrow" id="stage-category"></p>
+            <h1 class="stage__name" id="stage-name" tabindex="-1"></h1>
+            <p class="stage__summary" id="stage-summary"></p>
+          </div>
+          <button
+            class="btn btn--browse"
+            id="index-open"
+            type="button"
+            aria-controls="index"
+            aria-expanded="false"
+          >
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M4 5a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z"
+              />
+              <path
+                d="M14 5a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z"
+              />
+              <path
+                d="M4 15a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z"
+              />
+              <path
+                d="M14 15a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z"
+              />
+            </svg>
+            <span>Browse</span>
+          </button>
+        </header>
+        <div class="stage__foot">
+          <p class="legend" aria-hidden="true">
+            <span class="legend__item legend__item--in">Input port</span>
+            <span class="legend__item legend__item--out">Output port</span>
+          </p>
+          <div class="turn" role="group" aria-label="View angle">
+            <button
+              class="icon-btn"
+              id="rotate-ccw"
+              type="button"
+              aria-label="Rotate counterclockwise"
+              title="Rotate counterclockwise  ["
+              aria-keyshortcuts="["
+            >
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M19.95 11a8 8 0 1 0 -.5 4m.5 5v-5h-5" />
+              </svg>
+            </button>
+            <output class="turn__angle" id="angle">0°</output>
+            <button
+              class="icon-btn"
+              id="rotate-cw"
+              type="button"
+              aria-label="Rotate clockwise"
+              title="Rotate clockwise  ]"
+              aria-keyshortcuts="]"
+            >
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4.05 11a8 8 0 1 1 .5 4m-.5 5v-5h5" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </main>
+
+      <!-- Datasheet -->
+      <section class="sheet" id="sheet" aria-label="Datasheet">
+        <p class="sheet__summary" id="sheet-summary"></p>
+        <section class="facet" aria-labelledby="h-default">
+          <header class="facet__head">
+            <span class="facet__num">01</span>
+            <h2 id="h-default">Default</h2>
+          </header>
+          <dl class="spec">
+            <div class="spec__row">
+              <dt>Type</dt>
+              <dd id="default-type"></dd>
+            </div>
+            <div class="spec__row">
+              <dt>State</dt>
+              <dd id="default-state"></dd>
+            </div>
+            <div class="spec__row">
+              <dt>View</dt>
+              <dd>0°</dd>
+            </div>
+          </dl>
+          <div class="facet__row">
+            <p
+              class="facet__note"
+              id="default-status"
+              data-default="Showing the default configuration."
+              data-modified="Changed from the default."
+            ></p>
+            <button
+              class="btn btn--quiet"
+              id="reset"
+              type="button"
+              aria-keyshortcuts="0"
+            >
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 14l-4 -4l4 -4" />
+                <path d="M5 10h11a4 4 0 1 1 0 8h-1" />
+              </svg>
+              <span>Reset</span>
+            </button>
+          </div>
+        </section>
+
+        <section class="facet" aria-labelledby="h-types">
+          <header class="facet__head">
+            <span class="facet__num">02</span>
+            <h2 id="h-types">Types</h2>
+            <span class="facet__count" id="types-count"></span>
+          </header>
+          <fieldset class="choices">
+            <legend class="sr-only">Type</legend>
+            <div class="choices__list" id="types"></div>
+          </fieldset>
+          <ul
+            class="traits"
+            id="traits"
+            aria-label="Traits of the selected type"
+          ></ul>
+        </section>
+
+        <section class="facet" aria-labelledby="h-states">
+          <header class="facet__head">
+            <span class="facet__num">03</span>
+            <h2 id="h-states">States</h2>
+            <span class="facet__count" id="states-count"></span>
+          </header>
+          <fieldset class="choices">
+            <legend class="sr-only">State</legend>
+            <div class="choices__list choices__list--states" id="states"></div>
+          </fieldset>
+          <p class="facet__note" id="state-note"></p>
+        </section>
+
+        <section class="facet" aria-labelledby="h-indicators">
+          <header class="facet__head">
+            <span class="facet__num">04</span>
+            <h2 id="h-indicators">Indicators</h2>
+          </header>
+          <ul class="readouts" id="indicators"></ul>
+        </section>
+
+        <section class="facet" aria-labelledby="h-actions">
+          <header class="facet__head">
+            <span class="facet__num">05</span>
+            <h2 id="h-actions">Actions</h2>
+            <span class="facet__count" id="actions-count"></span>
+          </header>
+          <ul class="actions" id="actions"></ul>
+        </section>
+
+        <section class="facet" aria-labelledby="h-inputs">
+          <header class="facet__head">
+            <span class="facet__num">06</span>
+            <h2 id="h-inputs">Inputs</h2>
+            <span class="facet__count" id="inputs-count"></span>
+          </header>
+          <ul class="ports" id="inputs"></ul>
+        </section>
+
+        <section class="facet" aria-labelledby="h-outputs">
+          <header class="facet__head">
+            <span class="facet__num">07</span>
+            <h2 id="h-outputs">Outputs</h2>
+            <span class="facet__count" id="outputs-count"></span>
+          </header>
+          <ul class="ports" id="outputs"></ul>
+        </section>
+
+        <section class="facet" aria-labelledby="h-protocols">
+          <header class="facet__head">
+            <span class="facet__num">08</span>
+            <h2 id="h-protocols">Protocols</h2>
+            <span class="facet__count" id="protocols-count"></span>
+          </header>
+          <ul class="protocols" id="protocols"></ul>
+        </section>
+      </section>
+    </div>
+
+    <div class="scrim" id="scrim" hidden></div>
+    <p class="sr-only" id="announcer" aria-live="polite"></p>
+
+    <!-- Templates -->
+    <template id="tpl-chip">
+      <label class="chip">
+        <input class="chip__input" type="radio" name="category" />
+        <span class="chip__swatch" aria-hidden="true"></span>
+        <span class="chip__label" data-slot="label"></span>
+        <span class="chip__count" data-slot="count"></span>
+      </label>
+    </template>
+
+    <template id="tpl-group">
+      <section class="group">
+        <h2 class="group__head">
+          <span class="group__name" data-slot="name"></span>
+          <span class="group__count" data-slot="count"></span>
+        </h2>
+        <ul class="tiles"></ul>
+      </section>
+    </template>
+
+    <template id="tpl-tile">
+      <li class="tiles__item">
+        <a class="tile">
+          <span class="tile__thumb">
+            <img
+              class="tile__img"
+              alt=""
+              width="112"
+              height="112"
+              decoding="async"
+            />
+          </span>
+          <span class="tile__name" data-slot="name"></span>
+          <span class="tile__meta" data-slot="meta"></span>
+        </a>
+      </li>
+    </template>
+
+    <template id="tpl-type">
+      <label class="choice">
+        <input class="choice__input" type="radio" name="type" />
+        <span class="choice__mark" aria-hidden="true"></span>
+        <span class="choice__body">
+          <span class="choice__name" data-slot="name"></span>
+          <span class="choice__note" data-slot="note"></span>
+        </span>
+      </label>
+    </template>
+
+    <template id="tpl-trait">
+      <li class="traits__item" data-slot="text"></li>
+    </template>
+
+    <template id="tpl-state">
+      <label class="choice choice--state">
+        <input class="choice__input" type="radio" name="state" />
+        <span class="glyph" aria-hidden="true"></span>
+        <span class="choice__body">
+          <span class="choice__name" data-slot="name"></span>
+          <span class="choice__tag" data-slot="level"></span>
+        </span>
+      </label>
+    </template>
+
+    <template id="tpl-lamp">
+      <li class="readout readout--lamp">
+        <span class="readout__name">Status lamp</span>
+        <span class="readout__value">
+          <span class="lamp" aria-hidden="true"></span>
+          <span data-slot="value"></span>
+        </span>
+      </li>
+    </template>
+
+    <template id="tpl-meter">
+      <li class="readout readout--meter">
+        <span class="readout__name" data-slot="name"></span>
+        <span class="readout__value" data-slot="value"></span>
+        <span class="meter" aria-hidden="true">
+          <span class="meter__fill"></span>
+        </span>
+      </li>
+    </template>
+
+    <template id="tpl-action">
+      <li>
+        <button class="action" type="button">
+          <svg class="icon action__icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M7 4v16l13 -8z" />
+          </svg>
+          <span class="action__name" data-slot="name"></span>
+          <span class="action__note" data-slot="note"></span>
+        </button>
+      </li>
+    </template>
+
+    <template id="tpl-port">
+      <li>
+        <button class="port" type="button">
+          <svg
+            class="icon port__icon port__icon--in"
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+          >
+            <path d="M14 12l-10 0" />
+            <path d="M14 12l-4 4" />
+            <path d="M14 12l-4 -4" />
+            <path d="M20 4l0 16" />
+          </svg>
+          <svg
+            class="icon port__icon port__icon--out"
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+          >
+            <path d="M20 12l-10 0" />
+            <path d="M20 12l-4 4" />
+            <path d="M20 12l-4 -4" />
+            <path d="M4 4l0 16" />
+          </svg>
+          <span class="port__name" data-slot="name"></span>
+          <span class="port__note" data-slot="note"></span>
+          <span class="port__via"></span>
+        </button>
+      </li>
+    </template>
+
+    <template id="tpl-via">
+      <span class="via"></span>
+    </template>
+
+    <template id="tpl-protocol">
+      <li>
+        <button class="protocol" type="button">
+          <span class="protocol__name" data-slot="name"></span>
+          <span class="protocol__layer" data-slot="layer"></span>
+          <span class="protocol__note" data-slot="note"></span>
+          <span class="protocol__dirs">
+            <span class="dir-tag" data-dir="in">In</span>
+            <span class="dir-tag" data-dir="out">Out</span>
+          </span>
+        </button>
+      </li>
+    </template>
+
+    <template id="tpl-proxy">
+      <button class="proxy" type="button">
+        <span class="proxy__label" data-slot="label"></span>
+      </button>
+    </template>
+    <link
+      rel="stylesheet"
+      href="https://assets.commonletter.com/codepen.css"
+      media="print"
+      referrerpolicy="no-referrer-when-downgrade"
+    />
+  </body>
+</html>

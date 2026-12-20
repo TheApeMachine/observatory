@@ -1,0 +1,282 @@
+:root {
+  --bg: #0b0e12;
+  --panel: #11151c;
+  --line: #1e2530;
+  --text: #d7dde6;
+  --dim: #6b7686;
+  --accent: #46d67c;
+  --accent-dim: #1d5c38;
+  --danger: #ff5c69;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+.app {
+  max-width: 1060px;
+  margin: 0 auto;
+  padding: 18px 16px 28px;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand h1 {
+  font-size: 15px;
+  letter-spacing: 0.14em;
+  margin: 0;
+  font-weight: 600;
+}
+
+.brand .dim {
+  color: var(--dim);
+  font-weight: 400;
+}
+
+.dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+}
+
+.dot.alert {
+  background: var(--danger);
+  box-shadow: 0 0 8px var(--danger);
+  animation: blink 0.7s steps(2) infinite;
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.env {
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  color: var(--dim);
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+
+.env.glasses {
+  color: var(--accent);
+  border-color: var(--accent-dim);
+}
+
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr);
+  gap: 16px;
+  margin-top: 16px;
+}
+
+@media (max-width: 860px) {
+  main {
+    grid-template-columns: 1fr;
+  }
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.panel-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+  color: var(--dim);
+  margin: 10px 0 8px;
+}
+
+.panel-head:first-child {
+  margin-top: 0;
+}
+
+/* ---- glasses page preview ---- */
+
+.glasses-frame {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  background: #000;
+}
+
+.statusbar {
+  background: #04120a;
+  color: var(--accent);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--accent-dim);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+canvas.scene {
+  display: block;
+  width: 100%;
+  image-rendering: pixelated;
+  background: #000;
+  cursor: pointer;
+}
+
+.feed {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  border-top: 1px solid var(--accent-dim);
+  max-height: 132px;
+  overflow: auto;
+  background: #030a06;
+}
+
+.feed.full {
+  max-height: none;
+  height: 256px;
+}
+
+.feed li {
+  color: #2fae62;
+  font-size: 12px;
+}
+
+.feed li button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  padding: 2px 10px;
+  font: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.feed li.sel {
+  background: var(--accent-dim);
+  color: #b8ffd6;
+}
+
+.hint {
+  color: var(--dim);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  margin: 10px 0 0;
+}
+
+/* ---- controls ---- */
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0;
+}
+
+.row label,
+.row .field-label {
+  width: 92px;
+  flex: none;
+  font-size: 10.5px;
+  letter-spacing: 0.12em;
+  color: var(--dim);
+}
+
+.row input[type="range"] {
+  flex: 1;
+  accent-color: var(--accent);
+}
+
+.row input[type="text"] {
+  flex: 1;
+  background: #0a0d12;
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 4px;
+  padding: 6px 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.seg {
+  display: flex;
+  gap: 4px;
+}
+
+.seg.wrap {
+  flex-wrap: wrap;
+}
+
+.seg button,
+.row button {
+  background: #0a0d12;
+  border: 1px solid var(--line);
+  color: var(--dim);
+  border-radius: 4px;
+  padding: 5px 10px;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+
+.seg button.on,
+.row button.on {
+  color: var(--accent);
+  border-color: var(--accent-dim);
+  background: #07160d;
+}
+
+.row button.danger {
+  color: var(--danger);
+  border-color: #4a2026;
+}
+
+.dim {
+  color: var(--dim);
+}
+
+.small {
+  font-size: 11px;
+}
+
+footer {
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  letter-spacing: 0.06em;
+}

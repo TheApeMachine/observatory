@@ -1,0 +1,187 @@
+/* ==========================================================================
+   Core Design Tokens & Mode/Scheme Foundations
+   Pure classic CSS — zero Tailwind.
+   Supports 3 visual themes (observatory, phosphor, atelier)
+   × 3 luminance modes (light, dim, dark)
+   × 2 contrast levels (standard, high).
+   ========================================================================== */
+
+:root {
+	/* Typography */
+	--font-sans: "Archivo", "Inter", system-ui, -apple-system, sans-serif;
+	--font-display: "Archivo", "Manrope", system-ui, sans-serif;
+	--font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+	--text-2xs: 0.6875rem;
+	--text-xs: 0.75rem;
+	--text-sm: 0.8125rem;
+	--text-md: 0.875rem;
+	--text-lg: 1.0625rem;
+	--text-xl: 1.375rem;
+	--text-2xl: clamp(1.5rem, 2.5vw, 2.125rem);
+
+	/* Spacing scale */
+	--space-1: 4px;
+	--space-2: 8px;
+	--space-3: 12px;
+	--space-4: 16px;
+	--space-5: 20px;
+	--space-6: 24px;
+	--space-8: 32px;
+
+	/* Geometry */
+	--radius-xs: 4px;
+	--radius-sm: 6px;
+	--radius-md: 10px;
+	--radius-lg: 14px;
+	--radius-pill: 999px;
+	--border-w: 1px;
+	--border-w-strong: 1.5px;
+	--tap: 36px;
+
+	/* Motion */
+	--ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+	--dur-fast: 140ms;
+	--dur-mid: 240ms;
+
+	/* Status semantic palette (paired with icons/labels — never color alone) */
+	--status-ok: #1ea866;
+	--status-busy: #2589e6;
+	--status-warn: #d4820a;
+	--status-crit: #dc3545;
+	--status-off: #6b7280;
+
+	/* Category family palette for 3D nodes & telemetry */
+	--fam-orchestrator: #5a6cf2;
+	--fam-edge: #249e91;
+	--fam-data: #d98824;
+	--fam-flow: #d44771;
+	--fam-ai: #8454eb;
+	--fam-security: #52739e;
+
+	/* Fallback light tokens (observatory light) */
+	--bg: #ecebe7;
+	--bg-stage: #e3e5ea;
+	--surface: #ffffff;
+	--surface-2: #f5f4f0;
+	--surface-3: #e8e6e0;
+	--surface-glass: rgba(255, 255, 255, 0.86);
+	--ink: #12151c;
+	--ink-2: #383e4b;
+	--muted: #5a6170;
+	--line: #d4d1c9;
+	--line-strong: #9fa3ad;
+	--grid-line: rgba(18, 21, 28, 0.08);
+	--accent: #2f5bea;
+	--accent-strong: #1e44c7;
+	--accent-ink: #ffffff;
+	--accent-soft: rgba(47, 91, 234, 0.12);
+	--focus: #2f5bea;
+	--shadow-sm: 0 1px 2px rgba(18, 21, 28, 0.08);
+	--shadow-md: 0 8px 24px -6px rgba(18, 21, 28, 0.14);
+	--inset-edge: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+	--scrollbar-thumb: #8d93a1;
+	--scrollbar-track: #e4e2dc;
+
+	/* Native UI color-scheme: defaults to system preference */
+	color-scheme: light dark;
+	accent-color: var(--accent);
+	scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+/* Reflect <meta name="color-scheme"> override back to CSS :root */
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+	color-scheme: light;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+	color-scheme: dark;
+}
+
+/* Default dark fallback when no explicit data-mode is set and OS prefers dark */
+@media (prefers-color-scheme: dark) {
+	:root:not([data-mode]) {
+		--bg: #0c0e13;
+		--bg-stage: #10131a;
+		--surface: #151922;
+		--surface-2: #1c212c;
+		--surface-3: #252b38;
+		--surface-glass: rgba(21, 25, 34, 0.88);
+		--ink: #eef0f6;
+		--ink-2: #bfc5d3;
+		--muted: #8b93a5;
+		--line: #282f3d;
+		--line-strong: #464f63;
+		--grid-line: rgba(255, 255, 255, 0.055);
+		--accent: #6c96ff;
+		--accent-strong: #8fb0ff;
+		--accent-ink: #081126;
+		--accent-soft: rgba(108, 150, 255, 0.16);
+		--focus: #8fb0ff;
+		--shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
+		--shadow-md: 0 12px 32px -8px rgba(0, 0, 0, 0.65);
+		--inset-edge: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+		--scrollbar-thumb: #50586b;
+		--scrollbar-track: #151922;
+	}
+}
+
+@media (pointer: coarse) {
+	:root {
+		--tap: 42px;
+	}
+}
+
+/* High-contrast structural reinforcements (applies to explicit high contrast or OS preference) */
+:root[data-contrast="high"] {
+	--border-w: 1.5px;
+	--border-w-strong: 2px;
+}
+
+@media (prefers-contrast: more) {
+	:root:not([data-contrast="standard"]) {
+		--border-w: 1.5px;
+		--border-w-strong: 2px;
+	}
+}
+
+/* Legacy scrollbar fallback for browsers without standard scrollbar-color */
+@supports not (scrollbar-color: auto) {
+	* {
+		scrollbar-width: auto;
+	}
+
+	::-webkit-scrollbar {
+		width: 10px;
+		height: 10px;
+	}
+
+	::-webkit-scrollbar-thumb {
+		background: var(--scrollbar-thumb);
+		border-radius: 999px;
+	}
+
+	::-webkit-scrollbar-track {
+		background: var(--scrollbar-track);
+	}
+}
+
+/* Forced Colors Mode (Windows High Contrast) */
+@media (forced-colors: active) {
+	:root {
+		--bg: Canvas;
+		--bg-stage: Canvas;
+		--surface: Canvas;
+		--surface-2: Canvas;
+		--surface-3: Canvas;
+		--surface-glass: Canvas;
+		--ink: CanvasText;
+		--ink-2: CanvasText;
+		--muted: GrayText;
+		--line: ButtonBorder;
+		--line-strong: CanvasText;
+		--accent: Highlight;
+		--accent-ink: HighlightText;
+		--focus: Highlight;
+	}
+}
