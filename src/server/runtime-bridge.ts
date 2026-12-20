@@ -2885,13 +2885,19 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 				return { category: "external", ok: Boolean(res.ok), result: res };
 			}
 			if (name === "ext_shell_command") {
-				if (!data.allowLocalShell) {
+				// Require BOTH client opt-in AND explicit server-side env gate so untrusted
+				// HTTP requests cannot invoke child_process.exec remotely.
+				if (
+					!data.allowLocalShell ||
+					getServerEnv("OBSERVATORY_ALLOW_SHELL") !== "1"
+				) {
 					return {
 						category: "external",
 						ok: false,
 						result: {
 							ok: false,
-							error: "Local shell execution is disabled on this agent node.",
+							error:
+								"Local shell execution is disabled (requires node toggle + server OBSERVATORY_ALLOW_SHELL=1).",
 						},
 					};
 				}
@@ -3583,12 +3589,22 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 						}
 					}
 				}
+				const idSuffix =
+					typeof cleanArgs.idSuffix === "string" && cleanArgs.idSuffix.trim()
+						? cleanArgs.idSuffix.trim()
+						: String(Date.now()).slice(-4);
+				cleanArgs.idSuffix = idSuffix;
 				for (const bn of bpNodes) {
 					const cell = findVirtualFreeCell(virtualNodes, bn.grid);
 					if (!cell) continue;
-					const newId = virtualNodes.some((n) => n.id === bn.id)
-						? `${bn.id}-${virtualNodes.length}`
-						: bn.id;
+					let newId = bn.id;
+					if (virtualNodes.some((n) => n.id === newId)) {
+						newId = `${bn.id}-${idSuffix}`;
+						let bump = 1;
+						while (virtualNodes.some((n) => n.id === newId)) {
+							newId = `${bn.id}-${idSuffix}-${bump++}`;
+						}
+					}
 					idMap.set(bn.id, newId);
 					virtualNodes.push({
 						id: newId,

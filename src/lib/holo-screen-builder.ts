@@ -148,6 +148,7 @@ export function createNodeHoloScreen(plinthHalf: number): NodeHoloScreenHandle {
 
 	let lastSig = "";
 	const offsetDir = new THREE.Vector3();
+	const targetScaleVec = new THREE.Vector3(1, 1, 1);
 
 	const redraw = (info: HoloScreenUpdate) => {
 		if (!ctx) return;
@@ -256,7 +257,8 @@ export function createNodeHoloScreen(plinthHalf: number): NodeHoloScreenHandle {
 			}
 
 			const scale = info.selected ? 1.12 : 0.96;
-			group.scale.lerp(new THREE.Vector3(scale, scale, scale), 0.2);
+			targetScaleVec.setScalar(scale);
+			group.scale.lerp(targetScaleVec, 0.2);
 
 			const sig = `${info.title}|${info.status}|${info.subBadge ?? ""}|${info.errorText ?? ""}|${info.selected ? 1 : 0}`;
 			if (sig !== lastSig) {

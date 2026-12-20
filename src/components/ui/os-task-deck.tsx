@@ -1,4 +1,5 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { KOKORO_ROLE_PRESETS } from "../../lib/audio-mixer";
 import type {
 	OsIncident,
 	OsMemoryEntry,
@@ -6,7 +7,6 @@ import type {
 	VoiceSettings,
 	WorldIntelItem,
 } from "../../lib/graph-ir";
-import { listAvailableVoices } from "../../lib/voice-engine";
 import { GENERIC_BLUEPRINTS } from "../../lib/workflow-blueprint";
 import { Control } from "./control";
 import { Status } from "./status";
@@ -83,16 +83,11 @@ export const OsTaskDeck = (props: OsTaskDeckProps) => {
 	const [memVal, setMemVal] = createSignal("");
 	const [memCat, setMemCat] =
 		createSignal<OsMemoryEntry["category"]>("preference");
-	const [systemVoices, setSystemVoices] = createSignal<string[]>([]);
+	const kokoroPresets = Array.from(new Set(Object.values(KOKORO_ROLE_PRESETS)));
 	let fileInputEl: HTMLInputElement | undefined;
 	let blueprintInputEl: HTMLInputElement | undefined;
 
 	onMount(() => {
-		const loadVoices = () => setSystemVoices(listAvailableVoices());
-		loadVoices();
-		if (typeof window !== "undefined" && "speechSynthesis" in window) {
-			window.speechSynthesis.addEventListener("voiceschanged", loadVoices);
-		}
 		const onKey = (e: KeyboardEvent) => {
 			if (e.key === "Escape") {
 				e.preventDefault();
@@ -102,9 +97,6 @@ export const OsTaskDeck = (props: OsTaskDeckProps) => {
 		window.addEventListener("keydown", onKey, true);
 		onCleanup(() => {
 			window.removeEventListener("keydown", onKey, true);
-			if (typeof window !== "undefined" && "speechSynthesis" in window) {
-				window.speechSynthesis.removeEventListener("voiceschanged", loadVoices);
-			}
 		});
 	});
 
@@ -509,7 +501,7 @@ export const OsTaskDeck = (props: OsTaskDeckProps) => {
 
 						<div class="os-voice-grid">
 							<label class="spatial-field">
-								<span>System Voice</span>
+								<span>Kokoro Voice Preset</span>
 								<select
 									class="spatial-select"
 									value={props.voiceSettings.voiceName ?? ""}
@@ -519,8 +511,8 @@ export const OsTaskDeck = (props: OsTaskDeckProps) => {
 										})
 									}
 								>
-									<option value="">Auto Natural Voice</option>
-									<For each={systemVoices()}>
+									<option value="">Auto Per-Agent Preset</option>
+									<For each={kokoroPresets}>
 										{(v) => <option value={v}>{v}</option>}
 									</For>
 								</select>

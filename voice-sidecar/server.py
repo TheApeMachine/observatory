@@ -150,15 +150,20 @@ def resolve_kokoro_voice(voice: Optional[str], role: Optional[str]) -> tuple[str
 
 
 class KokoroTtsEngine:
-    """Lazy-loading Kokoro-82M (`mlx-audio`) synthesizer with thread safety and small LRU cache."""
+    """Lazy-loading Kokoro-82M (`mlx-audio`) synthesizer with shared MLX lock and small LRU cache."""
 
-    def __init__(self, repo_id: str, enabled: bool = True) -> None:
+    def __init__(
+        self,
+        repo_id: str,
+        enabled: bool = True,
+        mlx_lock: Optional[threading.Lock] = None,
+    ) -> None:
         self.repo_id = repo_id
         self.enabled = enabled
         self.state = "disabled" if not enabled else "idle"
         self.error = ""
         self._model: Any = None
-        self._lock = threading.Lock()
+        self._lock = mlx_lock if mlx_lock is not None else threading.Lock()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kokoro-tts")
         self._cache: OrderedDict[tuple[str, str, float], bytes] = OrderedDict()
 
@@ -386,7 +391,8 @@ def _model_worker_proc(
             gen = make_gen()
             step_count = 0
             encode_count = 0
-            out_q.put(("status", "listening", f"Audio stream rolled ({reason})"))
+            # Keep status mode as "moshi_mlx" so ingest_pcm_24k keeps accepting audio frames!
+            out_q.put(("status", "moshi_mlx", f"Audio stream rolled ({reason})"))
 
         zero_frame = np.zeros(FRAME_SIZE, dtype=np.float32)
         for i in range(4):
@@ -478,12 +484,19 @@ class UtteranceJob:
 
 
 class TranscriptTap:
-    """Parallel non-blocking user speech transcription tap using mlx-whisper."""
+    """Parallel non-blocking user speech transcription tap using mlx-whisper (shared MLX lock)."""
 
-    def __init__(self, model_name: str, emit_callback: Any, enabled: bool = True) -> None:
+    def __init__(
+        self,
+        model_name: str,
+        emit_callback: Any,
+        enabled: bool = True,
+        mlx_lock: Optional[threading.Lock] = None,
+    ) -> None:
         self.model_name = model_name
         self.emit_callback = emit_callback
         self.enabled = enabled
+        self._mlx_lock = mlx_lock if mlx_lock is not None else threading.Lock()
         self.engine_label = f"mlx-whisper ({os.path.basename(model_name)})" if enabled else "off"
         self._jobs: queue.Queue[Optional[UtteranceJob]] = queue.Queue(maxsize=16)
         self._thread: Optional[threading.Thread] = None
@@ -568,14 +581,15 @@ class TranscriptTap:
                 break
             try:
                 audio_16k = resample_linear(job.samples_24k, SAMPLE_RATE, 16000)
-                result = mlx_whisper.transcribe(
-                    audio_16k,
-                    path_or_hf_repo=self.model_name,
-                    language="en",
-                    fp16=True,
-                    condition_on_previous_text=False,
-                    verbose=False,
-                )
+                with self._mlx_lock:
+                    result = mlx_whisper.transcribe(
+                        audio_16k,
+                        path_or_hf_repo=self.model_name,
+                        language="en",
+                        fp16=True,
+                        condition_on_previous_text=False,
+                        verbose=False,
+                    )
                 text = str(result.get("text", "")).strip()
                 if text and text.lower() not in {"you", "thank you.", "thanks for watching."}:
                     self.emit_callback(
@@ -612,14 +626,18 @@ class VoiceSidecarServer:
         self.out_q: multiprocessing.Queue = multiprocessing.Queue(maxsize=128)
         self.worker: Optional[multiprocessing.Process] = None
 
+        # Serialize all main-process MLX Metal work (Whisper STT tap + Kokoro TTS)
+        self._mlx_lock = threading.Lock()
         self.stt_tap = TranscriptTap(
             model_name=args.whisper_model,
             emit_callback=self._emit_from_thread,
             enabled=not args.no_stt_tap,
+            mlx_lock=self._mlx_lock,
         )
         self.tts = KokoroTtsEngine(
             repo_id=args.kokoro_repo,
             enabled=not args.no_tts,
+            mlx_lock=self._mlx_lock,
         )
 
     def start_worker(self) -> None:
@@ -884,13 +902,17 @@ class VoiceSidecarServer:
                 drained += 1
 
                 if kind == "status":
-                    self.mode = str(data)
+                    state = str(data)
+                    # Only overwrite engine mode for real lifecycle states; never let
+                    # transient states like "listening" disable ingest_pcm_24k().
+                    if state in ("loading", "moshi_mlx", "standby", "error"):
+                        self.mode = state
                     self.status_detail = str(extra or "")
-                    log("info", f"[{self.mode}] {self.status_detail}")
+                    log("info", f"[{state}] {self.status_detail}")
                     await self.broadcast_json(
                         {
                             "type": "status",
-                            "state": self.mode,
+                            "state": state,
                             "detail": self.status_detail,
                             "inputSource": self.input_source,
                         }

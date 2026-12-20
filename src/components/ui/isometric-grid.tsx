@@ -178,22 +178,6 @@ interface ProjectedLabel {
 	visible: boolean;
 }
 
-interface ProjectedPortProxy {
-	key: string;
-	nodeId: string;
-	dir: "in" | "out";
-	index: number;
-	name: string;
-	x: number;
-	y: number;
-	visible: boolean;
-	isTarget: boolean;
-	isSource: boolean;
-	isSnapped: boolean;
-	isHovered: boolean;
-	isCompact: boolean;
-}
-
 interface ProjectedConduitMid {
 	id: string;
 	label: string;
@@ -269,7 +253,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		"overview" | "focus" | "top" | "low"
 	>("overview");
 	const [labels, setLabels] = createSignal<ProjectedLabel[]>([]);
-	const [, setPortProxies] = createSignal<ProjectedPortProxy[]>([]);
 	const [hoveredConduit, setHoveredConduit] =
 		createSignal<ProjectedConduitMid | null>(null);
 	const [selectedConduitId, setSelectedConduitId] = createSignal<string | null>(
@@ -280,11 +263,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		null,
 	);
 	const [webglFailed, setWebglFailed] = createSignal(false);
-	const [, setSpeechPos] = createSignal<{
-		x: number;
-		y: number;
-		visible: boolean;
-	} | null>(null);
 	const [masterHud, setMasterHud] = createSignal<{
 		x: number;
 		y: number;
@@ -2552,13 +2530,9 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		let rafId = 0;
 		let lastTime = performance.now();
 		let lastLabelsSig = "";
-		let lastProxiesSig = "";
-		let lastSpeechSig = "";
 		let lastConduitSig = "";
 		const proj = new THREE.Vector3();
 		const toCamera = new THREE.Vector3();
-		const facing = new THREE.Vector3();
-		const worldQuat = new THREE.Quaternion();
 
 		const tick = (now: number) => {
 			rafId = requestAnimationFrame(tick);
@@ -2610,11 +2584,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				}
 
 				const selId = props.selectedId;
-				const wiring = props.wiringFrom ?? activeDrag?.origin ?? null;
-				const snapped = activeDrag?.snappedTarget ?? null;
-				const hovered = props.hoveredPort;
 				const nextLabels: ProjectedLabel[] = [];
-				const nextProxies: ProjectedPortProxy[] = [];
 
 				for (const rig of rigs.values()) {
 					const isSelected = rig.node.id === selId;
@@ -2751,51 +2721,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						y: ((1 - proj.y) / 2) * height,
 						visible: proj.z > -1 && proj.z < 1,
 					});
-
-					if (!rig.isGhost) {
-						rig.model.root.getWorldQuaternion(worldQuat);
-						for (const port of rig.model.ports) {
-							const isSource =
-								wiring?.nodeId === rig.node.id &&
-								wiring?.dir === port.dir &&
-								wiring?.index === port.index;
-							const isTarget =
-								Boolean(wiring) &&
-								wiring?.nodeId !== rig.node.id &&
-								wiring?.dir !== port.dir;
-							const isSnapped =
-								snapped?.nodeId === rig.node.id &&
-								snapped?.dir === port.dir &&
-								snapped?.index === port.index;
-
-							facing.copy(port.normal).applyQuaternion(worldQuat);
-							proj.copy(port.pos);
-							rig.model.root.localToWorld(proj).project(camera);
-
-							// Hide ugly 2D port circle overlays completely — interaction now raycasts
-							// directly onto the physical 3D port collars!
-							const visible = false;
-
-							nextProxies.push({
-								key: `${rig.node.id}:${port.dir}:${port.index}`,
-								nodeId: rig.node.id,
-								dir: port.dir,
-								index: port.index,
-								name: `${port.dir === "in" ? "IN" : "OUT"}: ${port.name}`,
-								x: ((proj.x + 1) / 2) * width,
-								y: ((1 - proj.y) / 2) * height,
-								visible,
-								isTarget,
-								isSource,
-								isSnapped,
-								isHovered:
-									hovered?.nodeId === rig.node.id &&
-									hovered?.dir === port.dir &&
-									hovered?.index === port.index,
-								isCompact: !isSelected && !isTarget && !isSource && !isSnapped,
-							});
-						}
-					}
 				}
 
 				// Project hovered/selected 3D conduit midpoint badge
@@ -3187,30 +3112,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					setMasterHud(nextHud);
 				}
 
-				// Project In-World 3D Floating Agent Speech Bubble above the speaking robot
-				const sb = props.speechBubble;
-				let nextSpeechPos: { x: number; y: number; visible: boolean } | null =
-					null;
-				if (sb) {
-					const sRig = rigs.get(sb.nodeId);
-					if (sRig) {
-						proj.set(0, sRig.model.extent.y1 + 1.02, 0);
-						sRig.model.root.localToWorld(proj).project(camera);
-						nextSpeechPos = {
-							x: Math.round(((proj.x + 1) / 2) * width),
-							y: Math.round(((1 - proj.y) / 2) * height),
-							visible: proj.z > -1 && proj.z < 1,
-						};
-					}
-				}
-				const speechSig = nextSpeechPos
-					? `${nextSpeechPos.x},${nextSpeechPos.y}:${nextSpeechPos.visible ? 1 : 0}`
-					: "";
-				if (speechSig !== lastSpeechSig) {
-					lastSpeechSig = speechSig;
-					setSpeechPos(nextSpeechPos);
-				}
-
 				composer.render();
 
 				// Only trigger SolidJS DOM updates when projected pixels or badge metadata actually changed
@@ -3224,20 +3125,9 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					lastLabelsSig = labelsSig;
 					setLabels(nextLabels);
 				}
-
-				const proxiesSig = nextProxies
-					.map(
-						(p) =>
-							`${p.key}|${p.visible ? 1 : 0}|${p.isTarget ? 1 : 0}${p.isSource ? 1 : 0}${p.isSnapped ? 1 : 0}${p.isHovered ? 1 : 0}${p.isCompact ? 1 : 0}|${Math.round(p.x)},${Math.round(p.y)}`,
-					)
-					.join(";");
-				if (proxiesSig !== lastProxiesSig) {
-					lastProxiesSig = proxiesSig;
-					setPortProxies(nextProxies);
-				}
 			} catch (err) {
 				console.error("[IsometricGrid] tick frame error:", err);
-				composer.render();
+				renderer.render(scene, camera);
 			}
 		};
 

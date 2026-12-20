@@ -838,6 +838,8 @@ export function materializeAgentToolCalls(
 				const placed = instantiateBlueprintSmart(bp, virtualNodes, virtualEdges, {
 					reuseExistingDisplay: Boolean(tc.args.reuseExistingDisplay),
 					connectToGlobe: Boolean(tc.args.connectToGlobe),
+					idSuffix:
+						typeof tc.args.idSuffix === "string" ? tc.args.idSuffix : undefined,
 				});
 				virtualNodes.push(...placed.nodes);
 				virtualEdges.push(...placed.edges);

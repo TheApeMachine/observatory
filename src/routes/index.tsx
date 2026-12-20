@@ -264,10 +264,10 @@ function ObservatoryHome() {
 				// Relay offline — silent no-op.
 			}
 		}, 2000);
-		return () => {
+		onCleanup(() => {
 			stopPub();
 			window.clearInterval(cmdTimer);
-		};
+		});
 	});
 	const [runtimeErrors, setRuntimeErrors] = createSignal<
 		OsRuntimeErrorRecord[]
@@ -665,10 +665,22 @@ function ObservatoryHome() {
 			logWhisper("Could not import snapshot — invalid Observatory JSON file.");
 			return;
 		}
+		pipelineEngine.reset();
+		announcedAudioKeys.clear();
+		dispatchedSinkKeys.clear();
+		narratedIntelKeys.clear();
+		narratorSeeded = false;
 		setNodes(parsed.nodes);
 		setEdges(parsed.edges);
 		setMemories(parsed.memories);
 		setManualIntel(parsed.intel);
+		if (parsed.storeBuffers) {
+			pipelineEngine.hydrateStoreBuffers(parsed.storeBuffers);
+		}
+		if (parsed.cronLastRuns) {
+			pipelineEngine.hydrateCronTimestamps(parsed.cronLastRuns);
+		}
+		setSinkDeliveriesByNode(parsed.sinkDeliveries ?? {});
 		if (parsed.voiceSettings) setVoiceSettings(parsed.voiceSettings);
 		if (parsed.sfxEnabled !== undefined) setSfxEnabled(parsed.sfxEnabled);
 		if (parsed.cinemaCam !== undefined) setCinemaCam(parsed.cinemaCam);
@@ -801,6 +813,7 @@ function ObservatoryHome() {
 					text,
 					neuralAudioDataUrl,
 					role,
+					voice: vs.voiceName || undefined,
 					rate: vs.rate ?? 1.04,
 					onStart: () => {
 						setSpeakingNodeId(nodeId);
@@ -1889,6 +1902,7 @@ function ObservatoryHome() {
 						enqueueUserGoal(ev.text, {
 							fromVoice: true,
 							speakReply: false,
+							keepDuplexAlive: true,
 						});
 					} else {
 						reflectG2Hud("VOX", `Chat: ${ev.text.slice(0, 36)}`, 4000);
@@ -2401,11 +2415,18 @@ function ObservatoryHome() {
 
 	const enqueueUserGoal = (
 		prompt: string,
-		opts?: { fromVoice?: boolean; recurring?: boolean; speakReply?: boolean },
+		opts?: {
+			fromVoice?: boolean;
+			recurring?: boolean;
+			speakReply?: boolean;
+			keepDuplexAlive?: boolean;
+		},
 	) => {
 		const clean = prompt.trim();
 		if (!clean) return;
-		stopVoiceSpeaking();
+		if (!opts?.keepDuplexAlive) {
+			stopVoiceSpeaking();
+		}
 		const agent = pickAgentForTask(nodes(), undefined, "user_goal");
 		if (!agent) {
 			logWhisper("No Agent on board. Spawn one from the 3D Ring.");

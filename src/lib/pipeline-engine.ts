@@ -381,6 +381,11 @@ export class GraphPipelineEngine {
 				)
 				.map((n) => {
 					const cached = this.httpCache.get(n.id);
+					const cachedLlm = this.llmCache.get(n.id);
+					// Include a 30s retry bucket when an llm-transform previously errored
+					const llmErrorRetryBucket = cachedLlm?.error
+						? Math.floor(Date.now() / 30_000)
+						: 0;
 					return [
 						n.id,
 						n.specialKind,
@@ -417,12 +422,15 @@ export class GraphPipelineEngine {
 						this.cronLastRun.get(n.id) ?? 0,
 						cached?.fetchedAt ?? 0,
 						cached?.ok ? 1 : 0,
+						cachedLlm?.at ?? 0,
+						cachedLlm?.error ? 1 : 0,
+						llmErrorRetryBucket,
 					].join(":");
 				})
 				.join("|"),
 			edges
 				.filter((e) => !e.isGhost)
-				.map((e) => `${e.fromNode}->${e.toNode}`)
+				.map((e) => `${e.fromNode}:${e.fromPort}->${e.toNode}:${e.toPort}`)
 				.join("|"),
 		].join("#");
 

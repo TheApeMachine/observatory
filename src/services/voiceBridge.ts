@@ -118,6 +118,8 @@ export class VoiceBridge {
 		this.wsUrl = wsUrl;
 		this.mixer.setOnDuckChange((ducked) => {
 			this.sendJson({ type: "duck", ducked });
+			// Mute STT tap while Kokoro alerts play over speakers so alerts aren't transcribed back!
+			this.sendJson({ type: "mute", muted: ducked });
 		});
 	}
 

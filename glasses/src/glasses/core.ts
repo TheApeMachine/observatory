@@ -201,11 +201,18 @@ export class GlassesCore {
     this.headYaw += (target - this.headYaw) * 0.25;
   }
 
-  /** Feed list items: nodes first, then tasks, then incidents (max 20). */
+  /** Feed list items: incidents first (never dropped!), then nodes, tasks, headlines (max 20). */
   buildFeed(): FeedItem[] {
     const ws = this.source.workspace;
     const items: FeedItem[] = [];
-    const glyph = (s: string) => s;
+    for (const inc of ws.incidents) {
+      if (items.length >= 6) break;
+      items.push({
+        kind: "incident",
+        id: inc.id,
+        label: `${inc.severity === "crit" ? "▼" : "▲"} ${inc.message}`,
+      });
+    }
     for (const n of ws.nodes) {
       if (items.length >= 16) break;
       const mark =
@@ -216,7 +223,7 @@ export class GlassesCore {
       items.push({
         kind: "node",
         id: n.id,
-        label: `${glyph(mark)} ${n.tag.padEnd(4)} ${n.label} / ${n.status.toUpperCase()}`,
+        label: `${mark} ${n.tag.padEnd(4)} ${n.label} / ${n.status.toUpperCase()}`,
       });
     }
     for (const t of ws.tasks) {
@@ -229,14 +236,6 @@ export class GlassesCore {
         kind: "task",
         id: t.id,
         label: `${mark} ${t.title} / ${t.agent}`,
-      });
-    }
-    for (const inc of ws.incidents) {
-      if (items.length >= 18) break;
-      items.push({
-        kind: "incident",
-        id: inc.id,
-        label: `${inc.severity === "crit" ? "▼" : "▲"} ${inc.message}`,
       });
     }
     for (const h of ws.headlines ?? []) {

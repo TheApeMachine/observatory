@@ -342,8 +342,13 @@ const UNSAFE_TRANSFORM_PATTERNS: Array<{ re: RegExp; reason: string }> = [
 		reason: "unbounded for(;;) loops are disallowed in Data Wrangler",
 	},
 	{
-		re: /\b(eval|Function|constructor|import|debugger|__proto__|prototype)\b/,
+		re: /\b(eval|Function|constructor|import|debugger|__proto__|prototype|process|global|globalThis|Buffer|require|module|exports|Reflect|Proxy)\b/,
 		reason: "Restricted identifier in sandboxed Data Wrangler expression",
+	},
+	{
+		re: /["'`]\s*\+\s*["'`]|\[["'`](?:cons|pro|eva|glo|req|buf|imp)/i,
+		reason:
+			"Dynamic property obfuscation is disallowed in Data Wrangler; use simple property access",
 	},
 ];
 
@@ -358,6 +363,22 @@ export function runSandboxedTransform(
 		return {
 			ok: false,
 			error: "transformCode exceeds 3000 character safety limit",
+		};
+	}
+	// Never execute untrusted arbitrary JS inside the Node.js server process!
+	// (Prompt-injected web pages could otherwise reach os_test_transform -> RCE.)
+	const isNodeServer =
+		typeof window === "undefined" &&
+		typeof process !== "undefined" &&
+		Boolean(process.versions?.node);
+	if (
+		isNodeServer &&
+		process.env.OBSERVATORY_ALLOW_UNSAFE_TRANSFORM !== "1"
+	) {
+		return {
+			ok: false,
+			error:
+				"Server-side transformCode execution is disabled for security; use declarative extractPath, fieldMapJson, and filterExpr instead.",
 		};
 	}
 	for (const rule of UNSAFE_TRANSFORM_PATTERNS) {
@@ -375,6 +396,16 @@ export function runSandboxedTransform(
 			"document",
 			"fetch",
 			"globalThis",
+			"global",
+			"process",
+			"Buffer",
+			"require",
+			"module",
+			"exports",
+			"setTimeout",
+			"setInterval",
+			"setImmediate",
+			"queueMicrotask",
 			"localStorage",
 			"sessionStorage",
 			"WebSocket",
@@ -384,6 +415,16 @@ export function runSandboxedTransform(
 		const res = fn(
 			cappedItems,
 			raw,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
 			undefined,
 			undefined,
 			undefined,
