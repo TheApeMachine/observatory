@@ -1,9 +1,12 @@
 import {
+	type AgentChatMessage,
 	type GraphEdge,
 	type GraphNode,
 	type HttpSinkDeliveryRecord,
 	isPipelinePrimitiveKind,
+	type OsIncident,
 	type OsMemoryEntry,
+	type OsTask,
 	SPECIAL_NODES,
 	type VoiceSettings,
 	type WorldIntelItem,
@@ -19,15 +22,26 @@ export interface PersistedOsWorkspace {
 	edges: GraphEdge[];
 	memories: OsMemoryEntry[];
 	intel: WorldIntelItem[];
+	tasks?: OsTask[];
+	chatByNode?: Record<string, AgentChatMessage[]>;
+	selectedId?: string | null;
+	incidents?: OsIncident[];
 	storeBuffers?: Record<string, WorldIntelItem[]>;
 	cronLastRuns?: Record<string, number>;
 	sinkDeliveries?: Record<string, HttpSinkDeliveryRecord[]>;
 	voiceSettings?: VoiceSettings;
+	voiceReplyEnabled?: boolean;
+	conversationMode?: boolean;
+	micSource?: "device" | "glasses";
 	sfxEnabled?: boolean;
 	cinemaCam?: boolean;
 	idleEnabled?: boolean;
 	autoHealEnabled?: boolean;
 	idleIntervalSec?: number;
+	announceIdle?: boolean;
+	runtimeRunning?: boolean;
+	governanceMode?: "autonomous" | "approval";
+	allowDemoFallback?: boolean;
 }
 
 function sanitizePersistedNode(n: GraphNode): GraphNode {
@@ -37,12 +51,8 @@ function sanitizePersistedNode(n: GraphNode): GraphNode {
 	const fallbackId = validSpecial
 		? SPECIAL_NODES[validSpecial].fallbackComponentId
 		: undefined;
-	const gx = Number.isFinite(n.grid?.[0])
-		? Math.max(-2, Math.min(2, Math.round(n.grid[0])))
-		: 0;
-	const gz = Number.isFinite(n.grid?.[1])
-		? Math.max(-2, Math.min(2, Math.round(n.grid[1])))
-		: 0;
+	const gx = Number.isFinite(n.grid?.[0]) ? Math.round(n.grid[0]) : 0;
+	const gz = Number.isFinite(n.grid?.[1]) ? Math.round(n.grid[1]) : 0;
 	return {
 		...n,
 		specialKind: validSpecial,
@@ -93,7 +103,7 @@ function sanitizeSinkDeliveries(
 		if (!validNodeIds.has(id) || !Array.isArray(list) || list.length === 0) {
 			continue;
 		}
-		out[id] = (list as HttpSinkDeliveryRecord[]).slice(0, 5);
+		out[id] = (list as HttpSinkDeliveryRecord[]).slice(0, 10);
 	}
 	return Object.keys(out).length > 0 ? out : undefined;
 }
@@ -108,9 +118,102 @@ function sanitizeStoreBuffers(
 		if (!validNodeIds.has(id) || !Array.isArray(list) || list.length === 0) {
 			continue;
 		}
-		out[id] = (list as WorldIntelItem[]).slice(0, 60);
+		out[id] = (list as WorldIntelItem[]).slice(0, 80);
 	}
 	return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeChatByNode(
+	raw: unknown,
+	validNodeIds: Set<string>,
+): Record<string, AgentChatMessage[]> | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const out: Record<string, AgentChatMessage[]> = {};
+	for (const [id, list] of Object.entries(raw as Record<string, unknown>)) {
+		if (!validNodeIds.has(id) || !Array.isArray(list) || list.length === 0) {
+			continue;
+		}
+		out[id] = (list as AgentChatMessage[]).slice(-40);
+	}
+	return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeTasks(raw: unknown): OsTask[] | undefined {
+	if (!Array.isArray(raw)) return undefined;
+	return (raw as OsTask[]).slice(-40).map((t) =>
+		// Tasks that were mid-flight during a reload/restart return cleanly to queued
+		t.status === "running" ? { ...t, status: "queued" as const } : t,
+	);
+}
+
+/**
+ * Single sanitizer shared across localStorage, disk `.observatory/state.json`,
+ * and manual JSON import. Preserves unbounded dynamic control-plane coords.
+ */
+export function sanitizePersistedWorkspace(
+	raw: unknown,
+): PersistedOsWorkspace | null {
+	if (!raw || typeof raw !== "object") return null;
+	const parsed = raw as Partial<PersistedOsWorkspace>;
+	if (
+		!Array.isArray(parsed.nodes) ||
+		parsed.nodes.length === 0 ||
+		!Array.isArray(parsed.edges)
+	) {
+		return null;
+	}
+	const cleanNodes: GraphNode[] = parsed.nodes
+		.filter((n) => n && !n.isGhost)
+		.map(sanitizePersistedNode);
+	if (cleanNodes.length === 0) return null;
+	const nodeIds = new Set(cleanNodes.map((n) => n.id));
+	const cleanEdges: GraphEdge[] = parsed.edges
+		.filter(
+			(e) =>
+				e && !e.isGhost && nodeIds.has(e.fromNode) && nodeIds.has(e.toNode),
+		)
+		.map((e) => ({ ...e, isGhost: false }));
+	const selectedId =
+		typeof parsed.selectedId === "string" && nodeIds.has(parsed.selectedId)
+			? parsed.selectedId
+			: null;
+
+	return {
+		version: 2,
+		savedAt:
+			typeof parsed.savedAt === "number" && Number.isFinite(parsed.savedAt)
+				? parsed.savedAt
+				: Date.now(),
+		nodes: cleanNodes,
+		edges: cleanEdges,
+		memories: Array.isArray(parsed.memories) ? parsed.memories : [],
+		intel: Array.isArray(parsed.intel) ? parsed.intel.slice(0, 60) : [],
+		tasks: sanitizeTasks(parsed.tasks),
+		chatByNode: sanitizeChatByNode(parsed.chatByNode, nodeIds),
+		selectedId,
+		incidents: Array.isArray(parsed.incidents)
+			? parsed.incidents.slice(-30)
+			: undefined,
+		storeBuffers: sanitizeStoreBuffers(parsed.storeBuffers, nodeIds),
+		cronLastRuns: sanitizeCronLastRuns(parsed.cronLastRuns, nodeIds),
+		sinkDeliveries: sanitizeSinkDeliveries(parsed.sinkDeliveries, nodeIds),
+		voiceSettings: parsed.voiceSettings,
+		voiceReplyEnabled: parsed.voiceReplyEnabled,
+		conversationMode: parsed.conversationMode,
+		micSource:
+			parsed.micSource === "glasses" || parsed.micSource === "device"
+				? parsed.micSource
+				: undefined,
+		sfxEnabled: parsed.sfxEnabled,
+		cinemaCam: parsed.cinemaCam,
+		idleEnabled: parsed.idleEnabled,
+		autoHealEnabled: parsed.autoHealEnabled,
+		idleIntervalSec: parsed.idleIntervalSec,
+		announceIdle: parsed.announceIdle,
+		runtimeRunning: parsed.runtimeRunning,
+		governanceMode: parsed.governanceMode,
+		allowDemoFallback: parsed.allowDemoFallback,
+	};
 }
 
 export function loadPersistedWorkspace(): PersistedOsWorkspace | null {
@@ -119,42 +222,8 @@ export function loadPersistedWorkspace(): PersistedOsWorkspace | null {
 		const raw = window.localStorage.getItem(STORAGE_KEY);
 		if (!raw) return null;
 		const parsed = JSON.parse(raw) as Partial<PersistedOsWorkspace>;
-		if (
-			parsed.version !== 2 ||
-			!Array.isArray(parsed.nodes) ||
-			parsed.nodes.length === 0 ||
-			!Array.isArray(parsed.edges)
-		) {
-			return null;
-		}
-		// Reset transient states and auto-heal any legacy/invalid component IDs or grid coords
-		const cleanNodes: GraphNode[] = parsed.nodes
-			.filter((n) => n && !n.isGhost)
-			.map(sanitizePersistedNode);
-		const nodeIds = new Set(cleanNodes.map((n) => n.id));
-		const cleanEdges: GraphEdge[] = parsed.edges
-			.filter(
-				(e) =>
-					e && !e.isGhost && nodeIds.has(e.fromNode) && nodeIds.has(e.toNode),
-			)
-			.map((e) => ({ ...e, isGhost: false }));
-		return {
-			version: 2,
-			savedAt: parsed.savedAt ?? Date.now(),
-			nodes: cleanNodes,
-			edges: cleanEdges,
-			memories: Array.isArray(parsed.memories) ? parsed.memories : [],
-			intel: Array.isArray(parsed.intel) ? parsed.intel.slice(0, 36) : [],
-			storeBuffers: sanitizeStoreBuffers(parsed.storeBuffers, nodeIds),
-			cronLastRuns: sanitizeCronLastRuns(parsed.cronLastRuns, nodeIds),
-			sinkDeliveries: sanitizeSinkDeliveries(parsed.sinkDeliveries, nodeIds),
-			voiceSettings: parsed.voiceSettings,
-			sfxEnabled: parsed.sfxEnabled,
-			cinemaCam: parsed.cinemaCam,
-			idleEnabled: parsed.idleEnabled,
-			autoHealEnabled: parsed.autoHealEnabled,
-			idleIntervalSec: parsed.idleIntervalSec,
-		};
+		if (parsed.version !== 2) return null;
+		return sanitizePersistedWorkspace(parsed);
 	} catch {
 		return null;
 	}
@@ -165,7 +234,20 @@ export function savePersistedWorkspace(ws: PersistedOsWorkspace): void {
 	try {
 		window.localStorage.setItem(STORAGE_KEY, JSON.stringify(ws));
 	} catch {
-		// Ignore quota errors
+		// Retry with lighter payload if localStorage quota is tight
+		try {
+			window.localStorage.setItem(
+				STORAGE_KEY,
+				JSON.stringify({
+					...ws,
+					intel: ws.intel.slice(0, 20),
+					storeBuffers: undefined,
+					chatByNode: undefined,
+				}),
+			);
+		} catch {
+			// Disk state (.observatory/state.json) remains the primary authoritative store
+		}
 	}
 }
 
@@ -186,40 +268,9 @@ export function parseImportedWorkspace(
 	rawJson: string,
 ): PersistedOsWorkspace | null {
 	try {
-		const parsed = JSON.parse(rawJson) as Partial<PersistedOsWorkspace>;
-		if (
-			!Array.isArray(parsed.nodes) ||
-			parsed.nodes.length === 0 ||
-			!Array.isArray(parsed.edges)
-		) {
-			return null;
-		}
-		const cleanNodes = parsed.nodes
-			.filter((n) => n && !n.isGhost)
-			.map(sanitizePersistedNode);
-		const nodeIds = new Set(cleanNodes.map((n) => n.id));
-		return {
-			version: 2,
-			savedAt: Date.now(),
-			nodes: cleanNodes,
-			edges: parsed.edges
-				.filter(
-					(e) =>
-						e && !e.isGhost && nodeIds.has(e.fromNode) && nodeIds.has(e.toNode),
-				)
-				.map((e) => ({ ...e, isGhost: false })),
-			memories: Array.isArray(parsed.memories) ? parsed.memories : [],
-			intel: Array.isArray(parsed.intel) ? parsed.intel.slice(0, 36) : [],
-			storeBuffers: sanitizeStoreBuffers(parsed.storeBuffers, nodeIds),
-			cronLastRuns: sanitizeCronLastRuns(parsed.cronLastRuns, nodeIds),
-			sinkDeliveries: sanitizeSinkDeliveries(parsed.sinkDeliveries, nodeIds),
-			voiceSettings: parsed.voiceSettings,
-			sfxEnabled: parsed.sfxEnabled,
-			cinemaCam: parsed.cinemaCam,
-			idleEnabled: parsed.idleEnabled,
-			autoHealEnabled: parsed.autoHealEnabled,
-			idleIntervalSec: parsed.idleIntervalSec,
-		};
+		const parsed = JSON.parse(rawJson);
+		const cleaned = sanitizePersistedWorkspace(parsed);
+		return cleaned ? { ...cleaned, savedAt: Date.now() } : null;
 	} catch {
 		return null;
 	}

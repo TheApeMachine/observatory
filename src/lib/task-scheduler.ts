@@ -139,8 +139,7 @@ export function createIdleArchitectDirective(
 	const globe = nodes.find(
 		(n) => !n.isGhost && n.specialKind === "world-globe",
 	);
-	const occupiedCount = nodes.filter((n) => !n.isGhost).length;
-	const hasRoom = occupiedCount <= 21;
+	const hasRoom = true; // Control plane expands automatically with no node limit
 
 	const memoryHint =
 		memories.length > 0

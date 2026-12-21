@@ -3,21 +3,31 @@ import type { GraphEdge, GraphNode } from "./graph-ir";
 function findFreeCell(
 	nodes: GraphNode[],
 	near?: [number, number],
-): [number, number] | null {
+): [number, number] {
 	const used = new Set(nodes.map((n) => `${n.grid[0]},${n.grid[1]}`));
-	const candidates: [number, number][] = [];
-	for (let gx = -2; gx <= 2; gx++) {
-		for (let gz = -2; gz <= 2; gz++) {
-			if (!used.has(`${gx},${gz}`)) candidates.push([gx, gz]);
-		}
+	const ax = Number.isFinite(near?.[0]) ? Math.round(near?.[0] ?? 0) : 0;
+	const az = Number.isFinite(near?.[1]) ? Math.round(near?.[1] ?? 0) : 0;
+	let maxAbs = 1;
+	for (const n of nodes) {
+		maxAbs = Math.max(maxAbs, Math.abs(n.grid[0]), Math.abs(n.grid[1]));
 	}
-	const ax = near?.[0] ?? 0;
-	const az = near?.[1] ?? 0;
-	candidates.sort(
-		(a, b) =>
-			Math.hypot(a[0] - ax, a[1] - az) - Math.hypot(b[0] - ax, b[1] - az),
-	);
-	return candidates[0] ?? null;
+	let half = Math.max(2, maxAbs + 1);
+	while (true) {
+		const candidates: [number, number][] = [];
+		for (let gx = -half; gx <= half; gx++) {
+			for (let gz = -half; gz <= half; gz++) {
+				if (!used.has(`${gx},${gz}`)) candidates.push([gx, gz]);
+			}
+		}
+		if (candidates.length > 0) {
+			candidates.sort(
+				(a, b) =>
+					Math.hypot(a[0] - ax, a[1] - az) - Math.hypot(b[0] - ax, b[1] - az),
+			);
+			return candidates[0];
+		}
+		half += 1;
+	}
 }
 
 /**
@@ -73,7 +83,7 @@ export function extractWorkflowBlueprint(
 				if (e.fromNode === id && !selectedIds.has(e.toNode)) queue.push(e.toNode);
 				if (e.toNode === id && !selectedIds.has(e.fromNode)) {
 					const src = nodeById.get(e.fromNode);
-					if (src && src.specialKind && PIPELINE_KINDS.has(src.specialKind)) {
+					if (src?.specialKind && PIPELINE_KINDS.has(src.specialKind)) {
 						queue.push(e.fromNode);
 					}
 				}
@@ -131,7 +141,7 @@ export function parseWorkflowBlueprint(
 
 /**
  * Stamps a reusable blueprint onto the live board with collision-free node IDs,
- * fresh edge IDs, and free 5x5 grid cells — leaving existing nodes untouched.
+ * fresh edge IDs, and free grid cells on the dynamically expanding control plane.
  */
 export function instantiateBlueprint(
 	blueprint: WorkflowBlueprint,

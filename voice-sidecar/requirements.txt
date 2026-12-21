@@ -1,14 +1,13 @@
-# Observatory Full-Duplex Voice + Kokoro TTS Sidecar (Apple M4 Max / MLX)
+# Observatory Collaborative Voice Engine Sidecar (Apple M4 Max / MLX)
 # Install with Python 3.12 via uv:
 #   uv venv --python 3.12 voice-sidecar/.venv
 #   uv pip install --python voice-sidecar/.venv/bin/python -r voice-sidecar/requirements.txt
 
-moshi-mlx>=0.3.0
 mlx>=0.26.0
 mlx-audio>=0.6.0
+parakeet-mlx>=0.3.0
 mlx-whisper>=0.4.0
-rustymimi>=0.4.0
-sentencepiece>=0.2.0
+onnxruntime>=1.19.0
 huggingface-hub>=0.28.0
 aiohttp>=3.11.0
 soundfile>=0.13.0

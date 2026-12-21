@@ -51,8 +51,7 @@ if (startVoice) {
 	const sidecar = join(ROOT, "voice-sidecar", "start.sh");
 	if (existsSync(sidecar)) {
 		startProc("voice-sidecar", "bash", [sidecar], {
-			MOSHI_QUANT: process.env.MOSHI_QUANT ?? "8",
-			MOSHI_PORT: process.env.MOSHI_PORT ?? "8765",
+			VOICE_PORT: process.env.VOICE_PORT ?? "8765",
 		});
 	}
 }

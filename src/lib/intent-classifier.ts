@@ -1,7 +1,6 @@
 /**
- * Parallel Intent Tap classifier: separates casual small-talk (handled
- * natively by full-duplex moshi_mlx) from actionable OS goals/commands
- * (injected directly into Biscuit's prompt pipeline).
+ * Parallel Intent Tap classifier: separates casual small-talk from actionable
+ * OS goals/commands (used as fallback when the voice sidecar is in standby mode).
  */
 
 export type UtteranceIntent = "chat" | "goal";

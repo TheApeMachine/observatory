@@ -61,7 +61,10 @@ import {
 	sharedProtocols,
 	swapIn,
 } from "../../lib/mockup-catalog";
-import { getNodePorts } from "../../lib/os-runtime";
+import {
+	computeBoardHalf,
+	getNodePorts,
+} from "../../lib/os-runtime";
 import {
 	buildReaderNodeModel,
 	type SpatialNodeBuiltModel,
@@ -526,9 +529,12 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		let moodTargetIntensity = 0.85;
 		scene.add(hemi, sun, rim, moodLight);
 
-		// 5x5 Interactive Architectural Build Plate + Sculpted Tabletop Pedestal
-		const PLATE_SPAN = (GRID_HALF * 2 + 1) * GRID_STEP + 1.4;
-		const floorGeo = new THREE.BoxGeometry(PLATE_SPAN, 0.28, PLATE_SPAN);
+		// Dynamically Expanding Architectural Control Plane + Sculpted Tabletop Pedestal
+		let currentGridHalf = GRID_HALF;
+		const computePlateSpan = (half: number) =>
+			(half * 2 + 1) * GRID_STEP + 1.4;
+		let PLATE_SPAN = computePlateSpan(currentGridHalf);
+		let floorGeo = new THREE.BoxGeometry(PLATE_SPAN, 0.28, PLATE_SPAN);
 		const floorMat = new THREE.MeshStandardMaterial({
 			color: 0x161b26,
 			roughness: 0.84,
@@ -539,7 +545,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		floorMesh.receiveShadow = true;
 		world.add(floorMesh);
 
-		const pedestalGeo = new THREE.BoxGeometry(
+		let pedestalGeo = new THREE.BoxGeometry(
 			PLATE_SPAN + 1.5,
 			0.44,
 			PLATE_SPAN + 1.5,
@@ -554,7 +560,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		pedestalMesh.receiveShadow = true;
 		world.add(pedestalMesh);
 
-		const rimGeo = new THREE.EdgesGeometry(
+		let rimGeo = new THREE.EdgesGeometry(
 			new THREE.BoxGeometry(PLATE_SPAN + 0.06, 0.29, PLATE_SPAN + 0.06),
 		);
 		const rimMat = new THREE.LineBasicMaterial({
@@ -567,7 +573,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		world.add(rimLine);
 
 		// Four crisp illuminated corner telemetry markers on the platform corners
-		const cornerHalf = PLATE_SPAN * 0.5 - 0.18;
 		const cornerBracketGeo = new THREE.BoxGeometry(0.95, 0.04, 0.09);
 		const cornerBracketMat = new THREE.MeshBasicMaterial({
 			color: 0x6384ff,
@@ -580,17 +585,30 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			[1, 1],
 			[-1, 1],
 		];
+		const cornerBars: Array<{
+			sx: number;
+			sz: number;
+			barX: THREE.Mesh;
+			barZ: THREE.Mesh;
+		}> = [];
+		const positionCornerBrackets = (span: number) => {
+			const cHalf = span * 0.5 - 0.18;
+			for (const b of cornerBars) {
+				b.barX.position.set(b.sx * (cHalf - 0.42), 0.015, b.sz * cHalf);
+				b.barZ.position.set(b.sx * cHalf, 0.015, b.sz * (cHalf - 0.42));
+			}
+		};
 		for (const [sx, sz] of cornerSigns) {
 			const barX = new THREE.Mesh(cornerBracketGeo, cornerBracketMat);
-			barX.position.set(sx * (cornerHalf - 0.42), 0.015, sz * cornerHalf);
 			const barZ = new THREE.Mesh(cornerBracketGeo, cornerBracketMat);
 			barZ.rotation.y = Math.PI / 2;
-			barZ.position.set(sx * cornerHalf, 0.015, sz * (cornerHalf - 0.42));
 			world.add(barX, barZ);
+			cornerBars.push({ sx, sz, barX, barZ });
 		}
+		positionCornerBrackets(PLATE_SPAN);
 
 		// Wide concentric orbital radar rings framing the floating diorama in spatial void
-		const radarRingAGeo = new THREE.RingGeometry(
+		let radarRingAGeo = new THREE.RingGeometry(
 			PLATE_SPAN * 0.75,
 			PLATE_SPAN * 0.754,
 			96,
@@ -606,7 +624,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		radarRingA.position.y = -0.45;
 		world.add(radarRingA);
 
-		const radarRingBGeo = new THREE.RingGeometry(
+		let radarRingBGeo = new THREE.RingGeometry(
 			PLATE_SPAN * 0.92,
 			PLATE_SPAN * 0.923,
 			128,
@@ -699,13 +717,21 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				config.plinth.size + 0.16,
 			),
 		);
-		for (let gx = -GRID_HALF; gx <= GRID_HALF; gx++) {
-			for (let gz = -GRID_HALF; gz <= GRID_HALF; gz++) {
-				const slotLine = new THREE.LineSegments(slotGeo, slotBorderMat);
-				slotLine.position.set(gx * GRID_STEP, 0.006, gz * GRID_STEP);
-				world.add(slotLine);
+		const slotsGroup = new THREE.Group();
+		world.add(slotsGroup);
+		const rebuildSlotGrid = (half: number) => {
+			while (slotsGroup.children.length > 0) {
+				slotsGroup.remove(slotsGroup.children[0]);
 			}
-		}
+			for (let gx = -half; gx <= half; gx++) {
+				for (let gz = -half; gz <= half; gz++) {
+					const slotLine = new THREE.LineSegments(slotGeo, slotBorderMat);
+					slotLine.position.set(gx * GRID_STEP, 0.006, gz * GRID_STEP);
+					slotsGroup.add(slotLine);
+				}
+			}
+		};
+		rebuildSlotGrid(currentGridHalf);
 
 		// Live 3D Placement / Move Ghost Reticle
 		const ghostGroup = new THREE.Group();
@@ -840,7 +866,87 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			duration: number;
 		}
 
-		const channelRouter = new ChannelRouter(GRID_HALF, GRID_STEP);
+		let channelRouter = new ChannelRouter(currentGridHalf, GRID_STEP);
+
+		const applyControlPlaneSize = (nextHalf: number, animate: boolean) => {
+			if (nextHalf === currentGridHalf) return;
+			const prevSpan = PLATE_SPAN;
+			currentGridHalf = nextHalf;
+			PLATE_SPAN = computePlateSpan(currentGridHalf);
+			channelRouter = new ChannelRouter(currentGridHalf, GRID_STEP);
+
+			const oldFloor = floorGeo;
+			floorGeo = new THREE.BoxGeometry(PLATE_SPAN, 0.28, PLATE_SPAN);
+			floorMesh.geometry = floorGeo;
+			oldFloor.dispose();
+
+			const oldPedestal = pedestalGeo;
+			pedestalGeo = new THREE.BoxGeometry(
+				PLATE_SPAN + 1.5,
+				0.44,
+				PLATE_SPAN + 1.5,
+			);
+			pedestalMesh.geometry = pedestalGeo;
+			oldPedestal.dispose();
+
+			const oldRim = rimGeo;
+			const tmpRimBox = new THREE.BoxGeometry(
+				PLATE_SPAN + 0.06,
+				0.29,
+				PLATE_SPAN + 0.06,
+			);
+			rimGeo = new THREE.EdgesGeometry(tmpRimBox);
+			tmpRimBox.dispose();
+			rimLine.geometry = rimGeo;
+			oldRim.dispose();
+
+			positionCornerBrackets(PLATE_SPAN);
+			rebuildSlotGrid(currentGridHalf);
+
+			const oldRingA = radarRingAGeo;
+			radarRingAGeo = new THREE.RingGeometry(
+				PLATE_SPAN * 0.75,
+				PLATE_SPAN * 0.754,
+				96,
+			);
+			radarRingA.geometry = radarRingAGeo;
+			oldRingA.dispose();
+
+			const oldRingB = radarRingBGeo;
+			radarRingBGeo = new THREE.RingGeometry(
+				PLATE_SPAN * 0.92,
+				PLATE_SPAN * 0.923,
+				128,
+			);
+			radarRingB.geometry = radarRingBGeo;
+			oldRingB.dispose();
+
+			controls.maxDistance = Math.max(48, PLATE_SPAN * 2.8);
+
+			const headTargetZ = -(currentGridHalf * GRID_STEP - 0.5);
+			const headTargetY = 5.1 + Math.max(0, currentGridHalf - 2) * 0.45;
+			if (animate && !reducedMotion) {
+				const startScale = prevSpan / PLATE_SPAN;
+				gsap.fromTo(
+					[floorMesh.scale, pedestalMesh.scale, rimLine.scale],
+					{ x: startScale, z: startScale },
+					{ x: 1, z: 1, duration: 0.65, ease: "power3.out" },
+				);
+				gsap.fromTo(
+					rimMat,
+					{ opacity: 0.95 },
+					{ opacity: 0.42, duration: 0.9, ease: "power2.out" },
+				);
+				gsap.to(masterHead.root.position, {
+					y: headTargetY,
+					z: headTargetZ,
+					duration: 0.75,
+					ease: "power2.out",
+				});
+			} else {
+				masterHead.root.position.set(0, headTargetY, headTargetZ);
+			}
+		};
 		let conduitRigs: ConduitRig[] = [];
 		const burstPackets: BurstPacket[] = [];
 		const activeBeams: ActiveBeam[] = [];
@@ -997,6 +1103,11 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 
 		const syncNodes = () => {
 			const list = allRenderNodes();
+			const requiredHalf = computeBoardHalf(list);
+			const sizeChanged = requiredHalf !== currentGridHalf;
+			if (sizeChanged) {
+				applyControlPlaneSize(requiredHalf, hasInitialSynced);
+			}
 			const liveIds = new Set(list.map((n) => n.id));
 			for (const [id, rig] of rigs.entries()) {
 				if (!liveIds.has(id)) {
@@ -1969,7 +2080,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			if (!raycaster.ray.intersectPlane(floorPlane, hitPt)) return null;
 			const gx = Math.round(hitPt.x / GRID_STEP);
 			const gz = Math.round(hitPt.z / GRID_STEP);
-			if (Math.abs(gx) > GRID_HALF || Math.abs(gz) > GRID_HALF) return null;
+			if (Math.abs(gx) > currentGridHalf || Math.abs(gz) > currentGridHalf)
+				return null;
 			return [gx, gz];
 		};
 
@@ -2104,7 +2216,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			if (snap) {
 				const targetRig = rigs.get(snap.ref.nodeId);
 				if (targetRig) {
-					const previewRouter = new ChannelRouter(GRID_HALF, GRID_STEP);
+					const previewRouter = new ChannelRouter(currentGridHalf, GRID_STEP);
 					previewCurve = previewRouter.route(
 						{
 							gx: originRig.node.grid[0],

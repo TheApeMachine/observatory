@@ -36,7 +36,7 @@ interface CommandBarProps {
 	voiceSupported: boolean;
 	/** "device" = Mac AudioWorklet / Web Speech mic, "glasses" = Even G2 mic. */
 	micSource: "device" | "glasses";
-	sidecarMode?: "disconnected" | "loading" | "moshi_mlx" | "standby" | "error";
+	sidecarMode?: "disconnected" | "loading" | "duplex_cascade" | "standby" | "error";
 	listening: boolean;
 	speaking: boolean;
 	voiceReplyEnabled: boolean;
@@ -184,7 +184,7 @@ export const CommandBar = (props: CommandBarProps) => {
 					disabled={
 						props.micSource === "device" &&
 						!props.voiceSupported &&
-						props.sidecarMode !== "moshi_mlx" &&
+						props.sidecarMode !== "duplex_cascade" &&
 						props.sidecarMode !== "standby" &&
 						props.sidecarMode !== "loading"
 					}
@@ -195,12 +195,12 @@ export const CommandBar = (props: CommandBarProps) => {
 					title={
 						props.micSource === "glasses"
 							? props.listening
-								? "Glasses mic streaming → moshi_mlx… click to stop (hotkey: V)"
-								: "Stream Even G2 glasses mic → moshi_mlx full-duplex (hotkey: V)"
-							: props.sidecarMode === "moshi_mlx"
+								? "Glasses mic streaming → Observatory Voice Engine… click to stop (hotkey: V)"
+								: "Stream Even G2 glasses mic → local collaborative voice (hotkey: V)"
+							: props.sidecarMode === "duplex_cascade"
 								? props.listening
-									? "Full-duplex moshi_mlx (8-bit) active — click to stop (hotkey: V)"
-									: "Start full-duplex voice conversation via local moshi_mlx 8-bit (hotkey: V)"
+									? "Collaborative voice (Parakeet v3 + Smart Turn + Qwen3-TTS) active — click to stop (hotkey: V)"
+									: "Start collaborative voice conversation via local MLX cascade (hotkey: V)"
 								: props.voiceSupported
 									? props.listening
 										? "Listening… click to stop (hotkey: V)"

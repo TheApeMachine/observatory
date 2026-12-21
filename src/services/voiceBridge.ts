@@ -1,11 +1,12 @@
 /**
- * SolidJS Full-Duplex Voice Bridge (`voiceBridge.ts`).
+ * SolidJS Collaborative Voice Bridge (`voiceBridge.ts`).
  *
  * Connects the pure SolidJS Observatory frontend to the local Python
- * `moshi_mlx` (8-bit) WebSocket sidecar (`ws://127.0.0.1:8765`) while
- * normalizing BOTH hot-swappable input sources to 24 kHz mono signed 16-bit
- * LE PCM:
- *   - "mac":     Browser AudioWorklet (`pcm-24k-processor`) on native mic
+ * `duplex_cascade` WebSocket sidecar (`ws://127.0.0.1:8765`: Parakeet v3 +
+ * Silero VAD + Smart Turn v3.2 + Qwen3-TTS/Kokoro + Two-Layer MTPLX Mind)
+ * while normalizing BOTH hot-swappable input sources to 24 kHz mono signed
+ * 16-bit LE PCM:
+ *   - "mac":     Browser AudioWorklet (`pcm-24k-processor`, 40ms frames)
  *   - "glasses": Even Realities G2 mic streamed live via the G2 LINK relay
  *                SSE endpoint (`/api/voice/stream`), resampled to 24 kHz PCM
  */
@@ -19,16 +20,23 @@ import {
 
 export type VoiceInputSource = "mac" | "glasses";
 
-export type SidecarMode = "disconnected" | "loading" | "moshi_mlx" | "standby" | "error";
+export type SidecarMode =
+	| "disconnected"
+	| "loading"
+	| "duplex_cascade"
+	| "standby"
+	| "error";
 
 export interface SidecarReadyEvent {
 	type: "ready";
 	mode: SidecarMode;
 	model: string;
-	quant: number;
 	sampleRate: number;
 	frameSize?: number;
-	sttTap?: string;
+	vad?: string;
+	smartTurn?: string;
+	asr?: string;
+	masterTts?: string;
 	detail?: string;
 }
 
@@ -38,15 +46,63 @@ export interface UserTranscriptEvent {
 	isFinal: boolean;
 	source: VoiceInputSource;
 	engine: string;
+	latencyMs?: number;
 	timestamp: number;
+}
+
+export interface VoiceLlmConfig {
+	baseUrl: string;
+	model: string;
+	apiKey?: string;
+	providerKind?: string;
+	apiSchema?: string;
+}
+
+export interface ObservatoryOsContext {
+	nodes: Array<{ id: string; label: string; kind: string; status: string }>;
+	edges: Array<{ from: string; to: string }>;
+	tasks: Array<{ id: string; title: string; status: string }>;
+	incidents: Array<{ id: string; title: string; severity?: string }>;
+	headlines: Array<{ title: string; source?: string }>;
+	memories: Array<{ key: string; value: string; category?: string }>;
+	selectedNode?: string | null;
+	governanceMode: "autonomous" | "approval";
+}
+
+export interface VoiceOsActionEvent {
+	turnId: number;
+	title: string;
+	goal: string;
+}
+
+export interface VoiceImplicitActionEvent {
+	mode: "execute" | "suggest";
+	title: string;
+	goal: string;
+	rationale: string;
+	confidence?: number;
+}
+
+export interface VoiceMemoryEntry {
+	id: string;
+	key: string;
+	value: string;
+	category: "preference" | "watch" | "fact" | "finding";
+	sourceAgent: string;
+	updatedAt: number;
 }
 
 export interface VoiceBridgeCallbacks {
 	onConnectionChange?: (connected: boolean, mode: SidecarMode, detail?: string) => void;
 	onLevel?: (level: number, source: VoiceInputSource) => void;
-	onAssistantToken?: (token: string) => void;
+	onAssistantToken?: (token: string, turnId?: number) => void;
+	onAssistantDone?: (text: string, turnId?: number) => void;
 	onUserTranscript?: (ev: UserTranscriptEvent) => void;
 	onSpeakingChange?: (speaking: boolean) => void;
+	onBargeIn?: (turnId?: number, heardRatio?: number) => void;
+	onOsAction?: (ev: VoiceOsActionEvent) => void;
+	onImplicitAction?: (ev: VoiceImplicitActionEvent) => void;
+	onImplicitMemories?: (entries: VoiceMemoryEntry[]) => void;
 	onError?: (message: string) => void;
 }
 
@@ -102,6 +158,10 @@ export class VoiceBridge {
 	private reconnectDelayMs = 1200;
 	private disposed = false;
 
+	// Cached configs re-sent automatically on WS reconnect
+	private cachedOsContext: ObservatoryOsContext | null = null;
+	private cachedLlmConfig: VoiceLlmConfig | null = null;
+
 	// Local Mac mic AudioWorklet capture
 	private captureCtx: AudioContext | null = null;
 	private mediaStream: MediaStream | null = null;
@@ -110,7 +170,7 @@ export class VoiceBridge {
 
 	// Even Realities G2 relay SSE live PCM stream
 	private g2EventSource: EventSource | null = null;
-	private speakingTimer: number | null = null;
+	private currentTtsTurnId = 0;
 	private lastSpeakingEmit = false;
 
 	constructor(mixer: ObservatoryAudioMixer, wsUrl = DEFAULT_SIDECAR_WS) {
@@ -120,6 +180,12 @@ export class VoiceBridge {
 			this.sendJson({ type: "duck", ducked });
 			// Mute STT tap while Kokoro alerts play over speakers so alerts aren't transcribed back!
 			this.sendJson({ type: "mute", muted: ducked });
+		});
+		this.mixer.setOnDuplexStateChange((st) => {
+			if (st.speaking !== this.lastSpeakingEmit) {
+				this.lastSpeakingEmit = st.speaking;
+				this.cb.onSpeakingChange?.(st.speaking);
+			}
 		});
 	}
 
@@ -166,13 +232,22 @@ export class VoiceBridge {
 					sampleRate: TARGET_SR,
 					format: "pcm_s16le",
 				});
-				this.cb.onConnectionChange?.(true, this.mode, "Connected to voice sidecar");
+				if (this.cachedLlmConfig) {
+					this.sendJson({ type: "llm_config", config: this.cachedLlmConfig });
+				}
+				if (this.cachedOsContext) {
+					this.sendJson({ type: "os_context", context: this.cachedOsContext });
+				}
+				this.cb.onConnectionChange?.(
+					true,
+					this.mode,
+					"Connected to voice sidecar",
+				);
 			};
 
 			ws.onmessage = (ev) => {
 				if (ev.data instanceof ArrayBuffer) {
 					this.mixer.enqueueDuplexPcm(ev.data, TARGET_SR);
-					this.markSpeakingPulse();
 					return;
 				}
 				if (typeof ev.data !== "string") return;
@@ -187,7 +262,11 @@ export class VoiceBridge {
 			ws.onclose = () => {
 				this.connected = false;
 				this.mode = "disconnected";
-				this.cb.onConnectionChange?.(false, "disconnected", "Voice sidecar offline");
+				this.cb.onConnectionChange?.(
+					false,
+					"disconnected",
+					"Voice sidecar offline",
+				);
 				this.scheduleReconnect();
 			};
 
@@ -219,7 +298,12 @@ export class VoiceBridge {
 		}
 		if (type === "status") {
 			const state = String(msg.state ?? "standby") as SidecarMode;
-			if (state === "loading" || state === "moshi_mlx" || state === "standby" || state === "error") {
+			if (
+				state === "loading" ||
+				state === "duplex_cascade" ||
+				state === "standby" ||
+				state === "error"
+			) {
 				this.mode = state;
 			}
 			this.cb.onConnectionChange?.(
@@ -229,30 +313,76 @@ export class VoiceBridge {
 			);
 			return;
 		}
+		if (type === "tts_start") {
+			this.currentTtsTurnId = Number(msg.turnId ?? 0);
+			if (!this.lastSpeakingEmit) {
+				this.lastSpeakingEmit = true;
+				this.cb.onSpeakingChange?.(true);
+			}
+			return;
+		}
+		if (type === "tts_end") {
+			this.mixer.markDuplexEndOfStream();
+			return;
+		}
+		if (type === "barge_in_ack") {
+			const turnId = Number(msg.turnId ?? this.currentTtsTurnId);
+			const playedMs = this.mixer.clearDuplexPlayback();
+			this.sendJson({ type: "playback_heard", turnId, playedMs });
+			if (this.lastSpeakingEmit) {
+				this.lastSpeakingEmit = false;
+				this.cb.onSpeakingChange?.(false);
+			}
+			this.cb.onBargeIn?.(
+				turnId,
+				typeof msg.heardRatio === "number" ? msg.heardRatio : undefined,
+			);
+			return;
+		}
 		if (type === "assistant_token" && typeof msg.text === "string") {
-			this.cb.onAssistantToken?.(msg.text);
+			this.cb.onAssistantToken?.(
+				msg.text,
+				typeof msg.turnId === "number" ? msg.turnId : undefined,
+			);
+			return;
+		}
+		if (type === "assistant_done" && typeof msg.text === "string") {
+			this.cb.onAssistantDone?.(
+				msg.text,
+				typeof msg.turnId === "number" ? msg.turnId : undefined,
+			);
 			return;
 		}
 		if (type === "user_transcript" && typeof msg.text === "string") {
 			this.cb.onUserTranscript?.(msg as unknown as UserTranscriptEvent);
 			return;
 		}
+		if (type === "os_action" && typeof msg.goal === "string") {
+			this.cb.onOsAction?.({
+				turnId: Number(msg.turnId ?? 0),
+				title: String(msg.title ?? msg.goal.slice(0, 40)),
+				goal: msg.goal,
+			});
+			return;
+		}
+		if (type === "os_implicit_action" && typeof msg.goal === "string") {
+			this.cb.onImplicitAction?.({
+				mode: msg.mode === "execute" ? "execute" : "suggest",
+				title: String(msg.title ?? msg.goal.slice(0, 40)),
+				goal: msg.goal,
+				rationale: String(msg.rationale ?? ""),
+				confidence: typeof msg.confidence === "number" ? msg.confidence : undefined,
+			});
+			return;
+		}
+		if (type === "os_memory" && Array.isArray(msg.entries)) {
+			this.cb.onImplicitMemories?.(msg.entries as VoiceMemoryEntry[]);
+			return;
+		}
 		if (type === "g2_level" && typeof msg.level === "number") {
 			this.mixer.setMicLevel(msg.level);
 			this.cb.onLevel?.(msg.level, "glasses");
 		}
-	}
-
-	private markSpeakingPulse(): void {
-		if (!this.lastSpeakingEmit) {
-			this.lastSpeakingEmit = true;
-			this.cb.onSpeakingChange?.(true);
-		}
-		if (this.speakingTimer !== null) window.clearTimeout(this.speakingTimer);
-		this.speakingTimer = window.setTimeout(() => {
-			this.lastSpeakingEmit = false;
-			this.cb.onSpeakingChange?.(false);
-		}, 280);
 	}
 
 	private sendJson(obj: Record<string, unknown>): void {
@@ -266,6 +396,23 @@ export class VoiceBridge {
 		if (this.ws && this.ws.readyState === WebSocket.OPEN) {
 			this.ws.send(buf);
 		}
+	}
+
+	/** Push sanitized live workspace context (cached & re-sent on reconnect). */
+	sendOsContext(context: ObservatoryOsContext): void {
+		this.cachedOsContext = context;
+		this.sendJson({ type: "os_context", context });
+	}
+
+	/** Push primary LLM server config (e.g. MTPLX Qwen 4 35B-A3B). */
+	sendLlmConfig(config: VoiceLlmConfig): void {
+		this.cachedLlmConfig = config;
+		this.sendJson({ type: "llm_config", config });
+	}
+
+	/** Push live OS event so Master Core knows about task completions & heals. */
+	sendOsEvent(ev: { kind: string; summary: string; nodeId?: string }): void {
+		this.sendJson({ type: "os_event", ...ev });
 	}
 
 	/** Hot-swap between Local Mac Mic (AudioWorklet) and Even Realities G2 Mic. */
@@ -293,6 +440,7 @@ export class VoiceBridge {
 		this.active = true;
 
 		if (this.inputSource === "glasses") {
+			await this.mixer.ensurePlaybackWorklet();
 			return this.startGlassesStream();
 		}
 		return this.startMacWorklet();
@@ -307,8 +455,15 @@ export class VoiceBridge {
 	}
 
 	bargeIn(): void {
-		this.mixer.clearDuplexPlayback();
+		const playedMs = this.mixer.clearDuplexPlayback();
 		this.mixer.stopAlerts();
+		if (playedMs > 0) {
+			this.sendJson({
+				type: "playback_heard",
+				turnId: this.currentTtsTurnId,
+				playedMs,
+			});
+		}
 		this.sendJson({ type: "barge_in" });
 		if (this.lastSpeakingEmit) {
 			this.lastSpeakingEmit = false;
@@ -330,6 +485,7 @@ export class VoiceBridge {
 			return { ok: false, error: "Microphone API unavailable in this browser." };
 		}
 		try {
+			await this.mixer.ensurePlaybackWorklet();
 			const stream = await navigator.mediaDevices.getUserMedia({
 				audio: {
 					echoCancellation: true,
@@ -344,14 +500,21 @@ export class VoiceBridge {
 				window.AudioContext ??
 				(window as unknown as { webkitAudioContext?: typeof AudioContext })
 					.webkitAudioContext;
-			const ctx = new Ctor();
+			let ctx: AudioContext;
+			try {
+				ctx = new Ctor({ sampleRate: TARGET_SR });
+			} catch {
+				ctx = new Ctor();
+			}
 			this.captureCtx = ctx;
 			if (ctx.state === "suspended") await ctx.resume();
 
 			await ctx.audioWorklet.addModule("/audio/pcm-processor.worklet.js");
 			const source = ctx.createMediaStreamSource(stream);
 			const node = new AudioWorkletNode(ctx, "pcm-24k-processor");
-			node.port.onmessage = (ev: MessageEvent<{ pcm: ArrayBuffer; level: number }>) => {
+			node.port.onmessage = (
+				ev: MessageEvent<{ pcm: ArrayBuffer; level: number }>,
+			) => {
 				if (!this.active || this.inputSource !== "mac") return;
 				const { pcm, level } = ev.data;
 				this.mixer.setMicLevel(level);
@@ -474,10 +637,6 @@ export class VoiceBridge {
 		if (this.reconnectTimer !== null) {
 			window.clearTimeout(this.reconnectTimer);
 			this.reconnectTimer = null;
-		}
-		if (this.speakingTimer !== null) {
-			window.clearTimeout(this.speakingTimer);
-			this.speakingTimer = null;
 		}
 		this.stopMacWorklet();
 		this.closeG2EventSource();

@@ -5,7 +5,9 @@
  * All spoken sub-agent & autonomous alert audio routes through `alertGain`
  * (fed by local Kokoro-82M `mlx-audio` via `POST http://127.0.0.1:8765/tts`
  * or an explicitly configured neural TTS endpoint), while Master OS
- * full-duplex `moshi_mlx` (8-bit) audio routes through `duplexGain`.
+ * `duplex_cascade` (Qwen3-TTS / Kokoro) streaming audio routes through a
+ * dedicated `pcm-24k-playback-processor` AudioWorklet ring buffer into
+ * `duplexGain` for silky-smooth, zero-chop playback.
  *
  * Both buses feed real-time multi-band FFT analysers driving the Floating
  * Master OS Head's 52 ARKit blendshapes.
@@ -15,7 +17,7 @@ import { toSpokenText } from "./graph-ir";
 
 export const DEFAULT_LOCAL_TTS_URL = "http://127.0.0.1:8765/tts";
 
-/** Distinct Kokoro-82M presets per sub-agent/role (distinct from Master OS moshiko-mlx-q8). */
+/** Distinct Kokoro-82M presets per sub-agent/role (distinct from Master OS voice). */
 export const KOKORO_ROLE_PRESETS: Record<string, string> = {
 	biscuit: "am_adam", // Graph Builder — warm energetic male engineer
 	"graph-builder": "am_adam",
@@ -64,6 +66,12 @@ export interface LipSyncMetrics {
 	micLevel: number;
 }
 
+export interface DuplexPlaybackState {
+	speaking: boolean;
+	bufferedMs: number;
+	playedMs: number;
+}
+
 export class ObservatoryAudioMixer {
 	private ctx: AudioContext | null = null;
 	private masterGain: GainNode | null = null;
@@ -72,8 +80,16 @@ export class ObservatoryAudioMixer {
 	private alertGain: GainNode | null = null;
 	private alertAnalyser: AnalyserNode | null = null;
 
-	private duplexNextTime = 0;
-	private activeDuplexSources = new Set<AudioBufferSourceNode>();
+	// Zero-chop AudioWorklet ring-buffer playback node
+	private playbackNode: AudioWorkletNode | null = null;
+	private workletLoading: Promise<AudioWorkletNode | null> | null = null;
+	private earlyPcmQueue: ArrayBuffer[] = [];
+	private earlyEosPending = false;
+	private duplexSpeaking = false;
+	private duplexBufferedMs = 0;
+	private duplexPlayedMs = 0;
+	private onDuplexStateChange?: (state: DuplexPlaybackState) => void;
+
 	private activeAlertSource: AudioBufferSourceNode | null = null;
 	private activeAlertAudio: HTMLAudioElement | null = null;
 	private alertQueueCount = 0;
@@ -88,12 +104,20 @@ export class ObservatoryAudioMixer {
 	private smoothMid = 0;
 	private smoothHigh = 0;
 
-	constructor(opts?: { onDuckChange?: (ducked: boolean) => void }) {
+	constructor(opts?: {
+		onDuckChange?: (ducked: boolean) => void;
+		onDuplexStateChange?: (state: DuplexPlaybackState) => void;
+	}) {
 		this.onDuckChange = opts?.onDuckChange;
+		this.onDuplexStateChange = opts?.onDuplexStateChange;
 	}
 
 	setOnDuckChange(cb?: (ducked: boolean) => void) {
 		this.onDuckChange = cb;
+	}
+
+	setOnDuplexStateChange(cb?: (state: DuplexPlaybackState) => void) {
+		this.onDuplexStateChange = cb;
 	}
 
 	setMicLevel(level: number) {
@@ -105,11 +129,15 @@ export class ObservatoryAudioMixer {
 	}
 
 	get isDuplexSpeaking(): boolean {
-		return this.activeDuplexSources.size > 0;
+		return this.duplexSpeaking || this.duplexBufferedMs > 0;
 	}
 
 	get isAlertSpeaking(): boolean {
 		return this.alertQueueCount > 0;
+	}
+
+	getLastPlayedMs(): number {
+		return this.duplexPlayedMs;
 	}
 
 	private ensureGraph(): AudioContext | null {
@@ -155,58 +183,112 @@ export class ObservatoryAudioMixer {
 	}
 
 	/**
-	 * Schedule a raw 24 kHz mono signed 16-bit LE PCM chunk from moshi_mlx
-	 * onto the duplex bus with tight jitter buffering.
+	 * Idempotently load and connect `pcm-24k-playback-processor` AudioWorklet.
+	 * Any PCM chunks enqueued before initialization finishes are flushed in order.
 	 */
-	enqueueDuplexPcm(pcmBuffer: ArrayBuffer, sampleRate = 24000): void {
+	async ensurePlaybackWorklet(): Promise<AudioWorkletNode | null> {
+		if (this.playbackNode) return this.playbackNode;
+		if (this.workletLoading) return this.workletLoading;
 		const ctx = this.ensureGraph();
-		if (!ctx || !this.duplexGain) return;
-		if (this.ducked) return;
+		if (!ctx || !this.duplexGain || !ctx.audioWorklet) return null;
 
-		const int16 = new Int16Array(pcmBuffer);
-		if (int16.length === 0) return;
+		this.workletLoading = (async () => {
+			try {
+				await ctx.audioWorklet.addModule("/audio/pcm-playback.worklet.js");
+				const node = new AudioWorkletNode(ctx, "pcm-24k-playback-processor", {
+					numberOfInputs: 0,
+					numberOfOutputs: 1,
+					outputChannelCount: [1],
+				});
+				node.port.onmessage = (
+					ev: MessageEvent<{
+						type?: string;
+						speaking?: boolean;
+						bufferedMs?: number;
+						playedMs?: number;
+					}>,
+				) => {
+					const data = ev.data;
+					if (!data || data.type !== "state") return;
+					const nextSpeaking = Boolean(data.speaking);
+					this.duplexSpeaking = nextSpeaking;
+					this.duplexBufferedMs = Number(data.bufferedMs ?? 0);
+					this.duplexPlayedMs = Number(data.playedMs ?? 0);
+					this.onDuplexStateChange?.({
+						speaking: nextSpeaking,
+						bufferedMs: this.duplexBufferedMs,
+						playedMs: this.duplexPlayedMs,
+					});
+				};
+				node.connect(this.duplexGain as GainNode);
+				this.playbackNode = node;
 
-		const audioBuf = ctx.createBuffer(1, int16.length, sampleRate);
-		const channel = audioBuf.getChannelData(0);
-		for (let i = 0; i < int16.length; i++) {
-			channel[i] = int16[i] / 32768.0;
-		}
+				// Flush any early chunks queued during worklet startup
+				if (this.earlyPcmQueue.length > 0) {
+					const queued = this.earlyPcmQueue;
+					this.earlyPcmQueue = [];
+					for (const buf of queued) {
+						node.port.postMessage({ type: "pcm", samples: buf }, [buf]);
+					}
+				}
+				if (this.earlyEosPending) {
+					this.earlyEosPending = false;
+					node.port.postMessage({ type: "eos" });
+				}
+				return node;
+			} catch {
+				return null;
+			} finally {
+				this.workletLoading = null;
+			}
+		})();
 
-		const src = ctx.createBufferSource();
-		src.buffer = audioBuf;
-		src.connect(this.duplexGain);
-
-		const now = ctx.currentTime;
-		const minLead = 0.04;
-		if (this.duplexNextTime < now + 0.005) {
-			this.duplexNextTime = now + minLead;
-		}
-		if (this.duplexNextTime - now > 0.6) {
-			this.duplexNextTime = now + minLead;
-		}
-
-		src.start(this.duplexNextTime);
-		this.duplexNextTime += audioBuf.duration;
-		this.activeDuplexSources.add(src);
-		src.onended = () => {
-			this.activeDuplexSources.delete(src);
-		};
+		return this.workletLoading;
 	}
 
-	/** Immediate barge-in cut of Moshi playback queue. */
-	clearDuplexPlayback(): void {
-		for (const src of this.activeDuplexSources) {
-			try {
-				src.stop();
-				src.disconnect();
-			} catch {
-				// ignore already-stopped sources
-			}
+	/**
+	 * Queue a raw 24 kHz mono signed 16-bit LE PCM chunk onto the ring-buffer
+	 * playback AudioWorklet (handles 44.1/48 kHz resampling + 120ms cushion).
+	 */
+	enqueueDuplexPcm(pcmBuffer: ArrayBuffer, _sampleRate = 24000): void {
+		if (this.ducked || pcmBuffer.byteLength === 0) return;
+		this.ensureGraph();
+		const copy = pcmBuffer.slice(0);
+		if (this.playbackNode) {
+			this.playbackNode.port.postMessage({ type: "pcm", samples: copy }, [copy]);
+			return;
 		}
-		this.activeDuplexSources.clear();
-		if (this.ctx) {
-			this.duplexNextTime = this.ctx.currentTime;
+		this.earlyPcmQueue.push(copy);
+		if (this.earlyPcmQueue.length > 160) {
+			this.earlyPcmQueue.shift();
 		}
+		void this.ensurePlaybackWorklet();
+	}
+
+	/** Signal end-of-stream so short replies (<120ms) play immediately. */
+	markDuplexEndOfStream(): void {
+		if (this.playbackNode) {
+			this.playbackNode.port.postMessage({ type: "eos" });
+			return;
+		}
+		this.earlyEosPending = true;
+	}
+
+	/**
+	 * Immediate glitch-free barge-in flush (6ms fade-out inside worklet).
+	 * Returns approximately how many ms of the current turn were played.
+	 */
+	clearDuplexPlayback(): number {
+		const playedMs = this.duplexPlayedMs;
+		this.earlyPcmQueue = [];
+		this.earlyEosPending = false;
+		if (this.playbackNode) {
+			this.playbackNode.port.postMessage({ type: "flush" });
+		}
+		this.duplexSpeaking = false;
+		this.duplexBufferedMs = 0;
+		this.duplexPlayedMs = 0;
+		return playedMs;
 	}
 
 	private setDuckState(next: boolean) {
@@ -380,6 +462,7 @@ export class ObservatoryAudioMixer {
 	 */
 	getLipSyncMetrics(): LipSyncMetrics {
 		const alertActive = this.alertQueueCount > 0;
+		const duplexActive = this.duplexSpeaking;
 		const analyser = alertActive ? this.alertAnalyser : this.duplexAnalyser;
 		const ctx = this.ctx;
 
@@ -388,7 +471,7 @@ export class ObservatoryAudioMixer {
 		let rawMid = 0;
 		let rawHigh = 0;
 
-		if (analyser && ctx && (this.activeDuplexSources.size > 0 || alertActive)) {
+		if (analyser && ctx && (duplexActive || alertActive)) {
 			analyser.getFloatTimeDomainData(this.timeBuf);
 			let sumSq = 0;
 			for (let i = 0; i < this.timeBuf.length; i++) {
@@ -442,8 +525,7 @@ export class ObservatoryAudioMixer {
 			low: this.smoothLow,
 			mid: this.smoothMid,
 			high: this.smoothHigh,
-			speaking:
-				this.activeDuplexSources.size > 0 || alertActive || this.smoothRms > 0.04,
+			speaking: duplexActive || alertActive || this.smoothRms > 0.04,
 			alertSpeaking: alertActive,
 			micLevel: this.micLevel,
 		};
@@ -452,6 +534,15 @@ export class ObservatoryAudioMixer {
 	dispose(): void {
 		this.clearDuplexPlayback();
 		this.stopAlerts();
+		if (this.playbackNode) {
+			try {
+				this.playbackNode.port.onmessage = null;
+				this.playbackNode.disconnect();
+			} catch {
+				// ignore
+			}
+			this.playbackNode = null;
+		}
 		if (this.ctx) {
 			void this.ctx.close().catch(() => {});
 			this.ctx = null;

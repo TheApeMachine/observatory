@@ -1,20 +1,24 @@
 /**
  * AudioWorkletProcessor that captures native browser microphone audio
- * (typically 48 kHz or 44.1 kHz Float32) and downsamples it to 24 kHz mono
- * signed 16-bit LE PCM frames (1920 samples = 80 ms, matching Kyutai Mimi).
+ * (typically 48 kHz or 44.1 kHz Float32), applies a one-pole anti-alias
+ * low-pass filter, carries `prevSample` seamlessly across 128-sample Web Audio
+ * render blocks, and downsamples to 24 kHz mono signed 16-bit LE PCM frames
+ * (960 samples = 40 ms) for crisp VAD, Smart Turn v3.2, and barge-in response.
  */
 class Pcm24kProcessor extends AudioWorkletProcessor {
 	constructor() {
 		super();
 		this.targetRate = 24000;
-		this.frameSize = 1920; // 80 ms @ 24 kHz
+		this.frameSize = 960; // 40 ms @ 24 kHz
 		this.outBuf = new Int16Array(this.frameSize);
 		this.outIdx = 0;
 		this.phase = 0;
 		this.lpState = 0;
+		this.prevSample = 0;
+		this.filtered = new Float32Array(128);
 		this.sumSq = 0;
 		this.rmsCount = 0;
-		// Simple one-pole low-pass cutoff near Nyquist of 24 kHz (~10.5 kHz)
+		// One-pole low-pass cutoff below 24 kHz Nyquist (~10.5 kHz)
 		const dt = 1 / sampleRate;
 		const rc = 1 / (2 * Math.PI * 10500);
 		this.lpAlpha = Math.min(1, dt / (rc + dt));
@@ -24,22 +28,37 @@ class Pcm24kProcessor extends AudioWorkletProcessor {
 		const input = inputs[0];
 		if (!input || !input[0] || input[0].length === 0) return true;
 		const ch = input[0];
+		const len = ch.length;
 		const ratio = sampleRate / this.targetRate;
 
-		for (let i = 0; i < ch.length; i++) {
-			const s = ch[i];
-			this.lpState += this.lpAlpha * (s - this.lpState);
+		if (this.filtered.length < len) {
+			this.filtered = new Float32Array(len);
 		}
+		const filt = this.filtered;
+		const alpha = this.lpAlpha;
+		let lp = this.lpState;
+		for (let i = 0; i < len; i++) {
+			lp += alpha * (ch[i] - lp);
+			filt[i] = lp;
+		}
+		this.lpState = lp;
 
-		// Linear resampling with filtered stream buffer
+		// Linear resampling across block boundaries using `this.prevSample`
+		// virtual index -1 maps to `this.prevSample`.
 		let pos = this.phase;
-		while (pos < ch.length) {
-			const idx = Math.floor(pos);
-			const frac = pos - idx;
-			const a = ch[idx] ?? 0;
-			const b = ch[Math.min(idx + 1, ch.length - 1)] ?? a;
-			const val = a + (b - a) * frac;
-			const clamped = Math.max(-1, Math.min(1, val));
+		while (pos < len) {
+			let val;
+			if (pos < 0) {
+				const frac = pos + 1; // in [0, 1)
+				val = this.prevSample + (filt[0] - this.prevSample) * frac;
+			} else {
+				const idx = Math.floor(pos);
+				const frac = pos - idx;
+				const a = filt[idx];
+				const b = idx + 1 < len ? filt[idx + 1] : a;
+				val = a + (b - a) * frac;
+			}
+			const clamped = val < -1 ? -1 : val > 1 ? 1 : val;
 
 			this.outBuf[this.outIdx++] =
 				clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
@@ -57,7 +76,9 @@ class Pcm24kProcessor extends AudioWorkletProcessor {
 			}
 			pos += ratio;
 		}
-		this.phase = pos - ch.length;
+
+		this.prevSample = filt[len - 1];
+		this.phase = pos - len;
 		return true;
 	}
 }

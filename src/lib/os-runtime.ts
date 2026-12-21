@@ -44,7 +44,24 @@ import {
 	parseWorkflowBlueprint,
 } from "./workflow-blueprint";
 
-export const BOARD_GRID_HALF = 2; // 5x5 board: [-2..2] x [-2..2]
+export const BOARD_GRID_HALF = 2; // Initial minimum 5x5 control plane: [-2..2] x [-2..2]
+
+/**
+ * Computes the required dynamic control-plane half-span so the build plate
+ * grows automatically whenever any node reaches an outer edge (no upper limit).
+ */
+export function computeBoardHalf(
+	nodes: ReadonlyArray<{ grid: readonly [number, number] }>,
+): number {
+	let maxAbs = BOARD_GRID_HALF - 1;
+	for (const n of nodes) {
+		const ax = Number.isFinite(n.grid?.[0]) ? Math.abs(Math.round(n.grid[0])) : 0;
+		const az = Number.isFinite(n.grid?.[1]) ? Math.abs(Math.round(n.grid[1])) : 0;
+		if (ax > maxAbs) maxAbs = ax;
+		if (az > maxAbs) maxAbs = az;
+	}
+	return Math.max(BOARD_GRID_HALF, maxAbs + 1);
+}
 
 const AIRCRAFT_SEEDS = [
 	{ callsign: "ANA847", alt: 9400, speed: 465, type: "B789" },
@@ -220,26 +237,33 @@ export function createStarterEdges(): GraphEdge[] {
 }
 
 /**
- * Finds an uncluttered empty grid cell near an optional anchor cell.
+ * Finds an uncluttered empty grid cell near an optional anchor cell,
+ * expanding outward indefinitely as the control plane grows.
  */
 export function findSmartGridCell(
 	nodes: GraphNode[],
 	near?: [number, number],
-): [number, number] | null {
+): [number, number] {
 	const used = new Set(nodes.map((n) => `${n.grid[0]},${n.grid[1]}`));
-	const candidates: [number, number][] = [];
-	for (let gx = -BOARD_GRID_HALF; gx <= BOARD_GRID_HALF; gx++) {
-		for (let gz = -BOARD_GRID_HALF; gz <= BOARD_GRID_HALF; gz++) {
-			if (!used.has(`${gx},${gz}`)) candidates.push([gx, gz]);
+	const ax = Number.isFinite(near?.[0]) ? Math.round(near?.[0] ?? 0) : 0;
+	const az = Number.isFinite(near?.[1]) ? Math.round(near?.[1] ?? 0) : 0;
+	let half = computeBoardHalf(nodes);
+	while (true) {
+		const candidates: [number, number][] = [];
+		for (let gx = -half; gx <= half; gx++) {
+			for (let gz = -half; gz <= half; gz++) {
+				if (!used.has(`${gx},${gz}`)) candidates.push([gx, gz]);
+			}
 		}
+		if (candidates.length > 0) {
+			candidates.sort(
+				(a, b) =>
+					Math.hypot(a[0] - ax, a[1] - az) - Math.hypot(b[0] - ax, b[1] - az),
+			);
+			return candidates[0];
+		}
+		half += 1;
 	}
-	const ax = near?.[0] ?? 0;
-	const az = near?.[1] ?? 0;
-	candidates.sort(
-		(a, b) =>
-			Math.hypot(a[0] - ax, a[1] - az) - Math.hypot(b[0] - ax, b[1] - az),
-	);
-	return candidates[0] ?? null;
 }
 
 /**
@@ -438,19 +462,13 @@ export function materializeAgentToolCalls(
 				typeof args.gridZ === "number" &&
 				Number.isFinite(args.gridZ)
 			) {
-				const gx = Math.max(-2, Math.min(2, Math.round(args.gridX)));
-				const gz = Math.max(-2, Math.min(2, Math.round(args.gridZ)));
+				const gx = Math.round(args.gridX);
+				const gz = Math.round(args.gridZ);
 				if (!virtualNodes.some((n) => n.grid[0] === gx && n.grid[1] === gz)) {
 					cell = [gx, gz];
 				}
 			}
 			if (!cell) cell = findSmartGridCell(virtualNodes, proposerNode.grid);
-			if (!cell) {
-				console.warn(
-					`[Observatory] Board full (25/25) — could not spawn node "${id}"`,
-				);
-				return;
-			}
 
 			const regionPreset =
 				(args.regionPreset as NodeConfig["regionPreset"]) ??

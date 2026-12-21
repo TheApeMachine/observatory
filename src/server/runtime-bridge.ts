@@ -389,21 +389,30 @@ function truncateText(text: string, maxLen = 4000): string {
 function findVirtualFreeCell(
 	nodes: GraphNodeSnapshot[],
 	near: [number, number] = [0, 0],
-): [number, number] | null {
+): [number, number] {
 	const occ = new Set(nodes.map((n) => `${n.grid[0]},${n.grid[1]}`));
-	const candidates: [number, number][] = [];
-	for (let gx = -2; gx <= 2; gx++) {
-		for (let gz = -2; gz <= 2; gz++) {
-			if (!occ.has(`${gx},${gz}`)) candidates.push([gx, gz]);
-		}
+	let maxAbs = 1;
+	for (const n of nodes) {
+		maxAbs = Math.max(maxAbs, Math.abs(n.grid[0]), Math.abs(n.grid[1]));
 	}
-	if (candidates.length === 0) return null;
-	candidates.sort(
-		(a, b) =>
-			Math.hypot(a[0] - near[0], a[1] - near[1]) -
-			Math.hypot(b[0] - near[0], b[1] - near[1]),
-	);
-	return candidates[0];
+	let half = Math.max(2, maxAbs + 1);
+	while (true) {
+		const candidates: [number, number][] = [];
+		for (let gx = -half; gx <= half; gx++) {
+			for (let gz = -half; gz <= half; gz++) {
+				if (!occ.has(`${gx},${gz}`)) candidates.push([gx, gz]);
+			}
+		}
+		if (candidates.length > 0) {
+			candidates.sort(
+				(a, b) =>
+					Math.hypot(a[0] - near[0], a[1] - near[1]) -
+					Math.hypot(b[0] - near[0], b[1] - near[1]),
+			);
+			return candidates[0];
+		}
+		half += 1;
+	}
 }
 
 function buildResponsesToolSet(
@@ -418,7 +427,7 @@ function buildResponsesToolSet(
 			type: "function",
 			name: "os_inspect_graph",
 			description:
-				"Inspect the live Observatory 3D board topology: returns all active nodes (IDs, grid coordinates, models, statuses), occupied/free 5x5 grid cells, and routed 3D cables.",
+				"Inspect the live Observatory 3D board topology: returns all active nodes (IDs, grid coordinates, models, statuses), current dynamic control-plane span and free cells (auto-expands as nodes reach edges — no limit), and routed 3D cables.",
 			parameters: {
 				type: "object",
 				properties: {},
@@ -817,7 +826,7 @@ function buildResponsesToolSet(
 				type: "function",
 				name: "os_spawn_node",
 				description:
-					"Spawn a new 3D node onto the Observatory 5x5 build plate. Use generic composable pipeline primitives for ANY domain: 'cron-trigger' (explicit periodic pulse trigger), 'http-source' (polls any JSON/GeoJSON/RSS/Atom/text URL), 'data-transform' (wrangles/filters/maps raw API payloads via extractPath/fieldMapJson/filterExpr/transformCode), 'llm-transform' (AI Wrangler that pipes records through the connected LLM using promptTemplate to summarize/classify/score/geolocate), 'condition-router' (branches records to port 0 Matched vs port 1 Else via matchExpr), 'data-store' (deduplicates & accumulates records), 'intel-reader-display' (3D Holo Display screen), 'audio-output' (Audio / Voice Sink), 'http-sink' (outbound POST/PUT/PATCH webhook/action sink), 'world-globe' (3D Earth plotting any lat/lng records), 'local-llm-provider', 'local-agent-bridge', 'adsb-aviation-stream', 'ais-marine-stream', or 'os-architect'.",
+					"Spawn a new 3D node onto the Observatory dynamically expanding build plate (no node or grid limit — the control plane grows automatically when edges are reached). Use generic composable pipeline primitives for ANY domain: 'cron-trigger' (explicit periodic pulse trigger), 'http-source' (polls any JSON/GeoJSON/RSS/Atom/text URL), 'data-transform' (wrangles/filters/maps raw API payloads via extractPath/fieldMapJson/filterExpr/transformCode), 'llm-transform' (AI Wrangler that pipes records through the connected LLM using promptTemplate to summarize/classify/score/geolocate), 'condition-router' (branches records to port 0 Matched vs port 1 Else via matchExpr), 'data-store' (deduplicates & accumulates records), 'intel-reader-display' (3D Holo Display screen), 'audio-output' (Audio / Voice Sink), 'http-sink' (outbound POST/PUT/PATCH webhook/action sink), 'world-globe' (3D Earth plotting any lat/lng records), 'local-llm-provider', 'local-agent-bridge', 'adsb-aviation-stream', 'ais-marine-stream', or 'os-architect'.",
 				parameters: {
 					type: "object",
 					properties: {
@@ -2910,9 +2919,14 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 				const occ = new Set(
 					virtualNodes.map((n) => `${n.grid[0]},${n.grid[1]}`),
 				);
+				let maxAbs = 1;
+				for (const n of virtualNodes) {
+					maxAbs = Math.max(maxAbs, Math.abs(n.grid[0]), Math.abs(n.grid[1]));
+				}
+				const boardHalf = Math.max(2, maxAbs + 1);
 				const freeCells: [number, number][] = [];
-				for (let x = -2; x <= 2; x++) {
-					for (let z = -2; z <= 2; z++) {
+				for (let x = -boardHalf; x <= boardHalf; x++) {
+					for (let z = -boardHalf; z <= boardHalf; z++) {
 						if (!occ.has(`${x},${z}`)) freeCells.push([x, z]);
 					}
 				}
@@ -2922,6 +2936,7 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 					result: {
 						nodeCount: virtualNodes.length,
 						edgeCount: virtualEdges.length,
+						boardSpan: `${boardHalf * 2 + 1}x${boardHalf * 2 + 1} (auto-expanding, unlimited)`,
 						freeCellsCount: freeCells.length,
 						sampleFreeCells: freeCells.slice(0, 8),
 						nodes: virtualNodes,
@@ -3695,24 +3710,14 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 					typeof cleanArgs.gridX === "number" &&
 					typeof cleanArgs.gridZ === "number"
 				) {
-					const gx = Math.max(-2, Math.min(2, Math.round(cleanArgs.gridX)));
-					const gz = Math.max(-2, Math.min(2, Math.round(cleanArgs.gridZ)));
+					const gx = Math.round(cleanArgs.gridX);
+					const gz = Math.round(cleanArgs.gridZ);
 					if (!virtualNodes.some((n) => n.grid[0] === gx && n.grid[1] === gz)) {
 						grid = [gx, gz];
 					}
 				}
 				if (!grid) {
 					grid = findVirtualFreeCell(virtualNodes, agentSnap?.grid ?? [0, 0]);
-				}
-				if (!grid) {
-					return {
-						category: "os_graph",
-						ok: false,
-						result: {
-							ok: false,
-							error: "The 5x5 3D board is full (25/25 tiles occupied).",
-						},
-					};
 				}
 
 				const normalizedArgs: Record<string, ToolArgValue> = {
@@ -4619,3 +4624,73 @@ export const synthesizeOpenAiSpeech = createServerFn({ method: "POST" })
 			}
 		},
 	);
+
+// ---------------------------------------------------------------------------
+// Persistent Disk-Backed OS State (`.observatory/state.json`)
+// Ensures the entire graph, memories, tasks, chats, store buffers, and
+// settings survive refreshes, cleared browser storage, port changes, and
+// server restarts.
+// ---------------------------------------------------------------------------
+
+async function resolveStateFilePath(): Promise<{
+	fs: typeof import("node:fs");
+	path: typeof import("node:path");
+	filePath: string;
+}> {
+	const fsMod = "node:fs";
+	const pathMod = "node:path";
+	const fs = (await import(/* @vite-ignore */ fsMod)) as typeof import("node:fs");
+	const path = (await import(/* @vite-ignore */ pathMod)) as typeof import("node:path");
+	const envPath = getServerEnv("OBSERVATORY_STATE_FILE");
+	const proc = (globalThis as { process?: { cwd?: () => string } }).process;
+	const cwd = proc?.cwd?.() ?? ".";
+	const filePath = envPath
+		? path.resolve(envPath)
+		: path.join(cwd, ".observatory", "state.json");
+	return { fs, path, filePath };
+}
+
+export const loadOsState = createServerFn({ method: "GET" }).handler(
+	async (): Promise<{ ok: boolean; stateJson: string | null }> => {
+		try {
+			const { fs, filePath } = await resolveStateFilePath();
+			if (!fs.existsSync(filePath)) {
+				return { ok: true, stateJson: null };
+			}
+			const raw = fs.readFileSync(filePath, "utf8");
+			const parsed = JSON.parse(raw) as unknown;
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+				return { ok: true, stateJson: null };
+			}
+			return { ok: true, stateJson: raw };
+		} catch {
+			return { ok: false, stateJson: null };
+		}
+	},
+);
+
+export const saveOsState = createServerFn({ method: "POST" })
+	.validator((d: { stateJson: string }) => d)
+	.handler(async ({ data }): Promise<{ ok: boolean; savedAt?: number }> => {
+		try {
+			const raw = typeof data?.stateJson === "string" ? data.stateJson : "";
+			if (!raw || raw.length > 25 * 1024 * 1024) {
+				return { ok: false };
+			}
+			// Verify valid JSON before touching disk
+			const parsed = JSON.parse(raw) as { savedAt?: number };
+			if (!parsed || typeof parsed !== "object") return { ok: false };
+			const { fs, path, filePath } = await resolveStateFilePath();
+			fs.mkdirSync(path.dirname(filePath), { recursive: true });
+			const tmpPath = `${filePath}.${Date.now()}.tmp`;
+			fs.writeFileSync(tmpPath, raw, "utf8");
+			fs.renameSync(tmpPath, filePath);
+			return {
+				ok: true,
+				savedAt:
+					typeof parsed.savedAt === "number" ? parsed.savedAt : Date.now(),
+			};
+		} catch {
+			return { ok: false };
+		}
+	});

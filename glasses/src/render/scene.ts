@@ -131,10 +131,10 @@ function computeBoardFit(ws: GlassesWorkspace): {
     (maxZ - minZ) / 2,
     1.5,
   );
-  const extent = Math.min(3.4, Math.max(2.6, halfSpan + 1.1));
-  // Fit comfortably inside ~306x188px on the left of the 576x262 canvas.
+  const extent = Math.max(2.6, halfSpan + 1.1);
+  // Fit arbitrarily large auto-expanding graphs inside ~306x188px on the left of the 576x262 canvas.
   const scale = Math.max(
-    22,
+    6,
     Math.min(34, Math.min(153 / (extent * 2 * 0.866), 88 / (extent * 2 * 0.5))),
   );
   return { offsetX, offsetZ, extent, scale };

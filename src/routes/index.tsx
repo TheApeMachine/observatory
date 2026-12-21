@@ -75,6 +75,7 @@ import {
 	loadPersistedWorkspace,
 	type PersistedOsWorkspace,
 	parseImportedWorkspace,
+	sanitizePersistedWorkspace,
 	savePersistedWorkspace,
 } from "../lib/os-storage";
 import { GraphPipelineEngine } from "../lib/pipeline-engine";
@@ -118,7 +119,9 @@ import {
 	type DiscoveredProvider,
 	discoverLocalProviders,
 	executeHttpSinkNode,
+	loadOsState,
 	runLlmAgentTurn,
+	saveOsState,
 	synthesizeOpenAiSpeech,
 } from "../server/runtime-bridge";
 
@@ -406,8 +409,9 @@ function ObservatoryHome() {
 	let nodeCounter = 20;
 	let idleMissionIdx = 0;
 	let streamPulseTick = 0;
-	let workspaceHydrated = false;
+	const [workspaceHydrated, setWorkspaceHydrated] = createSignal(false);
 	let persistTimer: number | undefined;
+	let diskPersistTimer: number | undefined;
 	const manualReaderTouchAt = new Map<string, number>();
 	const geoManager = new LiveGeoStreamManager();
 	const pipelineEngine = new GraphPipelineEngine();
@@ -494,6 +498,11 @@ function ObservatoryHome() {
 			if (healed.healAttempts > 0) {
 				logWhisper(`✓ OS Self-Healed: ${healed.title}`);
 				soundEngine.playComplete();
+				voiceBridge.sendOsEvent({
+					kind: "self_heal",
+					summary: `Self-healed ${healed.title}`,
+					nodeId: healed.nodeId,
+				});
 				narrateAsMasterOs(
 					`System self-healed: ${healed.title}.`,
 					"alert",
@@ -556,28 +565,90 @@ function ObservatoryHome() {
 		return combined.sort((a, b) => b.timestamp - a.timestamp).slice(0, 48);
 	});
 
-	const buildWorkspaceSnapshot = (): PersistedOsWorkspace => ({
-		version: 2,
-		savedAt: Date.now(),
-		nodes: nodes().filter((n) => !n.isGhost),
-		edges: edges().filter((e) => !e.isGhost),
-		memories: memories(),
-		intel: intelFeed().slice(0, 36),
-		storeBuffers: pipelineEngine.exportStoreBuffers(
-			new Set(nodes().filter((n) => !n.isGhost).map((n) => n.id)),
-			60,
-		),
-		cronLastRuns: pipelineEngine.exportCronTimestamps(
-			new Set(nodes().filter((n) => !n.isGhost).map((n) => n.id)),
-		),
-		sinkDeliveries: sinkDeliveriesByNode(),
-		voiceSettings: voiceSettings(),
-		sfxEnabled: sfxEnabled(),
-		cinemaCam: cinemaCam(),
-		idleEnabled: idleEnabled(),
-		autoHealEnabled: autoHealEnabled(),
-		idleIntervalSec: idleIntervalSec(),
-	});
+	const buildWorkspaceSnapshot = (): PersistedOsWorkspace => {
+		const realNodes = nodes().filter((n) => !n.isGhost);
+		const realIds = new Set(realNodes.map((n) => n.id));
+		return {
+			version: 2,
+			savedAt: Date.now(),
+			nodes: realNodes,
+			edges: edges().filter((e) => !e.isGhost),
+			memories: memories(),
+			intel: intelFeed().slice(0, 60),
+			tasks: tasks().slice(-40),
+			chatByNode: chatByNode(),
+			selectedId: selectedId(),
+			incidents: incidents().slice(-30),
+			storeBuffers: pipelineEngine.exportStoreBuffers(realIds, 80),
+			cronLastRuns: pipelineEngine.exportCronTimestamps(realIds),
+			sinkDeliveries: sinkDeliveriesByNode(),
+			voiceSettings: voiceSettings(),
+			voiceReplyEnabled: voiceReplyEnabled(),
+			conversationMode: conversationMode(),
+			micSource: micSource(),
+			sfxEnabled: sfxEnabled(),
+			cinemaCam: cinemaCam(),
+			idleEnabled: idleEnabled(),
+			autoHealEnabled: autoHealEnabled(),
+			idleIntervalSec: idleIntervalSec(),
+			announceIdle: announceIdle(),
+			runtimeRunning: runtimeRunning(),
+			governanceMode: governanceMode(),
+			allowDemoFallback: allowDemoFallback(),
+		};
+	};
+
+	const applyPersistedWorkspace = (
+		ws: PersistedOsWorkspace,
+		resetPipeline: boolean,
+	) => {
+		if (resetPipeline) {
+			pipelineEngine.reset();
+			announcedAudioKeys.clear();
+			dispatchedSinkKeys.clear();
+			narratedIntelKeys.clear();
+			narratorSeeded = false;
+		}
+		setNodes(ws.nodes);
+		setEdges(ws.edges);
+		setMemories(ws.memories);
+		setManualIntel(ws.intel);
+		if (ws.tasks) setTasks(ws.tasks);
+		if (ws.chatByNode) setChatByNode(ws.chatByNode);
+		if (ws.selectedId !== undefined) setSelectedId(ws.selectedId);
+		if (ws.incidents) setIncidents(ws.incidents);
+		if (ws.storeBuffers) pipelineEngine.hydrateStoreBuffers(ws.storeBuffers);
+		if (ws.cronLastRuns) pipelineEngine.hydrateCronTimestamps(ws.cronLastRuns);
+		if (ws.sinkDeliveries !== undefined) {
+			setSinkDeliveriesByNode(ws.sinkDeliveries ?? {});
+		}
+		if (ws.voiceSettings) setVoiceSettings(ws.voiceSettings);
+		if (ws.voiceReplyEnabled !== undefined) {
+			setVoiceReplyEnabled(ws.voiceReplyEnabled);
+		}
+		if (ws.conversationMode !== undefined) {
+			setConversationMode(ws.conversationMode);
+		}
+		if (ws.micSource) setMicSource(ws.micSource);
+		if (ws.sfxEnabled !== undefined) setSfxEnabled(ws.sfxEnabled);
+		if (ws.cinemaCam !== undefined) setCinemaCam(ws.cinemaCam);
+		if (ws.idleEnabled !== undefined) setIdleEnabled(ws.idleEnabled);
+		if (ws.autoHealEnabled !== undefined) {
+			setAutoHealEnabled(ws.autoHealEnabled);
+		}
+		if (ws.idleIntervalSec !== undefined) {
+			setIdleIntervalSec(ws.idleIntervalSec);
+			setIdleCountdown(ws.idleIntervalSec);
+		}
+		if (ws.announceIdle !== undefined) setAnnounceIdle(ws.announceIdle);
+		if (ws.runtimeRunning !== undefined) setRuntimeRunning(ws.runtimeRunning);
+		if (ws.governanceMode) setGovernanceMode(ws.governanceMode);
+		if (ws.allowDemoFallback !== undefined) {
+			setAllowDemoFallback(ws.allowDemoFallback);
+		}
+		setLastSavedAt(ws.savedAt);
+		nodeCounter = Math.max(nodeCounter, ws.nodes.length + 25);
+	};
 
 	const handleExportWorkspace = () => {
 		const json = exportWorkspaceJson(buildWorkspaceSnapshot());
@@ -625,14 +696,14 @@ function ObservatoryHome() {
 		}
 		const placed = instantiateBlueprint(bp, nodes(), edges());
 		if (placed.nodes.length === 0) {
-			logWhisper("5x5 board is full — could not merge blueprint nodes.");
+			logWhisper("Could not merge blueprint — no nodes present in blueprint.");
 			return;
 		}
 		setNodes((prev) => [...prev, ...placed.nodes]);
 		setEdges((prev) => [...prev, ...placed.edges]);
 		soundEngine.playSpawn();
 		logWhisper(
-			`Merged blueprint "${bp.name}" (+${placed.nodes.length} nodes, +${placed.edges.length} links${placed.skippedCount > 0 ? `, ${placed.skippedCount} skipped (board full)` : ""}).`,
+			`Merged blueprint "${bp.name}" (+${placed.nodes.length} nodes, +${placed.edges.length} links).`,
 		);
 	};
 
@@ -648,14 +719,14 @@ function ObservatoryHome() {
 			connectToGlobe: true,
 		});
 		if (placed.nodes.length === 0) {
-			logWhisper("5x5 board is full — free a tile before stamping a blueprint.");
+			logWhisper("Could not stamp blueprint — pattern produced no nodes.");
 			return;
 		}
 		setNodes((prev) => [...prev, ...placed.nodes]);
 		setEdges((prev) => [...prev, ...placed.edges]);
 		soundEngine.playSpawn();
 		logWhisper(
-			`Stamped blueprint "${bp.name}" (+${placed.nodes.length} nodes, +${placed.edges.length} links${placed.skippedCount > 0 ? `, ${placed.skippedCount} skipped` : ""}).`,
+			`Stamped blueprint "${bp.name}" (+${placed.nodes.length} nodes, +${placed.edges.length} links).`,
 		);
 	};
 
@@ -665,35 +736,11 @@ function ObservatoryHome() {
 			logWhisper("Could not import snapshot — invalid Observatory JSON file.");
 			return;
 		}
-		pipelineEngine.reset();
-		announcedAudioKeys.clear();
-		dispatchedSinkKeys.clear();
-		narratedIntelKeys.clear();
-		narratorSeeded = false;
-		setNodes(parsed.nodes);
-		setEdges(parsed.edges);
-		setMemories(parsed.memories);
-		setManualIntel(parsed.intel);
-		if (parsed.storeBuffers) {
-			pipelineEngine.hydrateStoreBuffers(parsed.storeBuffers);
-		}
-		if (parsed.cronLastRuns) {
-			pipelineEngine.hydrateCronTimestamps(parsed.cronLastRuns);
-		}
-		setSinkDeliveriesByNode(parsed.sinkDeliveries ?? {});
-		if (parsed.voiceSettings) setVoiceSettings(parsed.voiceSettings);
-		if (parsed.sfxEnabled !== undefined) setSfxEnabled(parsed.sfxEnabled);
-		if (parsed.cinemaCam !== undefined) setCinemaCam(parsed.cinemaCam);
-		if (parsed.idleEnabled !== undefined) setIdleEnabled(parsed.idleEnabled);
-		if (parsed.autoHealEnabled !== undefined) {
-			setAutoHealEnabled(parsed.autoHealEnabled);
-		}
-		if (parsed.idleIntervalSec !== undefined) {
-			setIdleIntervalSec(parsed.idleIntervalSec);
-			setIdleCountdown(parsed.idleIntervalSec);
-		}
+		applyPersistedWorkspace(parsed, true);
 		setAmbientIntelDismissed(false);
 		setAmbientIntelIdx(0);
+		savePersistedWorkspace(parsed);
+		void saveOsState({ data: { stateJson: JSON.stringify(parsed) } });
 		soundEngine.playComplete();
 		logWhisper(
 			`Restored snapshot: ${parsed.nodes.length} nodes, ${parsed.edges.length} links, ${parsed.memories.length} memories.`,
@@ -741,7 +788,15 @@ function ObservatoryHome() {
 		role: "os" | "alert" = "os",
 		cooldownMs = 7000,
 	) => {
-		if (!voiceReplyEnabled() || listening() || audioMixer.isAlertSpeaking) return;
+		if (
+			!voiceReplyEnabled() ||
+			listening() ||
+			duplexSpeaking() ||
+			audioMixer.isDuplexSpeaking ||
+			audioMixer.isAlertSpeaking
+		) {
+			return;
+		}
 		const now = Date.now();
 		if (now - lastOsNarrationAt < cooldownMs) return;
 		const clean = text.trim();
@@ -913,7 +968,7 @@ function ObservatoryHome() {
 		setInterimTranscript("");
 		const sidecarActive =
 			voiceBridge.isConnected &&
-			(voiceBridge.sidecarMode === "moshi_mlx" ||
+			(voiceBridge.sidecarMode === "duplex_cascade" ||
 				voiceBridge.sidecarMode === "standby" ||
 				voiceBridge.sidecarMode === "loading");
 		if (sidecarActive) {
@@ -925,8 +980,8 @@ function ObservatoryHome() {
 					soundEngine.playMicStart();
 					const label =
 						targetSrc === "glasses"
-							? "G2 glasses mic → moshi_mlx (8-bit) live"
-							: "Mac AudioWorklet → moshi_mlx (8-bit) live";
+							? "G2 glasses mic → collaborative voice live"
+							: "Mac AudioWorklet → collaborative voice live";
 					logWhisper(`🎙 ${label}`);
 					reflectG2Hud(
 						"VOX",
@@ -1615,6 +1670,73 @@ function ObservatoryHome() {
 			null,
 	);
 
+	// Keep the local voice sidecar synced with the board's primary LLM (e.g. MTPLX Qwen 4 35B-A3B)
+	createEffect(() => {
+		const llm = primaryLlmNode();
+		if (!llm) return;
+		const baseUrl = llm.config.baseUrl?.trim();
+		const model = llm.config.model?.trim();
+		if (!baseUrl || !model) return;
+		voiceBridge.sendLlmConfig({
+			baseUrl,
+			model,
+			apiKey: llm.config.apiKey,
+			providerKind: llm.config.providerKind,
+			apiSchema: llm.config.apiSchema,
+		});
+	});
+
+	// Debounced (~800ms) sanitized workspace context push to Master Core voice brain (never secrets)
+	createEffect(() => {
+		const curNodes = nodes();
+		const curEdges = edges();
+		const curTasks = tasks();
+		const curIncidents = incidents();
+		const curIntel = intelFeed();
+		const curMem = memories();
+		const sel = selectedId();
+		const gov = governanceMode();
+		const timer = window.setTimeout(() => {
+			voiceBridge.sendOsContext({
+				nodes: curNodes.slice(0, 24).map((n) => ({
+					id: n.id,
+					label: n.label,
+					kind: n.specialKind ?? n.componentId,
+					status: n.runtimeState.status,
+				})),
+				edges: curEdges.slice(0, 32).map((e) => ({
+					from: e.fromNode,
+					to: e.toNode,
+				})),
+				tasks: curTasks.slice(-8).map((t) => ({
+					id: t.id,
+					title: t.title,
+					status: t.status,
+				})),
+				incidents: curIncidents
+					.filter((i) => i.status !== "resolved" && i.status !== "suppressed")
+					.slice(0, 6)
+					.map((i) => ({
+						id: i.id,
+						title: i.title,
+						severity: i.severity,
+					})),
+				headlines: curIntel.slice(0, 6).map((h) => ({
+					title: h.title,
+					source: h.source,
+				})),
+				memories: curMem.slice(-12).map((m) => ({
+					key: m.key,
+					value: m.value,
+					category: m.category,
+				})),
+				selectedNode: sel,
+				governanceMode: gov,
+			});
+		}, 800);
+		onCleanup(() => window.clearTimeout(timer));
+	});
+
 	// Auto-discover local Ollama / LM Studio / vLLM / llama.cpp & server OpenAI env on startup
 	const scanProvidersOnStartup = async () => {
 		try {
@@ -1625,15 +1747,20 @@ function ObservatoryHome() {
 			if (online && llm) {
 				setLiveModelOnline(true);
 				setAllowDemoFallback(false);
+				const savedModel = llm.config.model?.trim();
+				const chosenModel =
+					savedModel && online.models.includes(savedModel)
+						? savedModel
+						: online.models[0];
 				updateNodeConfig(llm.id, {
 					providerKind: online.kind,
 					apiSchema: online.apiSchema,
 					baseUrl: online.baseUrl,
-					model: online.models[0],
+					model: chosenModel,
 					apiKeyEnvVar: online.envKeyConfigured,
 				});
 				updateNode(llm.id, {
-					label: `${online.label.split(" ")[0]} · ${shortModelName(online.models[0], 18)}`,
+					label: `${online.label.split(" ")[0]} · ${shortModelName(chosenModel, 18)}`,
 				});
 				setNodeStatus(
 					llm.id,
@@ -1641,7 +1768,7 @@ function ObservatoryHome() {
 					`LIVE · ${online.baseUrl}/responses (${online.models.length} models)`,
 				);
 				logWhisper(
-					`Connected live AI Model: ${online.label} (${online.models[0]}) via OpenAI Responses API.`,
+					`Connected live AI Model: ${online.label} (${chosenModel}) via OpenAI Responses API.`,
 				);
 			} else if (llm) {
 				setLiveModelOnline(false);
@@ -1656,11 +1783,23 @@ function ObservatoryHome() {
 		}
 	};
 
-	// Auto-persist workspace cleanly to localStorage ONLY when structural data changes
+	// Always-on dual-layer persistence: instant localStorage + atomic disk state
+	// (`.observatory/state.json`), flushed immediately on unload/hide.
 	let lastPersistedSig = "";
-	createEffect(() => {
+	const flushPersistNow = (syncDisk = true) => {
+		if (!workspaceHydrated()) return;
 		const snap = buildWorkspaceSnapshot();
-		if (!workspaceHydrated) return;
+		savePersistedWorkspace(snap);
+		setLastSavedAt(snap.savedAt);
+		if (syncDisk) {
+			void saveOsState({ data: { stateJson: JSON.stringify(snap) } });
+		}
+	};
+
+	createEffect(() => {
+		const hydrated = workspaceHydrated();
+		const snap = buildWorkspaceSnapshot();
+		if (!hydrated) return;
 		const structuralSig = JSON.stringify({
 			nodes: snap.nodes.map((n) => ({
 				id: n.id,
@@ -1677,6 +1816,13 @@ function ObservatoryHome() {
 			memories: snap.memories,
 			intelCount: snap.intel.length,
 			intelHead: snap.intel[0]?.id ?? "",
+			tasksCount: snap.tasks?.length ?? 0,
+			tasksHead: snap.tasks?.map((t) => `${t.id}:${t.status}`).join(",") ?? "",
+			chatSig: Object.entries(snap.chatByNode ?? {})
+				.map(([k, v]) => `${k}:${v.length}`)
+				.join(","),
+			selectedId: snap.selectedId,
+			incidentsCount: snap.incidents?.length ?? 0,
 			storeCounts: Object.entries(snap.storeBuffers ?? {})
 				.map(([k, v]) => `${k}:${v.length}`)
 				.join(","),
@@ -1687,56 +1833,81 @@ function ObservatoryHome() {
 				.map(([k, v]) => `${k}:${v.length}:${v[0]?.at ?? 0}`)
 				.join(","),
 			voiceSettings: snap.voiceSettings,
+			voiceReplyEnabled: snap.voiceReplyEnabled,
+			conversationMode: snap.conversationMode,
+			micSource: snap.micSource,
 			sfxEnabled: snap.sfxEnabled,
 			cinemaCam: snap.cinemaCam,
 			idleEnabled: snap.idleEnabled,
 			autoHealEnabled: snap.autoHealEnabled,
 			idleIntervalSec: snap.idleIntervalSec,
+			announceIdle: snap.announceIdle,
+			runtimeRunning: snap.runtimeRunning,
+			governanceMode: snap.governanceMode,
+			allowDemoFallback: snap.allowDemoFallback,
 		});
 		if (structuralSig === lastPersistedSig) return;
 		lastPersistedSig = structuralSig;
+
+		// Fast synchronous localStorage save so even immediate refreshes keep every change
 		window.clearTimeout(persistTimer);
 		persistTimer = window.setTimeout(() => {
 			savePersistedWorkspace(snap);
 			setLastSavedAt(snap.savedAt);
-		}, 900);
+		}, 120);
+
+		// Atomic disk write to `.observatory/state.json`
+		window.clearTimeout(diskPersistTimer);
+		diskPersistTimer = window.setTimeout(() => {
+			void saveOsState({ data: { stateJson: JSON.stringify(snap) } });
+		}, 450);
 	});
 
 	// Live client runtime loop: steps ADS-B & AIS streams, pulses 3D cables, runs Scout anomaly watch
 	onMount(() => {
-		const saved = loadPersistedWorkspace();
-		if (saved) {
-			setNodes(saved.nodes);
-			setEdges(saved.edges);
-			setMemories(saved.memories);
-			setManualIntel(saved.intel);
-			if (saved.storeBuffers) {
-				pipelineEngine.hydrateStoreBuffers(saved.storeBuffers);
-			}
-			if (saved.cronLastRuns) {
-				pipelineEngine.hydrateCronTimestamps(saved.cronLastRuns);
-			}
-			if (saved.sinkDeliveries) {
-				setSinkDeliveriesByNode(saved.sinkDeliveries);
-			}
-			if (saved.voiceSettings) setVoiceSettings(saved.voiceSettings);
-			if (saved.sfxEnabled !== undefined) setSfxEnabled(saved.sfxEnabled);
-			if (saved.cinemaCam !== undefined) setCinemaCam(saved.cinemaCam);
-			if (saved.idleEnabled !== undefined) setIdleEnabled(saved.idleEnabled);
-			if (saved.autoHealEnabled !== undefined) {
-				setAutoHealEnabled(saved.autoHealEnabled);
-			}
-			if (saved.idleIntervalSec !== undefined) {
-				setIdleIntervalSec(saved.idleIntervalSec);
-				setIdleCountdown(saved.idleIntervalSec);
-			}
-			setLastSavedAt(saved.savedAt);
-			nodeCounter = Math.max(nodeCounter, saved.nodes.length + 25);
+		const localSaved = loadPersistedWorkspace();
+		if (localSaved) {
+			applyPersistedWorkspace(localSaved, false);
 			logWhisper(
-				`Restored Observatory OS (${saved.nodes.length} nodes · ${saved.memories.length} memories).`,
+				`Restored Observatory OS (${localSaved.nodes.length} nodes · ${localSaved.memories.length} memories).`,
 			);
 		}
-		workspaceHydrated = true;
+		setWorkspaceHydrated(true);
+
+		// Reconcile with authoritative disk state (`.observatory/state.json`) so state
+		// survives cleared browser storage, port switches, and server restarts.
+		void loadOsState()
+			.then((res) => {
+				const diskSaved =
+					res.ok && res.stateJson
+						? sanitizePersistedWorkspace(JSON.parse(res.stateJson))
+						: null;
+				if (diskSaved && (!localSaved || diskSaved.savedAt > localSaved.savedAt)) {
+					applyPersistedWorkspace(diskSaved, true);
+					savePersistedWorkspace(diskSaved);
+					logWhisper(
+						`Restored OS from disk (${diskSaved.nodes.length} nodes · ${diskSaved.memories.length} memories).`,
+					);
+				} else if (localSaved && (!diskSaved || localSaved.savedAt > diskSaved.savedAt)) {
+					void saveOsState({ data: { stateJson: JSON.stringify(localSaved) } });
+				}
+			})
+			.catch(() => {
+				// Disk state unreachable — localStorage remains active
+			});
+
+		const onBeforeUnload = () => flushPersistNow(true);
+		const onVisChange = () => {
+			if (document.visibilityState === "hidden") flushPersistNow(true);
+		};
+		window.addEventListener("beforeunload", onBeforeUnload);
+		document.addEventListener("visibilitychange", onVisChange);
+		onCleanup(() => {
+			window.clearTimeout(diskPersistTimer);
+			window.removeEventListener("beforeunload", onBeforeUnload);
+			document.removeEventListener("visibilitychange", onVisChange);
+		});
+
 		void scanProvidersOnStartup();
 		let tickStreamsInFlight = false;
 		const tickStreams = async () => {
@@ -1873,8 +2044,10 @@ function ObservatoryHome() {
 		voiceBridge.setCallbacks({
 			onConnectionChange: (_connected, mode, detail) => {
 				setVoiceSidecarMode(mode);
-				if (mode === "moshi_mlx") {
-					logWhisper(`🎙 Full-duplex voice online: ${detail ?? "moshi_mlx 8-bit"}`);
+				if (mode === "duplex_cascade") {
+					logWhisper(
+						`🎙 Collaborative voice online: ${detail ?? "Parakeet v3 + Smart Turn + Qwen3-TTS"}`,
+					);
 				}
 			},
 			onLevel: (lvl) => {
@@ -1883,13 +2056,28 @@ function ObservatoryHome() {
 			onSpeakingChange: (sp) => {
 				setDuplexSpeaking(sp);
 			},
+			onBargeIn: () => {
+				setInterimTranscript("");
+				reflectG2Hud("VOX", "LISTENING", 4000);
+			},
 			onAssistantToken: (tok) => {
 				setInterimTranscript((prev) => `${prev}${tok}`.slice(-140));
 			},
+			onAssistantDone: () => {
+				// Clear live streaming caption gently if user isn't speaking
+			},
 			onUserTranscript: (ev) => {
 				const tag = ev.source === "glasses" ? "G2" : "Mac";
-				logWhisper(`🎙 ${tag} heard: "${ev.text}"`);
+				const lat = ev.latencyMs ? ` (${ev.latencyMs}ms)` : "";
+				logWhisper(`🎙 ${tag} heard${lat}: "${ev.text}"`);
 				setInterimTranscript(ev.text);
+				reflectG2Hud("VOX", ev.text.slice(0, 42), 5000);
+
+				// In duplex_cascade mode, Layer-1 MTPLX emits explicit `os_action`
+				// and Layer-2 emits `os_implicit_action` — never double-trigger here!
+				if (voiceSidecarMode() === "duplex_cascade") return;
+
+				// Fallback classifier only when sidecar is in standby mode
 				const llm = primaryLlmNode();
 				void classifyUtteranceIntent(ev.text, {
 					baseUrl: llm?.config.baseUrl,
@@ -1904,10 +2092,37 @@ function ObservatoryHome() {
 							speakReply: false,
 							keepDuplexAlive: true,
 						});
-					} else {
-						reflectG2Hud("VOX", `Chat: ${ev.text.slice(0, 36)}`, 4000);
 					}
 				});
+			},
+			onOsAction: ({ title, goal }) => {
+				setIdleCountdown(idleIntervalSec());
+				reflectG2Hud("ARCH", title.slice(0, 36), 8000);
+				enqueueUserGoal(goal, {
+					fromVoice: true,
+					speakReply: false,
+					keepDuplexAlive: true,
+				});
+			},
+			onImplicitAction: ({ mode, title, goal, rationale }) => {
+				if (mode === "execute") {
+					setIdleCountdown(idleIntervalSec());
+					logWhisper(`✦ Team initiative → Biscuit: ${title}`);
+					reflectG2Hud("ARCH", title.slice(0, 36), 7000);
+					enqueueUserGoal(goal, {
+						fromVoice: true,
+						priority: "normal",
+						speakReply: false,
+						keepDuplexAlive: true,
+					});
+				} else {
+					logWhisper(
+						`✦ Suggestion: ${title}${rationale ? ` — ${rationale}` : ""}`,
+					);
+				}
+			},
+			onImplicitMemories: (entries) => {
+				upsertMemories(entries);
 			},
 			onError: (msg) => {
 				logWhisper(`Voice sidecar: ${msg}`);
@@ -2345,6 +2560,13 @@ function ObservatoryHome() {
 					toolCount: res.trace.length,
 					mutationCount: res.mutationCount,
 				});
+				if (!failed) {
+					voiceBridge.sendOsEvent({
+						kind: "task_complete",
+						summary: `Biscuit finished "${next.title}"`,
+						nodeId: next.assignedAgentId,
+					});
+				}
 
 				// Post-repair verification for self_heal missions
 				if (next.kind === "self_heal" && next.incidentFingerprint) {
@@ -2418,6 +2640,7 @@ function ObservatoryHome() {
 		opts?: {
 			fromVoice?: boolean;
 			recurring?: boolean;
+			priority?: "high" | "normal";
 			speakReply?: boolean;
 			keepDuplexAlive?: boolean;
 		},
@@ -2436,7 +2659,7 @@ function ObservatoryHome() {
 			title: deriveTaskTitle(clean),
 			goal: clean,
 			kind: "user_goal",
-			priority: "high",
+			priority: opts?.priority ?? "high",
 			agent,
 			recurring: opts?.recurring,
 			speakReply: opts?.speakReply ?? voiceReplyEnabled(),
