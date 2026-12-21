@@ -27,8 +27,12 @@ export class ObservatorySoundEngine {
 		return this.enabled;
 	}
 
-	/** Opt-in ultra-quiet generative room-tone harmonic bed. */
-	setAmbientBed(on: boolean, mood: "idle" | "busy" | "dream" = "idle") {
+	/** Opt-in ultra-quiet generative room-tone harmonic bed matching film stock. */
+	setAmbientBed(
+		on: boolean,
+		mood: "idle" | "busy" | "dream" = "idle",
+		filmStock: "observatory" | "andor" | "oblivion" = "observatory",
+	) {
 		if (!on) {
 			if (this.ambientGain && this.ctx) {
 				this.ambientGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.4);
@@ -58,9 +62,24 @@ export class ObservatorySoundEngine {
 			this.ambientGain = gain;
 		}
 		const now = ctx.currentTime;
-		const baseFreq = mood === "dream" ? 55 : mood === "busy" ? 65.41 : 58.27;
+		const baseFreq =
+			filmStock === "andor"
+				? 55
+				: filmStock === "oblivion"
+					? 73.42
+					: mood === "dream"
+						? 55
+						: mood === "busy"
+							? 65.41
+							: 58.27;
+		const ratio =
+			filmStock === "andor"
+				? 1.189 // Dorian minor third
+				: filmStock === "oblivion"
+					? 1.414 // Lydian shimmer
+					: 1.5; // Open fifth
 		this.ambientOscA.frequency.setTargetAtTime(baseFreq, now, 1.2);
-		this.ambientOscB?.frequency.setTargetAtTime(baseFreq * 1.5, now, 1.2);
+		this.ambientOscB?.frequency.setTargetAtTime(baseFreq * ratio, now, 1.2);
 		this.ambientGain?.gain.setTargetAtTime(this.enabled ? 0.014 : 0.0001, now, 0.8);
 	}
 

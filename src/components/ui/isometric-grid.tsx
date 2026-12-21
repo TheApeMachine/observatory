@@ -176,6 +176,7 @@ interface IsometricGridProps {
 	reelNodeId?: string | null;
 	g2Active?: boolean;
 	timeMachineNodes?: Array<{ id: string; grid: [number, number] }> | null;
+	eclipse?: { startedAt: number; durationMs: number } | null;
 }
 
 interface ProjectedLabel {
@@ -666,13 +667,15 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			color: 0xffffff,
 			map: deckTex.map,
 			roughnessMap: deckTex.roughnessMap,
-			roughness: 0.64,
-			metalness: 0.3,
+			roughness: 0.62,
+			metalness: 0.34,
 			transparent: true,
-			opacity: 0.86,
+			opacity: 0.78,
+			depthWrite: false,
 		});
 		const floorMesh = new THREE.Mesh(floorGeo, floorMat);
-		floorMesh.position.y = -0.168;
+		// Top face sits at y = -0.005 (above tableReflector at y = -0.014) for satin anodized-slate reflection!
+		floorMesh.position.y = -0.145;
 		floorMesh.receiveShadow = true;
 		world.add(floorMesh);
 
@@ -701,10 +704,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			clipBias: 0.004,
 			textureWidth: 512,
 			textureHeight: 512,
-			color: 0x354666,
+			color: 0x3b4d70,
 		});
 		tableReflector.rotation.x = -Math.PI / 2;
-		tableReflector.position.y = -0.012;
+		tableReflector.position.y = -0.014;
 		world.add(tableReflector);
 
 		// Reusable radial contact-AO shadow texture grounding plinths firmly onto the slate deck
@@ -903,6 +906,9 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				uGrain: { value: 0.015 },
 				uVignette: { value: 0.26 },
 				uChroma: { value: 0.0 },
+				uShadowTint: { value: new THREE.Color(0x0b1628) },
+				uHighlightTint: { value: new THREE.Color(0xffffff) },
+				uGradeMix: { value: 0.14 },
 			},
 			vertexShader: `
 				varying vec2 vUv;
@@ -917,6 +923,9 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				uniform float uGrain;
 				uniform float uVignette;
 				uniform float uChroma;
+				uniform vec3 uShadowTint;
+				uniform vec3 uHighlightTint;
+				uniform float uGradeMix;
 				varying vec2 vUv;
 				float rand(vec2 co) {
 					return fract(sin(dot(co, vec2(12.9898, 78.233))) * 43758.5453);
@@ -929,6 +938,9 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					vec4 base = texture2D(tDiffuse, vUv);
 					float b = texture2D(tDiffuse, vUv - ca).b;
 					vec3 col = vec3(r, base.g, b);
+					float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+					vec3 graded = mix(col + uShadowTint * (1.0 - luma) * 0.24, col * uHighlightTint, smoothstep(0.35, 1.0, luma));
+					col = mix(col, graded, uGradeMix);
 					float vig = 1.0 - smoothstep(0.42, 0.96, dist) * uVignette;
 					col *= vig;
 					float grain = (rand(vUv * 400.0 + fract(uTime)) - 0.5) * uGrain;
@@ -2241,6 +2253,24 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		syncNodesFn = syncNodes;
 		syncConnectionsFn = syncConnections;
 		syncPaletteFn = syncPalette;
+
+		// 1.8s "Cold Open" establishing crane-down shot through the Observatory Dome
+		if (!reducedMotion) {
+			camera.position.set(25, 25, 28);
+			camera.fov = 44;
+			camera.updateProjectionMatrix();
+			window.setTimeout(() => {
+				if (!camTween) {
+					flyTo(
+						new THREE.Vector3(16.5, 15.2, 19.2),
+						new THREE.Vector3(0, 0.6, 0),
+						1.8,
+						undefined,
+						38,
+					);
+				}
+			}, 40);
+		}
 		syncGlobeFeedsFn = syncGlobeFeeds;
 		syncReaderFeedsFn = syncReaderFeeds;
 		spawnBeamsFn = spawnBeams;
@@ -3669,14 +3699,23 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					sun.color.setHex(0xffc98b);
 					rim.color.setHex(0xf59e0b);
 					bloomPass.threshold = 0.42;
+					cinemaPass.uniforms.uShadowTint.value.setHex(0x162126);
+					cinemaPass.uniforms.uHighlightTint.value.setHex(0xffd7a8);
+					cinemaPass.uniforms.uGradeMix.value = 0.28;
 				} else if (stock === "oblivion") {
 					sun.color.setHex(0xffffff);
 					rim.color.setHex(0x93c5fd);
 					bloomPass.threshold = 0.58;
+					cinemaPass.uniforms.uShadowTint.value.setHex(0x1e3a5f);
+					cinemaPass.uniforms.uHighlightTint.value.setHex(0xf8fcff);
+					cinemaPass.uniforms.uGradeMix.value = 0.22;
 				} else {
 					sun.color.setHex(0xfff8f0);
 					rim.color.setHex(0x9db8ff);
 					bloomPass.threshold = 0.46;
+					cinemaPass.uniforms.uShadowTint.value.setHex(0x0b1628);
+					cinemaPass.uniforms.uHighlightTint.value.setHex(0xf0f9ff);
+					cinemaPass.uniforms.uGradeMix.value = 0.14;
 				}
 
 				// Update 4D Time Machine amber ghost silhouettes when scrubbing history
@@ -3696,10 +3735,11 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					}
 				}
 
-				// Subtle breathing micro-camera drift (only when user isn't dragging & not reduced motion)
+				// Pure zero-sum oscillating camera breath (zero cumulative drift!)
 				if (!reducedMotion && !camTween && now > userCameraOverrideUntil) {
-					const driftX = Math.sin(t * 0.31) * 0.0022;
-					const driftZ = Math.cos(t * 0.23) * 0.0018;
+					const prevT = t - dt;
+					const driftX = (Math.sin(t * 0.31) - Math.sin(prevT * 0.31)) * 0.22;
+					const driftZ = (Math.cos(t * 0.23) - Math.cos(prevT * 0.23)) * 0.18;
 					camera.position.x += driftX;
 					camera.position.z += driftZ;
 				}
@@ -3733,6 +3773,9 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					filmStock: stock,
 					dreamActive: Boolean(props.dreamActive),
 					lipsRms: lips.rms,
+					micLevel: lips.micLevel,
+					voiceListening: headListening,
+					eclipse: props.eclipse ?? undefined,
 					masterWorldPos: {
 						x: masterHead.root.position.x,
 						z: masterHead.root.position.z,
@@ -3772,10 +3815,37 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						: undefined,
 				});
 
-				// Hold-Alt Ash Thorp Smoked-Glass X-Ray Mode (smooth translucent housings, zero messy triangles!)
+				// Hold-Alt Ash Thorp Smoked-Glass X-Ray + Chiaroscuro Subgraph Spotlight
 				const xray = Boolean(props.xrayActive);
+				const spotlightSet = new Set<string>();
+				if (props.selectedId) {
+					const q = [props.selectedId];
+					spotlightSet.add(props.selectedId);
+					while (q.length > 0) {
+						const cur = q.shift() as string;
+						for (const e of props.connections) {
+							if (e.fromNode === cur && !spotlightSet.has(e.toNode)) {
+								spotlightSet.add(e.toNode);
+								q.push(e.toNode);
+							}
+							if (e.toNode === cur && !spotlightSet.has(e.fromNode)) {
+								spotlightSet.add(e.fromNode);
+								q.push(e.fromNode);
+							}
+						}
+					}
+				}
+				const hasSpotlight = spotlightSet.size > 0 && !xray;
 				for (const rig of rigs.values()) {
 					if (rig.isGhost) continue;
+					const inFocus = !hasSpotlight || spotlightSet.has(rig.node.id);
+					if (rig.holoScreen) {
+						rig.holoScreen.group.traverse((o) => {
+							if (o instanceof THREE.Mesh && o.material instanceof THREE.MeshBasicMaterial) {
+								o.material.opacity = inFocus ? 0.94 : 0.36;
+							}
+						});
+					}
 					rig.model.root.traverse((obj) => {
 						if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
 							obj.material.wireframe = false;

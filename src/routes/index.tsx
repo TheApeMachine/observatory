@@ -373,6 +373,10 @@ function ObservatoryHome() {
 	const [globeWarpFlash, setGlobeWarpFlash] = createSignal(false);
 	const [timeMachineOpen, setTimeMachineOpen] = createSignal(false);
 	const [timeMachineIdx, setTimeMachineIdx] = createSignal(-1);
+	const [eclipseSession, setEclipseSession] = createSignal<{
+		startedAt: number;
+		durationMs: number;
+	} | null>(null);
 	const [historyFrames, setHistoryFrames] = createSignal<
 		Array<{ at: number; label: string; nodes: Array<{ id: string; grid: [number, number] }> }>
 	>([]);
@@ -3630,7 +3634,16 @@ function ObservatoryHome() {
 									<Control.Button
 										variant="ghost"
 										pressed={filmStock() === st}
-										onClick={() => setFilmStock(st)}
+										onClick={() => {
+											setFilmStock(st);
+											if (ambientBedEnabled()) {
+												soundEngine.setAmbientBed(
+													true,
+													dreamStatus()?.config.enabled ? "dream" : "idle",
+													st,
+												);
+											}
+										}}
 									>
 										{st === "observatory"
 											? "Obs"
@@ -3639,6 +3652,60 @@ function ObservatoryHome() {
 												: "Daylight"}
 									</Control.Button>
 								))}
+							</div>
+							<div class="choice-row">
+								<Control.Button
+									variant="ghost"
+									pressed={Boolean(eclipseSession())}
+									onClick={() => {
+										setHeaderMenuOpen(false);
+										if (eclipseSession()) {
+											setEclipseSession(null);
+											logWhisper("◐ Deep-Work Eclipse ended.");
+										} else {
+											const durationMs = 25 * 60 * 1000;
+											setEclipseSession({ startedAt: Date.now(), durationMs });
+											logWhisper("◐ Deep-Work Eclipse started (25m calm flow horizon arc).");
+											window.setTimeout(() => {
+												if (eclipseSession()) {
+													setEclipseSession(null);
+													soundEngine.playComplete();
+													logWhisper("◐ Deep-Work Eclipse complete.");
+												}
+											}, durationMs);
+										}
+									}}
+								>
+									{eclipseSession() ? "◐ End Eclipse" : "◐ 25m Eclipse"}
+								</Control.Button>
+								<Control.Button
+									variant="ghost"
+									onClick={() => {
+										setHeaderMenuOpen(false);
+										const live = nodes().filter((n) => !n.isGhost);
+										if (live.length === 0) return;
+										setMorningReelActive(true);
+										setReelCaption("FOLLOW THE PACKET · PIPELINE TOUR");
+										live.slice(0, 6).forEach((n, idx) => {
+											window.setTimeout(() => {
+												setSelectedId(n.id);
+												setReelCaption(`STAGE ${idx + 1}/${Math.min(6, live.length)} · ${n.label.toUpperCase()}`);
+												setDirectorBeat({
+													kind: "thinking",
+													agentId: n.id,
+													agentLabel: n.label,
+													turn: idx + 1,
+													headline: n.label,
+												});
+											}, idx * 1900);
+										});
+										window.setTimeout(() => {
+											setMorningReelActive(false);
+										}, Math.min(6, live.length) * 1900 + 600);
+									}}
+								>
+									▶ Tour Flow
+								</Control.Button>
 							</div>
 							<Control.Button
 								variant="ghost"
@@ -3789,6 +3856,7 @@ function ObservatoryHome() {
 					reelNodeId={reelNodeId()}
 					g2Active={Boolean(g2HudStatus())}
 					timeMachineNodes={activeTimeMachineNodes()}
+					eclipse={eclipseSession()}
 					getLipSyncMetrics={() => audioMixer.getLipSyncMetrics()}
 					onSpeakToggle={(txt) => {
 						const sb = speechBubble();
