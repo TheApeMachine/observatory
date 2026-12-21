@@ -6,6 +6,23 @@ Observatory replaces generic browser STT and robotic OS TTS (`say` / `window.spe
 
 ---
 
+## Real-Time Cascade
+
+```mermaid
+flowchart LR
+  Mic["Mac Mic / Even G2 Mic"] --> VAD["300 ms Pre-Roll + Silero VAD (CPU)"]
+  VAD --> Turn["Smart Turn v3.2 (INT8 ONNX)"]
+  Turn --> ASR["Parakeet v3 STT (MLX)"]
+  ASR --> Brain["Two-Layer MTPLX Mind (Qwen 4 35B-A3B)"]
+  Brief["start_text_turn (Briefings)"] --> Brain
+  Brain --> TTS["Qwen3-TTS (Master) / Kokoro-82M (Agents)"]
+  TTS --> Worklet["AudioWorklet Ring Buffer + 6 ms Barge-In Fade"]
+  Worklet --> Lip["52-Blendshape Lip-Sync + 3D Voice Ribbon"]
+  Turn -. "turn_metrics" .-> Flame["Flamegraph & Latency Drawer"]
+```
+
+---
+
 ## Speech Stack
 
 | Layer | Default Model / Engine | Purpose |
@@ -33,18 +50,22 @@ Observatory replaces generic browser STT and robotic OS TTS (`say` / `window.spe
 1. **Layer 1 — Real-Time Voice Presence:**
    - Streams `delta.content` from `{baseUrl}/chat/completions` while ignoring `reasoning_content` and incrementally stripping `<think>...</think>` blocks and `[[OS_ACTION: {...}]]` tags so internal reasoning or JSON never leaks into TTS.
    - Uses an eager first-clause chunker (flushes on soft punctuation once `>= 32` chars) for ultra-low time-to-first-audio.
-   - Fully aware of live nodes, active tasks, open alerts, intel headlines, memories, Forge missions, self-built MCP tools, Dream Mode status, and overnight journal entries.
-2. **Layer 2 — Asynchronous Implicit-Intent Observer:**
+   - Grounded live via `query_os_context(user_text)` — reading live nodes, active tasks, open alerts, both `intel` and `headlines`, memories, Forge missions, self-built MCP tools, Dream Mode status, and overnight journal entries.
+   - Emits top-level `os_action` events directly to the OS runtime.
+2. **Direct Text-Turn Briefings (`start_text_turn`):**
+   - Morning Briefings and system-initiated spoken prompts run through `start_text_turn(prompt_text, source="briefing")` inside `voice-sidecar/server.py`, bypassing ASR entirely while keeping full streaming TTS, barge-in, and action support.
+3. **Layer 2 — Asynchronous Implicit-Intent Observer:**
    - Runs as a non-blocking background `asyncio.Task` after exchanges to extract durable memories (`os_memory`) and organic collaborative actions (`os_implicit_action`) with confidence gating and a 10-minute deduplication ledger.
    - High-confidence non-destructive `artifact` / `mcp_tool` opportunities can execute quietly; implicit Tier 3 `self_evolution` ideas always default to `propose_naturally` so Master Core asks first.
    - Respects Dream Mode's **`quietHoursVoice`** setting so overnight evolutions never wake you up.
 
 ---
 
-## Dual Input Sources & 3D Lip-Sync
+## Telemetry, Dual Input Sources & 3D Lip-Sync
 
-- Hot-swap seamlessly between the **Local Mac Mic** (AudioWorklet) and the **Even Realities G2 Glasses Mic** (SSE `/api/voice/stream`, resampled to 24 kHz PCM) directly from the bottom comms dock.
-- Outgoing audio feeds dual Web Audio `AnalyserNode` buses (`duplexAnalyser` + `alertAnalyser` with automatic ducking) driving all **52 ARKit blendshapes** on the floating `facecap.glb` Master OS Head at 60 fps.
+- **Cascade Latency Telemetry (`turn_metrics`):** Every completed turn emits `{ type: "turn_metrics" }` with per-stage timings (`VAD → ASR → LLM TTFT → TTS TTFA`) streamed straight into Observatory's **Mission Flamegraph & Latency Drawer** via `onTurnMetrics`.
+- **Hot-Swappable Input:** Switch seamlessly between the **Local Mac Mic** (AudioWorklet) and the **Even Realities G2 Glasses Mic** (SSE `/api/voice/stream`, resampled to 24 kHz PCM) from the bottom comms dock.
+- **3D Lip-Sync & Ribbon:** Outgoing audio feeds dual Web Audio `AnalyserNode` buses (`duplexAnalyser` + `alertAnalyser` with automatic ducking, plus `-18 dB` ambient **Room Tone** ducking) driving all **52 ARKit blendshapes** on the floating `facecap.glb` Master OS Head and the living **3D Voice Waveform Ribbon** (`voice-ribbon.ts`).
 
 ---
 

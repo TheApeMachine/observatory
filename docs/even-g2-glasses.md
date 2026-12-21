@@ -1,6 +1,22 @@
 # Even Realities G2 Companion Integration (`glasses/`)
 
-Observatory treats the **Even Realities G2** smart glasses as a first-class hardware viewport and wireless voice input — respecting every real display, container, and BLE bandwidth constraint.
+Observatory treats the **Even Realities G2** smart glasses as a first-class hardware viewport, approval controller, and wireless voice input — respecting every real display, container, and BLE bandwidth constraint.
+
+---
+
+## Bidirectional Relay Loop
+
+```mermaid
+flowchart LR
+  OS["Observatory Web OS (:3000)"] -- "Graph, Headlines, VOX Captions & pendingApproval" --> Relay["glasses/relay (:8787)"]
+  Relay -- "2×2 Bayer-Dithered Tiles (576×288)" --> G2["Even Realities G2 Glasses"]
+  G2 -- "Menu: Approve / Reject / Sky View / Poll" --> Relay
+  G2 -- "90 ms PCM Audio Frames" --> Relay
+  Relay -- "SSE /api/voice/stream → 24 kHz PCM" --> Voice["voice-sidecar (:8765)"]
+  Relay -- "os_command" --> OS
+```
+
+When G2 sync is active, Observatory projects a phosphor-green **G2 Operator Lock Reticle** (`src/lib/extensions/plugins/g2-reticle.ts`) around your currently focused node on the 3D desktop board.
 
 ---
 
@@ -12,7 +28,17 @@ Observatory treats the **Even Realities G2** smart glasses as a first-class hard
 
 - **`SCOPE` View:** Live monochrome green isometric projection of the 3D node graph (`LLM`, `TASK`, `VOX`, `BLD`, `GRD`, `GLB`, `MEM`, `UP`) alongside an active node/agent telemetry card showing load, step count, protocol, and status.
 - **`VITALS` View:** Sweeping radar scope paired with live `TOKENS/S`, `LATENCY`, `ALERTS`, task queue progress, and active feed sector indicators.
-- **`VOX` / `ARCH` Status Reflection:** Voice transcripts, active planning steps, and completion notices push live from Observatory to the glasses HUD via `POST /api/glasses/hud-status`.
+- **`VOX` View & Captions:** Dedicated voice view in the phone companion (`glasses/src/phone/App.tsx`) synced with live `voxCaption` (`user`, `reply`, `level`), while `VOX` / `ARCH` HUD status banners push directly from Observatory via `POST /api/glasses/hud-status`.
+
+---
+
+## On-Device Actions & Human-in-the-Loop Approvals
+
+The G2 menu (`glasses/src/glasses/controller.ts`) sends live OS commands straight back to Observatory:
+
+- **`Approve pending` / `Reject pending`:** Authorize or block paused `approval-gate` packets or Warden `ghost-proposal` blueprints right from your glasses (`pendingApproval` published via `glasses/relay/publisher.ts`).
+- **`Toggle Sky View`:** Switch into/out of the overhead **Memory Sky** constellation perspective.
+- **Poll All / Focus Node / Fire Node:** Trigger upstream refreshes or spotlight specific nodes on the board.
 
 ---
 
