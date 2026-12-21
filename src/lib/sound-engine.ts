@@ -83,6 +83,14 @@ export class ObservatorySoundEngine {
 		this.ambientGain?.gain.setTargetAtTime(this.enabled ? 0.014 : 0.0001, now, 0.8);
 	}
 
+	/** Automatic sidechain ducking (-18 dB when speaking, smooth 900ms bloom back). */
+	duckAmbient(ducked: boolean) {
+		if (!this.ambientGain || !this.ctx || !this.enabled) return;
+		const now = this.ctx.currentTime;
+		const target = ducked ? 0.0018 : 0.014;
+		this.ambientGain.gain.setTargetAtTime(target, now, ducked ? 0.08 : 0.45);
+	}
+
 	private buildImpulseResponse(ctx: AudioContext, durationSec = 1.4): AudioBuffer {
 		const len = Math.floor(ctx.sampleRate * durationSec);
 		const buf = ctx.createBuffer(2, len, ctx.sampleRate);

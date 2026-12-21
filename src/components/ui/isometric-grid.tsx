@@ -177,6 +177,9 @@ interface IsometricGridProps {
 	g2Active?: boolean;
 	timeMachineNodes?: Array<{ id: string; grid: [number, number] }> | null;
 	eclipse?: { startedAt: number; durationMs: number } | null;
+	pinArcSeq?: number;
+	pinArcFromId?: string | null;
+	tourFlowSeq?: number;
 }
 
 interface ProjectedLabel {
@@ -306,6 +309,14 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 	let pulseEdgeFn: ((edgeId: string) => void) | undefined;
 	let triggerRewindFn: (() => void) | undefined;
 	let triggerGalleryFn: (() => void) | undefined;
+	let triggerPinArcFn: (() => void) | undefined;
+	let triggerTourFlowFn: (() => void) | undefined;
+	let pinArcSeqLocal = 0;
+	let lastPinArcEvent: {
+		seq: number;
+		from: { x: number; y: number; z: number };
+		to: { x: number; y: number; z: number };
+	} | null = null;
 	let batonSeq = 0;
 	let lastBatonEvent: {
 		seq: number;
@@ -478,6 +489,16 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 	createEffect(() => {
 		const seq = props.galleryTriggerSeq;
 		if (seq && seq > 0) triggerGalleryFn?.();
+	});
+
+	createEffect(() => {
+		const seq = props.pinArcSeq;
+		if (seq && seq > 0) triggerPinArcFn?.();
+	});
+
+	createEffect(() => {
+		const seq = props.tourFlowSeq;
+		if (seq && seq > 0) triggerTourFlowFn?.();
 	});
 
 	createEffect(() => {
@@ -676,6 +697,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		const floorMesh = new THREE.Mesh(floorGeo, floorMat);
 		// Top face sits at y = -0.005 (above tableReflector at y = -0.014) for satin anodized-slate reflection!
 		floorMesh.position.y = -0.145;
+		floorMesh.renderOrder = -1;
 		floorMesh.receiveShadow = true;
 		world.add(floorMesh);
 
@@ -708,6 +730,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		});
 		tableReflector.rotation.x = -Math.PI / 2;
 		tableReflector.position.y = -0.014;
+		tableReflector.renderOrder = -2;
 		world.add(tableReflector);
 
 		// Reusable radial contact-AO shadow texture grounding plinths firmly onto the slate deck
@@ -2501,6 +2524,73 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			flyTo(shotPos, center, 0.95, undefined, 32);
 		};
 
+		triggerPinArcFn = () => {
+			const globeRig = [...rigs.values()].find(
+				(r) => !r.isGhost && r.specialKind === "world-globe",
+			);
+			const fromRig =
+				(props.pinArcFromId ? rigs.get(props.pinArcFromId) : undefined) ??
+				[...rigs.values()].find(
+					(r) => !r.isGhost && r.specialKind === "intel-reader-display",
+				);
+			if (!globeRig || !fromRig) return;
+			pinArcSeqLocal++;
+			lastPinArcEvent = {
+				seq: pinArcSeqLocal,
+				from: {
+					x: fromRig.holder.position.x,
+					y: fromRig.holder.position.y,
+					z: fromRig.holder.position.z,
+				},
+				to: {
+					x: globeRig.holder.position.x,
+					y: globeRig.holder.position.y,
+					z: globeRig.holder.position.z,
+				},
+			};
+		};
+
+		// True "Ride the Conduit" camera dolly along live 3D routed cable curves
+		triggerTourFlowFn = () => {
+			if (reducedMotion || conduitRigs.length === 0) return;
+			const liveConduits = conduitRigs.filter((c) => !c.conn.isGhost);
+			if (liveConduits.length === 0) return;
+			const c = liveConduits[0];
+			userCameraOverrideUntil = performance.now() + 9000;
+			const ride = { u: 0 };
+			const p = new THREE.Vector3();
+			const ahead = new THREE.Vector3();
+			cancelFlight();
+			camTween = gsap.timeline({
+				onComplete: () => {
+					flyTo(
+						new THREE.Vector3(16.5, 15.2, 19.2),
+						new THREE.Vector3(0, 0.6, 0),
+						1.2,
+						undefined,
+						38,
+					);
+				},
+			});
+			camTween.to(ride, {
+				u: 1,
+				duration: 4.5,
+				ease: "power1.inOut",
+				onUpdate: () => {
+					const pt = safePointAt(c.curve, ride.u);
+					const nextPt = safePointAt(c.curve, Math.min(1, ride.u + 0.08));
+					if (pt && nextPt) {
+						p.copy(pt).add(new THREE.Vector3(0, 1.55, 1.8));
+						ahead.copy(nextPt).add(new THREE.Vector3(0, 0.6, 0));
+						camera.position.lerp(p, 0.2);
+						controls.target.lerp(ahead, 0.24);
+						camera.fov = 33;
+						camera.updateProjectionMatrix();
+					}
+				},
+			});
+		};
+
 		let width = 1;
 		let height = 1;
 		const resize = () => {
@@ -3352,7 +3442,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					}
 				}
 
-				// Advance burst tangent-aligned optical comets
+				// Advance burst tangent-aligned optical comets + arrival sparks
 				for (let i = burstPackets.length - 1; i >= 0; i--) {
 					const bp = burstPackets[i];
 					if (bp.delay > 0) {
@@ -3362,6 +3452,31 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					bp.mesh.visible = true;
 					bp.t += dt * 1.25;
 					if (bp.t >= 1) {
+						// Crisp brief optical spark flash on destination collar
+						const endPt = safePointAt(bp.conduit.curve, 1);
+						if (endPt) {
+							const spGeo = new THREE.SphereGeometry(0.16, 8, 8);
+							const spMat = new THREE.MeshBasicMaterial({
+								color: bp.conduit.emissiveColor,
+								transparent: true,
+								opacity: 0.9,
+								blending: THREE.AdditiveBlending,
+								depthWrite: false,
+							});
+							const sp = new THREE.Mesh(spGeo, spMat);
+							sp.position.copy(endPt);
+							conduitsGroup.add(sp);
+							gsap.to(sp.scale, { x: 2.2, y: 2.2, z: 2.2, duration: 0.22 });
+							gsap.to(spMat, {
+								opacity: 0,
+								duration: 0.22,
+								onComplete: () => {
+									conduitsGroup.remove(sp);
+									spGeo.dispose();
+									spMat.dispose();
+								},
+							});
+						}
 						highlightPort(bp.conduit.inPort, false);
 						conduitsGroup.remove(bp.mesh);
 						bp.mat.dispose();
@@ -3768,6 +3883,75 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				const reelRig = props.reelNodeId ? rigs.get(props.reelNodeId) : undefined;
 				const selRig = props.selectedId ? rigs.get(props.selectedId) : undefined;
 
+				// Compute architectural floor sectors + diegetic hero micro-world metadata
+				const visitedSec = new Set<string>();
+				const sectors: Array<{
+					id: string;
+					minX: number;
+					maxX: number;
+					minZ: number;
+					maxZ: number;
+					color: string;
+				}> = [];
+				for (const r of rigs.values()) {
+					if (r.isGhost || visitedSec.has(r.node.id)) continue;
+					const comp: NodeRig[] = [];
+					const q = [r.node.id];
+					visitedSec.add(r.node.id);
+					while (q.length > 0) {
+						const cur = q.shift() as string;
+						const cr = rigs.get(cur);
+						if (cr) comp.push(cr);
+						for (const e of props.connections) {
+							if (e.fromNode === cur && !visitedSec.has(e.toNode) && rigs.has(e.toNode)) {
+								visitedSec.add(e.toNode);
+								q.push(e.toNode);
+							}
+							if (e.toNode === cur && !visitedSec.has(e.fromNode) && rigs.has(e.fromNode)) {
+								visitedSec.add(e.fromNode);
+								q.push(e.fromNode);
+							}
+						}
+					}
+					if (comp.length >= 2) {
+						let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+						for (const cr of comp) {
+							minX = Math.min(minX, cr.node.grid[0]);
+							maxX = Math.max(maxX, cr.node.grid[0]);
+							minZ = Math.min(minZ, cr.node.grid[1]);
+							maxZ = Math.max(maxZ, cr.node.grid[1]);
+						}
+						sectors.push({
+							id: comp[0].node.id,
+							minX,
+							maxX,
+							minZ,
+							maxZ,
+							color: sectors.length % 2 === 0 ? "#38BDF8" : "#A78BFA",
+						});
+					}
+				}
+				const heroNodes = [...rigs.values()]
+					.filter(
+						(r) =>
+							!r.isGhost &&
+							(r.specialKind === "world-globe" ||
+								r.specialKind === "data-store" ||
+								r.specialKind === "local-llm-provider"),
+					)
+					.map((r) => ({
+						id: r.node.id,
+						specialKind: r.specialKind,
+						x: r.holder.position.x,
+						y: r.holder.position.y,
+						z: r.holder.position.z,
+						entityCount: r.node.runtimeState.metrics?.entityCount ?? 0,
+						active:
+							r.node.runtimeState.status === "streaming" ||
+							r.node.runtimeState.status === "thinking" ||
+							r.node.runtimeState.status === "tool_calling",
+					}));
+
 				extensionRuntime.tickAll(t, dt, {
 					mood: headMood,
 					filmStock: stock,
@@ -3776,6 +3960,9 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					micLevel: lips.micLevel,
 					voiceListening: headListening,
 					eclipse: props.eclipse ?? undefined,
+					sectors,
+					heroNodes,
+					pinArcEvent: lastPinArcEvent ?? undefined,
 					masterWorldPos: {
 						x: masterHead.root.position.x,
 						z: masterHead.root.position.z,
@@ -3836,6 +4023,14 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					}
 				}
 				const hasSpotlight = spotlightSet.size > 0 && !xray;
+				// True chiaroscuro on conduits: dim unrelated cables to uAlpha = 0.22
+				for (const c of conduitRigs) {
+					if (c.conn.isGhost) continue;
+					const cableLit =
+						!hasSpotlight ||
+						(spotlightSet.has(c.conn.fromNode) && spotlightSet.has(c.conn.toNode));
+					c.tubeMat.uniforms.uAlpha.value = cableLit ? 0.95 : 0.22;
+				}
 				for (const rig of rigs.values()) {
 					if (rig.isGhost) continue;
 					const inFocus = !hasSpotlight || spotlightSet.has(rig.node.id);

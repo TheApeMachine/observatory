@@ -78,6 +78,7 @@ export class ObservatoryAudioMixer {
 	private duplexGain: GainNode | null = null;
 	private duplexAnalyser: AnalyserNode | null = null;
 	private alertGain: GainNode | null = null;
+	private alertPanner: StereoPannerNode | null = null;
 	private alertAnalyser: AnalyserNode | null = null;
 
 	// Zero-chop AudioWorklet ring-buffer playback node
@@ -122,6 +123,17 @@ export class ObservatoryAudioMixer {
 
 	setMicLevel(level: number) {
 		this.micLevel = Math.max(0, Math.min(1, level));
+	}
+
+	/** Camera-relative stereo pan (-1 left .. +1 right) for sub-agent Kokoro voices. */
+	setAlertPan(pan: number) {
+		if (this.alertPanner && this.ctx) {
+			this.alertPanner.pan.setTargetAtTime(
+				Math.max(-1, Math.min(1, pan)),
+				this.ctx.currentTime,
+				0.06,
+			);
+		}
 	}
 
 	get isDucked(): boolean {
@@ -170,8 +182,15 @@ export class ObservatoryAudioMixer {
 			this.alertAnalyser = this.ctx.createAnalyser();
 			this.alertAnalyser.fftSize = 512;
 			this.alertAnalyser.smoothingTimeConstant = 0.65;
-			this.alertGain.connect(this.alertAnalyser);
-			this.alertAnalyser.connect(this.masterGain);
+			if (typeof this.ctx.createStereoPanner === "function") {
+				this.alertPanner = this.ctx.createStereoPanner();
+				this.alertGain.connect(this.alertAnalyser);
+				this.alertAnalyser.connect(this.alertPanner);
+				this.alertPanner.connect(this.masterGain);
+			} else {
+				this.alertGain.connect(this.alertAnalyser);
+				this.alertAnalyser.connect(this.masterGain);
+			}
 
 			this.freqBuf = new Uint8Array(this.duplexAnalyser.frequencyBinCount);
 			this.timeBuf = new Float32Array(this.duplexAnalyser.fftSize);
@@ -551,6 +570,7 @@ export class ObservatoryAudioMixer {
 		this.duplexGain = null;
 		this.duplexAnalyser = null;
 		this.alertGain = null;
+		this.alertPanner = null;
 		this.alertAnalyser = null;
 	}
 }

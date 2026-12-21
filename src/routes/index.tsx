@@ -377,6 +377,10 @@ function ObservatoryHome() {
 		startedAt: number;
 		durationMs: number;
 	} | null>(null);
+	const [pinArcSeq, setPinArcSeq] = createSignal(0);
+	const [pinArcFromId, setPinArcFromId] = createSignal<string | null>(null);
+	const [tourFlowSeq, setTourFlowSeq] = createSignal(0);
+	const [capturingReel, setCapturingReel] = createSignal(false);
 	const [historyFrames, setHistoryFrames] = createSignal<
 		Array<{ at: number; label: string; nodes: Array<{ id: string; grid: [number, number] }> }>
 	>([]);
@@ -1710,6 +1714,12 @@ function ObservatoryHome() {
 			nodes().find((n) => n.componentId === "llm-inference-server") ??
 			null,
 	);
+
+	// Automatic Room-Tone sidechain ducking (-18 dB when listening or speaking)
+	createEffect(() => {
+		const speakingNow = listening() || anyVoiceSpeaking() || audioMixer.isAlertSpeaking;
+		soundEngine.duckAmbient(speakingNow);
+	});
 
 	// Keep the local voice sidecar synced with the board's primary LLM (e.g. MTPLX Qwen 4 35B-A3B)
 	createEffect(() => {
@@ -3682,29 +3692,60 @@ function ObservatoryHome() {
 									variant="ghost"
 									onClick={() => {
 										setHeaderMenuOpen(false);
-										const live = nodes().filter((n) => !n.isGhost);
-										if (live.length === 0) return;
+										setTourFlowSeq((n) => n + 1);
 										setMorningReelActive(true);
-										setReelCaption("FOLLOW THE PACKET · PIPELINE TOUR");
-										live.slice(0, 6).forEach((n, idx) => {
-											window.setTimeout(() => {
-												setSelectedId(n.id);
-												setReelCaption(`STAGE ${idx + 1}/${Math.min(6, live.length)} · ${n.label.toUpperCase()}`);
-												setDirectorBeat({
-													kind: "thinking",
-													agentId: n.id,
-													agentLabel: n.label,
-													turn: idx + 1,
-													headline: n.label,
-												});
-											}, idx * 1900);
-										});
-										window.setTimeout(() => {
-											setMorningReelActive(false);
-										}, Math.min(6, live.length) * 1900 + 600);
+										setReelCaption("RIDE THE CONDUIT · LIVE PIPELINE DOLLY");
+										window.setTimeout(() => setMorningReelActive(false), 5400);
 									}}
 								>
 									▶ Tour Flow
+								</Control.Button>
+								<Control.Button
+									variant="ghost"
+									pressed={capturingReel()}
+									onClick={() => {
+										setHeaderMenuOpen(false);
+										if (capturingReel()) return;
+										const canvas = document.querySelector("canvas") as HTMLCanvasElement | null;
+										if (!canvas || typeof canvas.captureStream !== "function" || typeof MediaRecorder === "undefined") {
+											logWhisper("Cinema Reel capture unavailable in this browser.");
+											return;
+										}
+										setCapturingReel(true);
+										setMorningReelActive(true);
+										setReelCaption("OBSERVATORY OS · LIVE SPATIAL ARCHITECTURE");
+										setTourFlowSeq((n) => n + 1);
+										try {
+											const stream = canvas.captureStream(60);
+											const rec = new MediaRecorder(stream, { mimeType: "video/webm" });
+											const chunks: BlobPart[] = [];
+											rec.ondataavailable = (ev) => {
+												if (ev.data.size > 0) chunks.push(ev.data);
+											};
+											rec.onstop = () => {
+												const blob = new Blob(chunks, { type: "video/webm" });
+												const url = URL.createObjectURL(blob);
+												const a = document.createElement("a");
+												a.href = url;
+												a.download = `observatory-reel-${Date.now()}.webm`;
+												a.click();
+												window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+												setCapturingReel(false);
+												setMorningReelActive(false);
+												logWhisper("● Saved 60fps Cinema Reel (.webm)");
+											};
+											rec.start();
+											window.setTimeout(() => {
+												if (rec.state === "recording") rec.stop();
+											}, 8000);
+										} catch (err) {
+											setCapturingReel(false);
+											setMorningReelActive(false);
+											logWhisper(`Capture failed: ${err instanceof Error ? err.message : String(err)}`);
+										}
+									}}
+								>
+									{capturingReel() ? "● Recording…" : "● Capture Reel"}
 								</Control.Button>
 							</div>
 							<Control.Button
@@ -3832,7 +3873,11 @@ function ObservatoryHome() {
 					intelByReader={intelByReader()}
 					onStepReader={handleStepReader}
 					onReadReaderStory={handleReadReaderStory}
-					onFocusReaderGlobe={handleFocusReaderGlobe}
+					onFocusReaderGlobe={(readerId) => {
+						setPinArcFromId(readerId);
+						setPinArcSeq((n) => n + 1);
+						handleFocusReaderGlobe(readerId);
+					}}
 					constructionBeams={constructionBeams()}
 					uplinkBeams={uplinkBeams()}
 					delegationBeams={delegationBeams()}
@@ -3857,6 +3902,9 @@ function ObservatoryHome() {
 					g2Active={Boolean(g2HudStatus())}
 					timeMachineNodes={activeTimeMachineNodes()}
 					eclipse={eclipseSession()}
+					pinArcSeq={pinArcSeq()}
+					pinArcFromId={pinArcFromId()}
+					tourFlowSeq={tourFlowSeq()}
 					getLipSyncMetrics={() => audioMixer.getLipSyncMetrics()}
 					onSpeakToggle={(txt) => {
 						const sb = speechBubble();
