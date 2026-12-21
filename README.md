@@ -175,7 +175,7 @@ pnpm dev
 | **Observatory Web OS** | `pnpm dev:web` | `http://localhost:3000` | SolidJS + Three.js 3D OS & Nitro server |
 | **Voice Sidecar** | `pnpm dev:voice` | `ws://127.0.0.1:8765` | Parakeet v3 + Smart Turn v3.2 + Qwen3-TTS/Kokoro |
 | **Coding Sidecar** | `pnpm dev:coding` | `http://127.0.0.1:8766` | 3-Tier Forge, Vision Gate, Dream Mode & Canary |
-| **Even G2 Relay** | `pnpm dev:relay` | `http://127.0.0.1:8787` | Smart-glasses HUD, approvals & live PCM audio relay |
+| **Even G2 Relay** | `pnpm dev:relay` | `http://localhost:3010` | Smart-glasses HUD, approvals & live PCM audio relay |
 
 Disable individual sidecars anytime with `OBSERVATORY_NO_VOICE=1`, `OBSERVATORY_NO_CODING=1`, or `OBSERVATORY_NO_RELAY=1`.
 

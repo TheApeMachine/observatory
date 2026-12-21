@@ -26,7 +26,7 @@ flowchart TB
     LLM["MTPLX / OpenAI-Compat LLM (Qwen 4 35B-A3B)"]
     Voice["voice-sidecar (:8765) — Python MLX"]
     Coding["coding-sidecar (:8766) — Node ESM"]
-    Relay["glasses/relay (:8787) — Even G2 Relay"]
+    Relay["glasses/relay (:3010) — Even G2 Relay"]
   end
 
   subgraph Hardware["Companion Hardware"]

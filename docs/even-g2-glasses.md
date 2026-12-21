@@ -8,7 +8,7 @@ Observatory treats the **Even Realities G2** smart glasses as a first-class hard
 
 ```mermaid
 flowchart LR
-  OS["Observatory Web OS (:3000)"] -- "Graph, Headlines, VOX Captions & pendingApproval" --> Relay["glasses/relay (:8787)"]
+  OS["Observatory Web OS (:3000)"] -- "Graph, Headlines, VOX Captions & pendingApproval" --> Relay["glasses/relay (:3010)"]
   Relay -- "2×2 Bayer-Dithered Tiles (576×288)" --> G2["Even Realities G2 Glasses"]
   G2 -- "Menu: Approve / Reject / Sky View / Poll" --> Relay
   G2 -- "90 ms PCM Audio Frames" --> Relay

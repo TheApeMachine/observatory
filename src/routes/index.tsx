@@ -161,8 +161,8 @@ export const Route = createFileRoute("/")({ component: ObservatoryHome });
 /** localStorage read that survives SSR (Node exposes a throwing getter). */
 function readStoredMicSource(): "device" | "glasses" {
   try {
-    if (typeof localStorage !== "undefined") {
-      const v = localStorage.getItem("ovg-mic-source");
+    if (typeof window !== "undefined" && typeof window.localStorage !== "undefined") {
+      const v = window.localStorage.getItem("ovg-mic-source");
       if (v === "device" || v === "glasses") return v;
     }
   } catch {
@@ -420,8 +420,8 @@ function ObservatoryHome() {
 	);
 	createEffect(() => {
 		try {
-			if (typeof localStorage !== "undefined")
-				localStorage.setItem("ovg-mic-source", micSource());
+			if (typeof window !== "undefined" && typeof window.localStorage !== "undefined")
+				window.localStorage.setItem("ovg-mic-source", micSource());
 		} catch {
 			// SSR / private mode — persistence is best-effort
 		}
@@ -508,6 +508,14 @@ function ObservatoryHome() {
 		if (slateTimer) window.clearTimeout(slateTimer);
 		slateTimer = window.setTimeout(() => setCamSlateText(""), 1450);
 	};
+	const openErrorIncidents = createMemo(() =>
+		incidents().filter(
+			(i) =>
+				i.status !== "resolved" &&
+				i.status !== "suppressed" &&
+				i.severity === "error",
+		),
+	);
 	const errorAlertActive = createMemo(
 		() =>
 			openErrorIncidents().length > 0 ||
@@ -1199,14 +1207,6 @@ function ObservatoryHome() {
 		return res.incidents;
 	};
 
-	const openErrorIncidents = createMemo(() =>
-		incidents().filter(
-			(i) =>
-				i.status !== "resolved" &&
-				i.status !== "suppressed" &&
-				i.severity === "error",
-		),
-	);
 	const healingIncident = createMemo(
 		() => incidents().find((i) => i.status === "healing") ?? null,
 	);

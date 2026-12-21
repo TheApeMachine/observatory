@@ -32,6 +32,11 @@ export default defineConfig({
 	resolve: {
 		tsconfigPaths: true,
 	},
+	server: {
+		watch: {
+			ignored: ["**/voice-sidecar/.venv/**", "**/glasses/**"],
+		},
+	},
 	plugins: [
 		shimMockupAgentConfig(),
 		devtools(),
