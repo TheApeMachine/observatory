@@ -823,7 +823,7 @@ function renderVox(
   // Pending Warden / Approval Gate banner at bottom if present
   if (ws.pendingApproval && h > 180 * px) {
     const by = h - 38 * px;
-    drawBrackets(ctx, pad, by, maxW, 28 * px, 6 * px, 14, 1);
+    drawBrackets(ctx, pad, by, maxW, 28 * px, 6 * px, 14);
     ctx.fillStyle = L(14);
     drawText(
       ctx,

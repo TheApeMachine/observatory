@@ -15,3 +15,6 @@ __unconfig*
 workspace/
 .observatory-coding-state.json
 .observatory-evolution/
+.pyc
+voice-sidecar/__pycache__/brain.cpython-315.pyc
+voice-sidecar/__pycache__/server.cpython-315.pyc

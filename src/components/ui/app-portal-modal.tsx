@@ -115,7 +115,7 @@ export const AppPortalModal = (props: AppPortalModalProps) => {
 				}}
 				title={props.node.label}
 				sandbox="allow-scripts"
-				srcDoc={props.node.config.portalHtml?.trim() || DEFAULT_DASHBOARD_HTML}
+				srcdoc={props.node.config.portalHtml?.trim() || DEFAULT_DASHBOARD_HTML}
 				style={{
 					flex: "1",
 					width: "100%",

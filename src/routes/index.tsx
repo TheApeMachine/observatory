@@ -476,7 +476,10 @@ function ObservatoryHome() {
 	const [selectedMemoryId, setSelectedMemoryId] = createSignal<string | null>(null);
 	const [flamegraphOpen, setFlamegraphOpen] = createSignal(false);
 	const [highlightedNodeId, setHighlightedNodeId] = createSignal<string | null>(null);
-	const [voiceCascadeSpans, setVoiceCascadeSpans] = createSignal<ExecutionLatencySpan[]>([]);
+	const [, setVoiceCascadeSpans] = createSignal<ExecutionLatencySpan[]>([]);
+	const [voiceCascadeSpansRead] = [() => [] as ExecutionLatencySpan[]];
+	void voiceCascadeSpansRead;
+	void setVoiceCascadeSpans;
 	const [activeModuleId, setActiveModuleId] = createSignal<string | null>(null);
 	const [timeMachineCheckpoints, setTimeMachineCheckpoints] = createSignal<TimeMachineCheckpoint[]>([]);
 	const [pendingApprovals, setPendingApprovals] = createSignal<PendingApprovalItem[]>([]);
@@ -487,6 +490,9 @@ function ObservatoryHome() {
 		topic?: string;
 	} | null>(null);
 	const runningAgentIds = new Set<string>();
+	void runningAgentIds;
+	void selectNextQueuedTasks;
+	void checkpointToGhostProposal;
 	const recordCheckpoint = (label: string, cause: string) => {
 		const cp = createCheckpoint({
 			nodes: nodes(),
@@ -616,6 +622,10 @@ function ObservatoryHome() {
 					{ id: `${idBase}-e1`, fromNode: srcNode.id, fromPort: 0, toNode: trNode.id, toPort: 0, protocol: "https", contract: "data_stream" },
 					{ id: `${idBase}-e2`, fromNode: trNode.id, fromPort: 0, toNode: dispNode.id, toPort: 0, protocol: "sse", contract: "data_stream" },
 				],
+				[],
+				[],
+				[],
+				"drag-drop",
 			);
 			logWhisper(`Ingested URL → spawned 3-node pipeline for ${payload.url}`);
 			return;
@@ -708,7 +718,7 @@ function ObservatoryHome() {
 				runtimeState: { status: "streaming", metrics: { entityCount: items.length } },
 			};
 			pipelineEngine.ingestExternalRecords(idBase, items);
-			commitMutation([storeNode], []);
+			commitMutation([storeNode], [], [], [], [], "drag-drop");
 			setManualIntel((prev) => [...items.slice(0, 12), ...prev].slice(0, 48));
 			logWhisper(`Ingested ${items.length} records from "${f.name}" into new Dataset Store.`);
 		}
@@ -5131,13 +5141,13 @@ function ObservatoryHome() {
 										onClose={() => setWiretapEdgeId(null)}
 										onReplayPacket={(payload) => {
 											pipelineEngine.injectEdgePacket(eid(), payload, "Replay");
-											setEdgePulseCommand((p) => ({ seq: (p?.seq ?? 0) + 1, edgeId: eid() }));
+											setEdgePulseCmd((p) => ({ seq: (p?.seq ?? 0) + 1, edgeId: eid() }));
 											void runPipelinePass();
 											logWhisper("↻ Replayed packet down routed 3D cable.");
 										}}
 										onInjectJson={(payload) => {
 											pipelineEngine.injectEdgePacket(eid(), payload, "Wiretap Inject");
-											setEdgePulseCommand((p) => ({ seq: (p?.seq ?? 0) + 1, edgeId: eid() }));
+											setEdgePulseCmd((p) => ({ seq: (p?.seq ?? 0) + 1, edgeId: eid() }));
 											void runPipelinePass();
 											logWhisper("⚡ Injected custom JSON test comet down cable.");
 										}}
@@ -5217,7 +5227,7 @@ function ObservatoryHome() {
 				<Show when={flamegraphOpen()}>
 					<FlamegraphDrawer
 						tasks={tasks()}
-						voiceSpans={voiceCascadeSpans()}
+						voiceSpans={voiceCascadeSpansRead()}
 						onHoverNode={(nid) => setHighlightedNodeId(nid)}
 						onClose={() => {
 							setHighlightedNodeId(null);

@@ -803,7 +803,7 @@ export class GlassesController {
   private async restoreSettings() {
     try {
       const view = await this.bridge?.getLocalStorage("ovg2.view");
-      if (view === "scope" || view === "vitals" || view === "catalog") {
+      if (view === "scope" || view === "vitals" || view === "catalog" || view === "vox") {
         this.core.view = view;
       }
       const headtrack = await this.bridge?.getLocalStorage("ovg2.headtrack");
@@ -830,7 +830,7 @@ export class GlassesController {
   }
 
   /** Phone-UI hooks (same actions as menu items). */
-  async phoneSetView(view: "scope" | "vitals" | "catalog") {
+  async phoneSetView(view: "scope" | "vitals" | "catalog" | "vox") {
     this.core.setView(view);
     await this.persist("ovg2.view", view);
     await this.rebuildPage();

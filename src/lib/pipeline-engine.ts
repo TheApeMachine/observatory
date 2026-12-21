@@ -189,7 +189,7 @@ export class GraphPipelineEngine {
 
 	/** Inject a custom JSON payload straight onto a routed 3D cable for live testing/replay. */
 	injectEdgePacket(edgeId: string, rawPayload: Record<string, unknown>, nodeLabel = "Wiretap Inject") {
-		const item = normalizeRecord(rawPayload, 0, nodeLabel, "wiretap", Date.now());
+		const item = normalizeRecord(rawPayload, 0, `inj-${edgeId}`, nodeLabel, null, nodeLabel);
 		const rec: WorldIntelItem = item ?? {
 			id: `inj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
 			title: String(rawPayload.title ?? rawPayload.name ?? "Injected Packet"),
@@ -656,6 +656,7 @@ export class GraphPipelineEngine {
 		}
 
 		// Feed external stream-source & file-watcher ring buffers into DAG
+		const externalActiveIds: string[] = [];
 		for (const node of nodes) {
 			if (node.isGhost) continue;
 			if (node.specialKind === "stream-source" || node.specialKind === "file-watcher") {
@@ -669,7 +670,7 @@ export class GraphPipelineEngine {
 						lastEvent: `Emitting ${buf.length} buffered live events`,
 						metrics: { throughput: buf.length },
 					});
-					activeSourceIds.add(node.id);
+					externalActiveIds.push(node.id);
 					for (const e of edges) {
 						if (e.fromNode === node.id) pulsedEdgeIds.push(e.id);
 					}
@@ -723,7 +724,7 @@ export class GraphPipelineEngine {
 		}
 
 		const nodeById = new Map(nodes.map((n) => [n.id, n]));
-		const activeSourceIds = new Set([...refreshedSources, ...firedCronIds]);
+		const activeSourceIds = new Set([...refreshedSources, ...firedCronIds, ...externalActiveIds]);
 		for (const id of orderedIds) {
 			const node = nodeById.get(id);
 			if (!node) continue;

@@ -152,6 +152,8 @@ export function checkpointToGhostProposal(
 
 	return {
 		id: `ghost-fork-${checkpoint.id}`,
+		proposerNodeId: "time-machine",
+		proposerLabel: "4D Time Machine",
 		summary: `Timeline Fork: "${checkpoint.label}" (${ghostNodes.length} restored node${ghostNodes.length === 1 ? "" : "s"}, ${ghostEdges.length} link${ghostEdges.length === 1 ? "" : "s"})`,
 		createdAt: Date.now(),
 		nodes: ghostNodes,
