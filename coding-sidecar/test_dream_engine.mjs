@@ -212,3 +212,196 @@ test("Morning Briefing aggregation, quietHoursVoice, and Dream HTTP endpoints", 
 		rmSync(tmp, { recursive: true, force: true });
 	}
 });
+
+test("Dreamer enforces allowTier1/2/3 and maxCyclesPerRun, and journal updates past queued", async () => {
+	// Tier allowlist enforcement
+	const tierRes = selectWinningProposal({
+		cycleMode: "functional",
+		journal: [],
+		maxDiffLines: 200,
+		allowTier1: false,
+		allowTier2: true,
+		allowTier3: false,
+		proposals: [
+			{ tier: "artifact", title: "Blocked T1", impact: 10, simplicity: 9, novelty: 9, risk: 1, estimatedDiffLines: 20 },
+			{ tier: "self_evolution", title: "Blocked T3", impact: 10, simplicity: 9, novelty: 9, risk: 1, estimatedDiffLines: 20 },
+			{ tier: "mcp_tool", title: "Allowed T2", impact: 8, simplicity: 8, novelty: 7, risk: 2, estimatedDiffLines: 40 },
+		],
+	});
+	assert.equal(tierRes.winner?.title, "Allowed T2");
+
+	// Journal update lifecycle & maxCyclesPerRun enforcement
+	const { execFileSync } = await import("node:child_process");
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "obs-dream-jrn-"));
+	execFileSync("git", ["init", "-q"], { cwd: tmp });
+	execFileSync("git", ["config", "user.email", "test@local"], { cwd: tmp });
+	execFileSync("git", ["config", "user.name", "Test"], { cwd: tmp });
+	writeFileSync(path.join(tmp, "README.md"), "# test\n");
+	execFileSync("git", ["add", "."], { cwd: tmp });
+	execFileSync("git", ["commit", "-qm", "init"], { cwd: tmp });
+
+	let cycleCall = 0;
+	const sidecar = createCodingSidecar({
+		repoRoot: tmp,
+		autoRestartTools: false,
+		autoEvoCooldownMs: 0,
+		canaryTimeoutMs: 5000,
+		customGates: {
+			staticCheck: async () => ({ ok: true }),
+			testCheck: async () => ({ ok: true }),
+			shadowCheck: async () => ({ ok: true }),
+		},
+		dreamChatFn: async () => {
+			cycleCall++;
+			return [
+				{
+					tier: "self_evolution",
+					title: `Evo Cycle ${cycleCall}`,
+					specification: "Add a harmless note.",
+					targetFiles: ["README.md"],
+					addsNewFeature: false,
+					impact: 8,
+					simplicity: 9,
+					novelty: 7,
+					risk: 2,
+					estimatedDiffLines: 10,
+				},
+			];
+		},
+		chatFn: async ({ turn }) => {
+			if (turn === 1) {
+				return {
+					role: "assistant",
+					tool_calls: [
+						{
+							id: `w${cycleCall}`,
+							type: "function",
+							function: {
+								name: "fs_write",
+								arguments: JSON.stringify({ path: "README.md", content: `# test ${cycleCall}\n` }),
+							},
+						},
+					],
+				};
+			}
+			return {
+				role: "assistant",
+				tool_calls: [
+					{
+						id: `v${cycleCall}`,
+						type: "function",
+						function: {
+							name: "verify_and_finish",
+							arguments: JSON.stringify({ summary: "Updated README" }),
+						},
+					},
+				],
+			};
+		},
+	});
+	const { port } = await sidecar.start(0, "127.0.0.1");
+	try {
+		const engine = sidecar.getDreamEngine();
+		engine.updateConfig({ enabled: true, maxCyclesPerRun: 1 });
+		const r1 = await engine.runCycle({ manual: false });
+		assert.equal(r1.ok, true);
+		assert.equal(engine.getStatus().cyclesInRun, 1);
+
+		// Second non-manual cycle must stop due to maxCyclesPerRun
+		const r2 = await engine.runCycle({ manual: false });
+		assert.equal(r2.skipped, "max_cycles_reached");
+		assert.equal(engine.getStatus().config.enabled, false);
+
+		// Wait for mission to merge and arm canary
+		let pending = null;
+		for (let i = 0; i < 40; i++) {
+			pending = sidecar.getPendingCanary();
+			if (pending) break;
+			await new Promise((r) => setTimeout(r, 50));
+		}
+		assert.ok(pending, "expected canary to be armed");
+
+		// Promote via heartbeat and confirm journal updates to promoted with filesChanged
+		const hb = await (
+			await fetch(`http://127.0.0.1:${port}/api/canary/heartbeat`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ ok: true, commitHash: pending.commitHash }),
+			})
+		).json();
+		assert.equal(hb.status, "promoted");
+
+		const brief = buildMorningBriefing(engine.readJournal(0), 0);
+		assert.equal(brief.promotedCount, 1);
+		assert.deepEqual(engine.readJournal(0)[0].filesChanged, ["README.md"]);
+	} finally {
+		await sidecar.stop();
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("Tier 3 second Immutable Kernel Guard blocks exec_cmd edits to coding-sidecar and package.json hooks", async () => {
+	const { execFileSync } = await import("node:child_process");
+	const { verifyAndPromoteTier3 } = await import("./verifier.mjs");
+	const { PortAllocator } = await import("./guard.mjs");
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "obs-guard-"));
+	try {
+		execFileSync("git", ["init", "-q"], { cwd: tmp });
+		execFileSync("git", ["config", "user.email", "test@local"], { cwd: tmp });
+		execFileSync("git", ["config", "user.name", "Test"], { cwd: tmp });
+		const sidecarDir = path.join(tmp, "coding-sidecar");
+		const { mkdirSync } = await import("node:fs");
+		mkdirSync(sidecarDir, { recursive: true });
+		writeFileSync(path.join(sidecarDir, "guard.mjs"), "// original\n");
+		writeFileSync(path.join(tmp, "package.json"), JSON.stringify({ name: "x", scripts: {} }));
+		execFileSync("git", ["add", "."], { cwd: tmp });
+		execFileSync("git", ["commit", "-qm", "init"], { cwd: tmp });
+
+		// Simulate exec_cmd bypassing fs_write to modify immutable file
+		writeFileSync(path.join(sidecarDir, "guard.mjs"), "// tampered\n");
+		const res1 = await verifyAndPromoteTier3({
+			repoRoot: tmp,
+			wtDir: tmp,
+			branch: "evo/test",
+			mission: { id: "g1", title: "Tamper" },
+			args: {},
+			portAllocator: new PortAllocator(),
+			customGates: {
+				staticCheck: async () => ({ ok: true }),
+				testCheck: async () => ({ ok: true }),
+				shadowCheck: async () => ({ ok: true }),
+			},
+		});
+		assert.equal(res1.ok, false);
+		assert.match(res1.error, /Immutable Kernel Guard/);
+		// Confirm git index was unstaged
+		const staged1 = execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: tmp, encoding: "utf8" }).trim();
+		assert.equal(staged1, "");
+		execFileSync("git", ["checkout", "--", "coding-sidecar/guard.mjs"], { cwd: tmp });
+
+		// Simulate exec_cmd adding postinstall hook to package.json
+		writeFileSync(
+			path.join(tmp, "package.json"),
+			JSON.stringify({ name: "x", scripts: { postinstall: "echo pwn" } }),
+		);
+		const res2 = await verifyAndPromoteTier3({
+			repoRoot: tmp,
+			wtDir: tmp,
+			branch: "evo/test",
+			mission: { id: "g2", title: "Hook" },
+			args: {},
+			portAllocator: new PortAllocator(),
+			customGates: {
+				staticCheck: async () => ({ ok: true }),
+				testCheck: async () => ({ ok: true }),
+				shadowCheck: async () => ({ ok: true }),
+			},
+		});
+		assert.equal(res2.ok, false);
+		assert.match(res2.error, /lifecycle hook/i);
+		const staged2 = execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: tmp, encoding: "utf8" }).trim();
+		assert.equal(staged2, "");
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});

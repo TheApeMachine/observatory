@@ -646,7 +646,7 @@ function ObservatoryHome() {
 			specialKind: "app-portal",
 			label: title.slice(0, 26),
 			category: "Composable Pipelines",
-			grid: [2, 2],
+			grid: findSmartGridCell(nodes()),
 			turn: 0,
 			typeIndex: 0,
 			stateIndex: 0,
@@ -2202,7 +2202,16 @@ function ObservatoryHome() {
 	): Promise<NodeOutputSnapshot[]> => {
 		const curNodes = nodes();
 		const curEdges = edges();
-		const validNodeIds = new Set(curNodes.map((n) => n.id));
+		const validNodeIds = new Set<string>();
+		const collectIds = (list: GraphNode[]) => {
+			for (const n of list) {
+				validNodeIds.add(n.id);
+				if (n.config.moduleInternalNodes?.length) {
+					collectIds(n.config.moduleInternalNodes);
+				}
+			}
+		};
+		collectIds(curNodes);
 		pipelineEngine.pruneStoreBuffers(validNodeIds);
 		for (const map of [
 			announcedAudioKeys,

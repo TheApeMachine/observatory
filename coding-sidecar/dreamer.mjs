@@ -41,6 +41,9 @@ export function selectWinningProposal({
 	journal = [],
 	maxDiffLines = 280,
 	cycleMode = "functional",
+	allowTier1 = true,
+	allowTier2 = true,
+	allowTier3 = true,
 }) {
 	const recentPromoted = journal
 		.filter((j) => j.status === "promoted")
@@ -57,6 +60,7 @@ export function selectWinningProposal({
 
 	for (const p of proposals) {
 		const title = String(p?.title ?? "").trim();
+		const tier = typeof p?.tier === "string" ? p.tier.trim() : "";
 		const impact = Number(p?.impact ?? 0);
 		const simplicity = Number(p?.simplicity ?? 0);
 		const novelty = Number(p?.novelty ?? 0);
@@ -69,6 +73,12 @@ export function selectWinningProposal({
 
 		const rejects = [];
 		if (!title) rejects.push("missing_title");
+		if (tier === "artifact" && !allowTier1) rejects.push("tier_disabled (artifact)");
+		if (tier === "mcp_tool" && !allowTier2) rejects.push("tier_disabled (mcp_tool)");
+		if (tier === "self_evolution" && !allowTier3) rejects.push("tier_disabled (self_evolution)");
+		if (tier && !["artifact", "mcp_tool", "self_evolution"].includes(tier)) {
+			rejects.push(`invalid_tier (${tier})`);
+		}
 		if (seenTitles.has(title.toLowerCase())) rejects.push("duplicate_recent_title");
 		if (estLines > maxDiffLines) rejects.push(`diff_too_large (${estLines}>${maxDiffLines})`);
 		if (cycleMode === "consolidation" && addsFeature) {
@@ -185,11 +195,13 @@ export class DreamEngine {
 
 		this.phase = "sleeping";
 		this.cycleIndex = 0;
+		this.cyclesInRun = 0;
 		this.nextCycleAt = null;
 		this.lastUserActivityAt = 0;
 		this.osContext = {};
 		this._timer = null;
 		this._running = false;
+		this._pendingUpdates = new Map();
 	}
 
 	_ensureDirs() {
@@ -216,13 +228,51 @@ export class DreamEngine {
 	appendJournal(entry) {
 		this._ensureDirs();
 		const seq = this.readJournal(0).length + 1;
+		const pending = entry?.id ? this._pendingUpdates.get(entry.id) : undefined;
+		if (pending && entry?.id) this._pendingUpdates.delete(entry.id);
 		const full = {
 			seq,
 			timestamp: Date.now(),
 			...entry,
+			...(pending ? { ...pending, updatedAt: Date.now() } : {}),
 		};
 		appendFileSync(this.journalPath, `${JSON.stringify(full)}\n`, "utf8");
 		return full;
+	}
+
+	updateJournalEntry(id, patch = {}) {
+		if (!id) return null;
+		const entries = this.readJournal(0);
+		let idx = -1;
+		for (let i = entries.length - 1; i >= 0; i--) {
+			if (entries[i]?.id === id) {
+				idx = i;
+				break;
+			}
+		}
+		if (idx === -1) {
+			const prev = this._pendingUpdates.get(id) ?? {};
+			this._pendingUpdates.set(id, { ...prev, ...patch });
+			return null;
+		}
+		const updated = {
+			...entries[idx],
+			...patch,
+			updatedAt: Date.now(),
+		};
+		entries[idx] = updated;
+		this._ensureDirs();
+		writeFileSync(
+			this.journalPath,
+			entries.map((e) => JSON.stringify(e)).join("\n") + "\n",
+			"utf8",
+		);
+		this.emit?.("dream_journal_updated", updated);
+		this.emit?.("dream_status", this.getStatus());
+		if (updated.status === "promoted") {
+			this.onPromotion?.(updated);
+		}
+		return updated;
 	}
 
 	readRoadmap() {
@@ -258,6 +308,7 @@ export class DreamEngine {
 			config: this.config,
 			phase: this.phase,
 			cycleIndex: this.cycleIndex,
+			cyclesInRun: this.cyclesInRun,
 			nextCycleMode: getCycleMode(this.cycleIndex),
 			nextCycleAt: this.nextCycleAt,
 			quietVoiceActive: this.shouldSuppressVoice(),
@@ -276,6 +327,7 @@ export class DreamEngine {
 	}
 
 	updateConfig(patch = {}) {
+		const wasEnabled = this.config.enabled;
 		const next = { ...this.config };
 		if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
 		if (typeof patch.intervalMinutes === "number") {
@@ -289,6 +341,9 @@ export class DreamEngine {
 		}
 		for (const k of ["allowTier1", "allowTier2", "allowTier3", "quietHoursVoice"]) {
 			if (typeof patch[k] === "boolean") next[k] = patch[k];
+		}
+		if (!wasEnabled && next.enabled) {
+			this.cyclesInRun = 0;
 		}
 		this.config = next;
 		this._reschedule();
@@ -385,6 +440,14 @@ export class DreamEngine {
 		if (this._running) {
 			return { ok: false, error: "Dream cycle already running." };
 		}
+		if (!manual && this.cyclesInRun >= this.config.maxCyclesPerRun) {
+			this.config = { ...this.config, enabled: false };
+			this.phase = "sleeping";
+			this.nextCycleAt = null;
+			this.stop();
+			this.emit?.("dream_status", this.getStatus());
+			return { ok: true, skipped: "max_cycles_reached" };
+		}
 		if (!manual && this.lastUserActivityAt > 0) {
 			const idleMin = (Date.now() - this.lastUserActivityAt) / 60_000;
 			if (idleMin < this.config.pauseWhenUserActiveMinutes) {
@@ -396,6 +459,7 @@ export class DreamEngine {
 		this._running = true;
 		const cycleMode = getCycleMode(this.cycleIndex);
 		this.cycleIndex++;
+		this.cyclesInRun++;
 		this.phase = "dreaming";
 		this.emit?.("dream_status", this.getStatus());
 
@@ -410,6 +474,9 @@ export class DreamEngine {
 				journal,
 				maxDiffLines: this.config.maxDiffLines,
 				cycleMode,
+				allowTier1: this.config.allowTier1,
+				allowTier2: this.config.allowTier2,
+				allowTier3: this.config.allowTier3,
 			});
 
 			if (!critique.winner) {

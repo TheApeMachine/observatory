@@ -3540,6 +3540,17 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		let lastConduitSig = "";
 		const proj = new THREE.Vector3();
 		const toCamera = new THREE.Vector3();
+		const tangentTarget = new THREE.Vector3();
+		let lastSectorsSig = "";
+		let cachedSectors: Array<{
+			id: string;
+			minX: number;
+			maxX: number;
+			minZ: number;
+			maxZ: number;
+			color: string;
+			count: number;
+		}> = [];
 
 		const tick = (now: number) => {
 			rafId = requestAnimationFrame(tick);
@@ -3811,7 +3822,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				}
 
 				// Advance ambient tangent-aligned optical light comets
-				const tangentTarget = new THREE.Vector3();
 				if (!reducedMotion) {
 					for (const c of conduitRigs) {
 						if (c.conn.isGhost) continue;
@@ -4396,7 +4406,13 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				if (delegationTargets.length > 0) {
 					const dt0 = delegationTargets[0];
 					const curSeq = Math.floor(t * 0.5);
-					if (!lastBatonEvent || Math.abs(lastBatonEvent.to.x - dt0.worldPos.x) > 0.2) {
+					if (
+						!lastBatonEvent ||
+						Math.hypot(
+							lastBatonEvent.to.x - dt0.worldPos.x,
+							lastBatonEvent.to.z - dt0.worldPos.z,
+						) > 0.2
+					) {
 						batonSeq++;
 						lastBatonEvent = {
 							seq: batonSeq,
@@ -4416,56 +4432,63 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				const reelRig = props.reelNodeId ? rigs.get(props.reelNodeId) : undefined;
 				const selRig = props.selectedId ? rigs.get(props.selectedId) : undefined;
 
-				// Compute architectural floor sectors + diegetic hero micro-world metadata
-				const visitedSec = new Set<string>();
-				const sectors: Array<{
-					id: string;
-					minX: number;
-					maxX: number;
-					minZ: number;
-					maxZ: number;
-					color: string;
-					count: number;
-				}> = [];
+				// Compute architectural floor sectors only when node/edge topology changes
+				let sectorsSig = "";
 				for (const r of rigs.values()) {
-					if (r.isGhost || visitedSec.has(r.node.id)) continue;
-					const comp: NodeRig[] = [];
-					const q = [r.node.id];
-					visitedSec.add(r.node.id);
-					while (q.length > 0) {
-						const cur = q.shift() as string;
-						const cr = rigs.get(cur);
-						if (cr) comp.push(cr);
-						for (const e of props.connections) {
-							if (e.fromNode === cur && !visitedSec.has(e.toNode) && rigs.has(e.toNode)) {
-								visitedSec.add(e.toNode);
-								q.push(e.toNode);
-							}
-							if (e.toNode === cur && !visitedSec.has(e.fromNode) && rigs.has(e.fromNode)) {
-								visitedSec.add(e.fromNode);
-								q.push(e.fromNode);
-							}
-						}
-					}
-					if (comp.length >= 2) {
-						let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-						for (const cr of comp) {
-							minX = Math.min(minX, cr.node.grid[0]);
-							maxX = Math.max(maxX, cr.node.grid[0]);
-							minZ = Math.min(minZ, cr.node.grid[1]);
-							maxZ = Math.max(maxZ, cr.node.grid[1]);
-						}
-						sectors.push({
-							id: comp[0].node.id,
-							minX,
-							maxX,
-							minZ,
-							maxZ,
-							color: sectors.length % 2 === 0 ? "#38BDF8" : "#A78BFA",
-							count: comp.length,
-						});
+					if (!r.isGhost) {
+						sectorsSig += `${r.node.id}@${r.node.grid[0]},${r.node.grid[1]}|`;
 					}
 				}
+				sectorsSig += "#";
+				for (const e of props.connections) {
+					if (!e.isGhost) sectorsSig += `${e.fromNode}>${e.toNode}|`;
+				}
+				if (sectorsSig !== lastSectorsSig) {
+					lastSectorsSig = sectorsSig;
+					const visitedSec = new Set<string>();
+					const nextSectors: typeof cachedSectors = [];
+					for (const r of rigs.values()) {
+						if (r.isGhost || visitedSec.has(r.node.id)) continue;
+						const comp: NodeRig[] = [];
+						const q = [r.node.id];
+						visitedSec.add(r.node.id);
+						while (q.length > 0) {
+							const cur = q.shift() as string;
+							const cr = rigs.get(cur);
+							if (cr) comp.push(cr);
+							for (const e of props.connections) {
+								if (e.fromNode === cur && !visitedSec.has(e.toNode) && rigs.has(e.toNode)) {
+									visitedSec.add(e.toNode);
+									q.push(e.toNode);
+								}
+								if (e.toNode === cur && !visitedSec.has(e.fromNode) && rigs.has(e.fromNode)) {
+									visitedSec.add(e.fromNode);
+									q.push(e.fromNode);
+								}
+							}
+						}
+						if (comp.length >= 2) {
+							let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+							for (const cr of comp) {
+								minX = Math.min(minX, cr.node.grid[0]);
+								maxX = Math.max(maxX, cr.node.grid[0]);
+								minZ = Math.min(minZ, cr.node.grid[1]);
+								maxZ = Math.max(maxZ, cr.node.grid[1]);
+							}
+							nextSectors.push({
+								id: comp[0].node.id,
+								minX,
+								maxX,
+								minZ,
+								maxZ,
+								color: nextSectors.length % 2 === 0 ? "#38BDF8" : "#A78BFA",
+								count: comp.length,
+							});
+						}
+					}
+					cachedSectors = nextSectors;
+				}
+				const sectors = cachedSectors;
 				const heroNodes = [...rigs.values()]
 					.filter(
 						(r) =>

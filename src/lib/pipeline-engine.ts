@@ -330,6 +330,72 @@ export class GraphPipelineEngine {
 			llmProvider?: LlmProviderRuntimeOpts;
 		},
 	): Promise<PipelineEvaluationResult> {
+		const { result } = await this.stepGraphInternal(nodes, edges, opts);
+		return result;
+	}
+
+	private computeModuleSignature(node: GraphNode, depth = 0): string {
+		if (depth > 4 || node.specialKind !== "module-group") return "";
+		const innerNodes = node.config.moduleInternalNodes ?? [];
+		const innerEdges = node.config.moduleInternalEdges ?? [];
+		const boundary = node.config.moduleBoundaryEdges ?? [];
+		const nSig = innerNodes
+			.map((inNode) => {
+				const cached = this.httpCache.get(inNode.id);
+				const cachedLlm = this.llmCache.get(inNode.id);
+				const storeCount = this.storeBuffers.get(inNode.id)?.length ?? 0;
+				const gatePend = this.gatePending.get(inNode.id)?.size ?? 0;
+				const gateApp = this.gateApproved.get(inNode.id)?.length ?? 0;
+				return [
+					inNode.id,
+					inNode.specialKind ?? "",
+					inNode.config.url ?? "",
+					inNode.config.extractPath ?? "",
+					inNode.config.filterExpr ?? "",
+					inNode.config.matchExpr ?? "",
+					inNode.config.fieldMapJson ?? "",
+					inNode.config.transformCode ?? "",
+					inNode.config.promptTemplate ?? "",
+					inNode.config.diffKeyField ?? "",
+					inNode.config.joinMode ?? "",
+					inNode.config.dedupeKey ?? "",
+					storeCount,
+					gatePend,
+					gateApp,
+					cached?.fetchedAt ?? 0,
+					cachedLlm?.at ?? 0,
+					this.computeModuleSignature(inNode, depth + 1),
+				].join("~");
+			})
+			.join(";");
+		const eSig = innerEdges
+			.map((e) => `${e.fromNode}:${e.fromPort}>${e.toNode}:${e.toPort}`)
+			.join(";");
+		const bSig = boundary
+			.map((b) => `${b.side}:${b.edge.fromNode}:${b.edge.fromPort}>${b.edge.toNode}:${b.edge.toPort}@${b.origNodeId}`)
+			.join(";");
+		return `[${nSig}|${eSig}|${bSig}]`;
+	}
+
+	private async stepGraphInternal(
+		nodes: GraphNode[],
+		edges: GraphEdge[],
+		opts?: {
+			forceNodeId?: string;
+			forceNodeIds?: string[];
+			llmProvider?: LlmProviderRuntimeOpts;
+		},
+		subContext?: {
+			seededRaw: Map<string, unknown>;
+			seededRecords: Map<string, WorldIntelItem[]>;
+			visitedModules: Set<string>;
+		},
+	): Promise<{
+		result: PipelineEvaluationResult;
+		rawByNode: Map<string, unknown>;
+		recordsByNodePort: Map<string, WorldIntelItem[]>;
+	}> {
+		const isSubgraph = Boolean(subContext);
 		const now = Date.now();
 		let refreshedAny = false;
 		const refreshedSources = new Set<string>();
@@ -673,6 +739,7 @@ export class GraphPipelineEngine {
 						cachedLlm?.at ?? 0,
 						cachedLlm?.error ? 1 : 0,
 						llmErrorRetryBucket,
+						n.specialKind === "module-group" ? this.computeModuleSignature(n) : "",
 					].join(":");
 				})
 				.join("|"),
@@ -683,6 +750,7 @@ export class GraphPipelineEngine {
 		].join("#");
 
 		if (
+			!isSubgraph &&
 			!refreshedAny &&
 			firedCronIds.size === 0 &&
 			forceSet.size === 0 &&
@@ -691,12 +759,16 @@ export class GraphPipelineEngine {
 			this.lastEvalResult
 		) {
 			return {
-				...this.lastEvalResult,
-				statusUpdates: [],
-				pulsedEdgeIds: [],
-				triggeredAgentGoals: [],
-				refreshedAny: false,
-				unchanged: true,
+				result: {
+					...this.lastEvalResult,
+					statusUpdates: [],
+					pulsedEdgeIds: [],
+					triggeredAgentGoals: [],
+					refreshedAny: false,
+					unchanged: true,
+				},
+				rawByNode: new Map(),
+				recordsByNodePort: new Map(),
 			};
 		}
 
@@ -705,6 +777,10 @@ export class GraphPipelineEngine {
 		const rawByNode = new Map<string, unknown>();
 		const recordsByNode: Record<string, WorldIntelItem[]> = {};
 		const recordsByNodePort = new Map<string, WorldIntelItem[]>();
+		if (subContext) {
+			for (const [k, v] of subContext.seededRaw.entries()) rawByNode.set(k, v);
+			for (const [k, v] of subContext.seededRecords.entries()) recordsByNode[k] = v;
+		}
 		const getEdgeRecords = (edge: GraphEdge): WorldIntelItem[] => {
 			const base =
 				recordsByNodePort.get(`${edge.fromNode}:${edge.fromPort}`) ??
@@ -721,6 +797,7 @@ export class GraphPipelineEngine {
 		const upstreamCountMap = new Map<string, number>();
 		const sampleKeysMap = new Map<string, string[]>();
 		const pulsedEdgeIds: string[] = [...cronPulsedEdgeIds];
+		const modulePendingApprovals: PendingApprovalItem[] = [];
 
 		// Seed `cron-trigger` latest pulse record
 		for (const cron of cronNodes) {
@@ -1322,17 +1399,196 @@ export class GraphPipelineEngine {
 					});
 				}
 			} else if (node.specialKind === "module-group") {
-				const pass: WorldIntelItem[] = [];
-				for (const edge of incomingEdges) pass.push(...getEdgeRecords(edge));
-				recordsByNode[node.id] = pass;
-				rawByNode.set(node.id, pass);
-				if (pass.length > 0) {
-					activeSourceIds.add(node.id);
-					statusUpdates.push({
-						nodeId: node.id,
-						status: "streaming",
-						lastEvent: `Module passing ${pass.length} records`,
-					});
+				const innerNodes = node.config.moduleInternalNodes ?? [];
+				const innerEdges = node.config.moduleInternalEdges ?? [];
+				const boundary = node.config.moduleBoundaryEdges ?? [];
+				const visited = new Set(subContext?.visitedModules ?? []);
+
+				if (innerNodes.length === 0 || visited.has(node.id)) {
+					const pass: WorldIntelItem[] = [];
+					for (const edge of incomingEdges) pass.push(...getEdgeRecords(edge));
+					recordsByNode[node.id] = pass;
+					rawByNode.set(node.id, pass);
+					if (pass.length > 0) {
+						activeSourceIds.add(node.id);
+						statusUpdates.push({
+							nodeId: node.id,
+							status: "streaming",
+							lastEvent: `Module passing ${pass.length} records`,
+						});
+					}
+				} else {
+					visited.add(node.id);
+					const seededRaw = new Map<string, unknown>();
+					const seededRecords = new Map<string, WorldIntelItem[]>();
+					const virtualNodes: GraphNode[] = [...innerNodes];
+					const virtualEdges: GraphEdge[] = innerEdges.filter((e) => !e.isGhost);
+					const inBoundaries = boundary.filter((b) => b.side === "in");
+					const outBoundaries = boundary.filter((b) => b.side === "out");
+					const innerIdSet = new Set(innerNodes.map((n) => n.id));
+					const attachVirtualInput = (
+						idxKey: string,
+						toNode: string,
+						toPort: number,
+						raw: unknown,
+						recs: WorldIntelItem[],
+					) => {
+						const vId = `__mod_in_${node.id}_${idxKey}`;
+						virtualNodes.push({
+							id: vId,
+							componentId: "module-boundary-in",
+							label: `${node.label} Input`,
+							category: "Internal",
+							grid: [0, 0],
+							turn: 0,
+							typeIndex: 0,
+							stateIndex: 0,
+							region: { label: "Module", lng: 0, lat: 0 },
+							config: {},
+							runtimeState: { status: "idle", metrics: {} },
+						});
+						seededRaw.set(vId, raw);
+						seededRecords.set(vId, recs);
+						virtualEdges.push({
+							id: `__mod_edge_${node.id}_${idxKey}`,
+							fromNode: vId,
+							fromPort: 0,
+							toNode,
+							toPort,
+							protocol: "internal",
+							contract: "data_stream",
+						});
+					};
+
+					const fallbackRecs = incomingEdges.flatMap((e) => getEdgeRecords(e));
+					const fallbackRaw =
+						incomingEdges.length === 1
+							? (recordsByNodePort.get(
+									`${incomingEdges[0].fromNode}:${incomingEdges[0].fromPort}`,
+								) ??
+								rawByNode.get(incomingEdges[0].fromNode) ??
+								fallbackRecs)
+							: fallbackRecs;
+
+					if (inBoundaries.length > 0) {
+						inBoundaries.forEach((b, idx) => {
+							if (!innerIdSet.has(b.origNodeId)) return;
+							const matchedEdges = incomingEdges.filter(
+								(e) =>
+									e.id === b.edge.id ||
+									(e.fromNode === b.edge.fromNode &&
+										e.fromPort === b.edge.fromPort),
+							);
+							const edgesToRead =
+								matchedEdges.length > 0 ? matchedEdges : incomingEdges;
+							const recs = edgesToRead.flatMap((e) => getEdgeRecords(e));
+							const raw =
+								edgesToRead.length === 1
+									? (recordsByNodePort.get(
+											`${edgesToRead[0].fromNode}:${edgesToRead[0].fromPort}`,
+										) ??
+										rawByNode.get(edgesToRead[0].fromNode) ??
+										recs)
+									: recs;
+							attachVirtualInput(
+								`b${idx}`,
+								b.origNodeId,
+								b.edge.toPort,
+								raw,
+								recs,
+							);
+						});
+					} else if (incomingEdges.length > 0) {
+						// Fallback: feed module inputs to internal roots with no internal incoming edges
+						const hasInternalIn = new Set(
+							virtualEdges.map((e) => e.toNode),
+						);
+						const roots = innerNodes.filter((n) => !hasInternalIn.has(n.id));
+						const targets = roots.length > 0 ? roots : [innerNodes[0]];
+						targets.forEach((t, idx) => {
+							attachVirtualInput(`r${idx}`, t.id, 0, fallbackRaw, fallbackRecs);
+						});
+					}
+
+					const inner = await this.stepGraphInternal(
+						virtualNodes,
+						virtualEdges,
+						{ ...opts, forceNodeId: undefined, forceNodeIds: undefined },
+						{ seededRaw, seededRecords, visitedModules: visited },
+					);
+
+					let outRecords: WorldIntelItem[] = [];
+					let outRaw: unknown = undefined;
+					if (outBoundaries.length > 0) {
+						for (const b of outBoundaries) {
+							const portRecs =
+								inner.recordsByNodePort.get(
+									`${b.origNodeId}:${b.edge.fromPort}`,
+								) ??
+								inner.result.recordsByNode[b.origNodeId] ??
+								[];
+							outRecords.push(...portRecs);
+							if (outRaw === undefined) {
+								outRaw =
+									inner.recordsByNodePort.get(
+										`${b.origNodeId}:${b.edge.fromPort}`,
+									) ?? inner.rawByNode.get(b.origNodeId);
+							}
+						}
+					} else {
+						const hasInternalOut = new Set(
+							innerEdges.filter((e) => !e.isGhost).map((e) => e.fromNode),
+						);
+						const leaves = innerNodes.filter((n) => !hasInternalOut.has(n.id));
+						for (const leaf of leaves) {
+							outRecords.push(...(inner.result.recordsByNode[leaf.id] ?? []));
+							if (outRaw === undefined) {
+								outRaw = inner.rawByNode.get(leaf.id);
+							}
+						}
+					}
+					if (outRecords.length > 1) {
+						const seen = new Set<string>();
+						outRecords = outRecords.filter((r) => {
+							const k = `${r.id}|${r.title}|${r.source}`;
+							if (seen.has(k)) return false;
+							seen.add(k);
+							return true;
+						});
+					}
+
+					recordsByNode[node.id] = outRecords;
+					rawByNode.set(node.id, outRaw ?? outRecords);
+					modulePendingApprovals.push(...inner.result.pendingApprovals);
+
+					const innerErr = inner.result.nodeSnapshots.find((s) => s.error);
+					if (innerErr?.error) {
+						const msg = `Module "${innerErr.label}": ${innerErr.error}`;
+						nodeErrorMap.set(node.id, msg);
+						statusUpdates.push({
+							nodeId: node.id,
+							status: "error",
+							lastEvent: msg.slice(0, 72),
+							error: msg,
+						});
+					} else if (outRecords.length > 0) {
+						nodeErrorMap.delete(node.id);
+						statusUpdates.push({
+							nodeId: node.id,
+							status: "streaming",
+							lastEvent: `Module emitted ${outRecords.length} record${outRecords.length === 1 ? "" : "s"} (${innerNodes.length} inner nodes)`,
+							metrics: { throughput: outRecords.length },
+						});
+						if (
+							incoming.some((srcId) => activeSourceIds.has(srcId)) ||
+							inner.result.refreshedAny
+						) {
+							activeSourceIds.add(node.id);
+							for (const e of edges) {
+								if (e.fromNode === node.id) pulsedEdgeIds.push(e.id);
+							}
+						}
+					}
 				}
 			} else if (node.specialKind === "data-store") {
 				const dedupeField = node.config.dedupeKey?.trim() || "title";
@@ -1424,7 +1680,7 @@ export class GraphPipelineEngine {
 		}
 
 		// Build structured pending approval list for UI + Even G2 glasses
-		const pendingApprovals: PendingApprovalItem[] = [];
+		const pendingApprovals: PendingApprovalItem[] = [...modulePendingApprovals];
 		for (const { gateNodeId, item, at } of this.getPendingGateItems()) {
 			const gn = nodeById.get(gateNodeId);
 			pendingApprovals.push({
@@ -1582,7 +1838,9 @@ export class GraphPipelineEngine {
 		}
 
 		// Consume one-shot injected wiretap packets after propagating them through the DAG
-		this.injectedEdgeItems.clear();
+		if (!isSubgraph) {
+			this.injectedEdgeItems.clear();
+		}
 
 		const result: PipelineEvaluationResult = {
 			recordsByNode,
@@ -1601,8 +1859,10 @@ export class GraphPipelineEngine {
 			refreshedAny,
 			unchanged: false,
 		};
-		this.lastEvalKey = evalKey;
-		this.lastEvalResult = result;
-		return result;
+		if (!isSubgraph) {
+			this.lastEvalKey = evalKey;
+			this.lastEvalResult = result;
+		}
+		return { result, rawByNode, recordsByNodePort };
 	}
 }

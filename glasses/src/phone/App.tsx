@@ -41,9 +41,19 @@ export function App() {
   const [directiveStatus, setDirectiveStatus] = createSignal("");
 
   async function sendOsCommand(cmd: {
-    action: "run_directive" | "poll_all" | "focus_node" | "fire_node";
+    action:
+      | "run_directive"
+      | "poll_all"
+      | "focus_node"
+      | "fire_node"
+      | "approve_pending"
+      | "reject_pending"
+      | "cam_slot"
+      | "toggle_sky_view";
     text?: string;
     nodeId?: string;
+    id?: string;
+    slot?: number;
   }) {
     const base = relayUrl().trim().replace(/\/+$/, "");
     if (!base) {

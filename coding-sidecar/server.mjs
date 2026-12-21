@@ -252,6 +252,12 @@ export function createCodingSidecar(opts = {}) {
 					phase: "rolled_back",
 					error: `Auto-rolled back to ${ref}: ${reason}`,
 				});
+				dreamEngine.updateJournalEntry(m.id, {
+					status: "rolled_back",
+					rollbackTag: ref,
+					error: reason,
+					filesChanged: m.files ?? [],
+				});
 			}
 			pendingCanary = null;
 		} else if (failedMissionId) {
@@ -259,6 +265,12 @@ export function createCodingSidecar(opts = {}) {
 			if (m) {
 				m.stages = { ...(m.stages ?? {}), canary: "rolled_back" };
 				updateMission(m, { phase: "rolled_back", error: reason });
+				dreamEngine.updateJournalEntry(m.id, {
+					status: "rolled_back",
+					rollbackTag: ref,
+					error: reason,
+					filesChanged: m.files ?? [],
+				});
 			}
 		}
 		saveState();
@@ -417,15 +429,32 @@ export function createCodingSidecar(opts = {}) {
 			if (loopRes.cancelled) {
 				if (wtDir) await removeWorktreeCleanly(repoRoot, wtDir);
 				updateMission(mission, { phase: "cancelled", error: "Cancelled by operator" });
+				dreamEngine.updateJournalEntry(mission.id, {
+					status: "failed_gate",
+					error: "Cancelled by operator",
+					filesChanged: loopRes.files ?? [],
+				});
 				return;
 			}
 
 			if (!loopRes.ok) {
-				if (loopRes.verify?.awaitingCleanTree) {
+				const v = loopRes.verify;
+				if (v?.awaitingCleanTree) {
 					updateMission(mission, {
 						phase: "awaiting_clean_tree",
 						error: loopRes.summary,
-						stages: loopRes.verify.stages,
+						stages: v.stages,
+						visualScore: v.visualScore ?? null,
+						visualVerdict: v.visualVerdict ?? null,
+						snapshotFile: v.snapshotFile ?? null,
+					});
+					dreamEngine.updateJournalEntry(mission.id, {
+						status: "awaiting_clean_tree",
+						error: loopRes.summary,
+						visualScore: v.visualScore ?? null,
+						visualVerdict: v.visualVerdict ?? null,
+						snapshotFile: v.snapshotFile ?? null,
+						filesChanged: loopRes.files ?? [],
 					});
 					emit("self_evolution_awaiting_clean_tree", {
 						missionId: mission.id,
@@ -435,10 +464,20 @@ export function createCodingSidecar(opts = {}) {
 					return;
 				}
 				if (wtDir) await removeWorktreeCleanly(repoRoot, wtDir);
+				const visionRejected = Boolean(v?.visualRejected);
 				updateMission(mission, {
 					phase: "failed",
 					error: loopRes.summary,
 					files: loopRes.files,
+					...(v?.visualScore !== undefined ? { visualScore: v.visualScore } : {}),
+					...(v?.visualVerdict !== undefined ? { visualVerdict: v.visualVerdict } : {}),
+				});
+				dreamEngine.updateJournalEntry(mission.id, {
+					status: visionRejected ? "rejected_by_vision" : "failed_gate",
+					error: loopRes.summary,
+					...(v?.visualScore !== undefined ? { visualScore: v.visualScore } : {}),
+					...(v?.visualVerdict !== undefined ? { visualVerdict: v.visualVerdict } : {}),
+					filesChanged: loopRes.files ?? [],
 				});
 				emit("mission_failed", { missionId: mission.id, error: loopRes.summary });
 				return;
@@ -447,6 +486,7 @@ export function createCodingSidecar(opts = {}) {
 			// Success paths
 			if (mission.tier === "self_evolution") {
 				const v = loopRes.verify;
+				const changedFiles = v.filesChanged ?? loopRes.files ?? [];
 				state.rollbackPoints = [
 					{
 						ref: v.preMergeRef,
@@ -462,10 +502,22 @@ export function createCodingSidecar(opts = {}) {
 				updateMission(mission, {
 					phase: "awaiting_canary",
 					summary: loopRes.summary,
-					files: loopRes.files,
+					files: changedFiles,
 					commitHash: v.commitHash,
 					preMergeRef: v.preMergeRef,
 					stages: v.stages,
+					visualScore: v.visualScore ?? null,
+					visualVerdict: v.visualVerdict ?? null,
+					snapshotFile: v.snapshotFile ?? null,
+				});
+				dreamEngine.updateJournalEntry(mission.id, {
+					status: "awaiting_canary",
+					commitHash: v.commitHash,
+					rollbackTag: v.preMergeRef,
+					visualScore: v.visualScore ?? null,
+					visualVerdict: v.visualVerdict ?? null,
+					snapshotFile: v.snapshotFile ?? null,
+					filesChanged: changedFiles,
 				});
 				armCanaryWatchdog(mission, v.commitHash, v.preMergeRef);
 			} else {
@@ -476,6 +528,10 @@ export function createCodingSidecar(opts = {}) {
 					previewUrl: loopRes.verify?.previewUrl,
 					mcpUrl: loopRes.verify?.mcpUrl,
 					tools: loopRes.verify?.tools,
+				});
+				dreamEngine.updateJournalEntry(mission.id, {
+					status: "promoted",
+					filesChanged: loopRes.files ?? [],
 				});
 				emit("mission_completed", {
 					missionId: mission.id,
@@ -491,6 +547,11 @@ export function createCodingSidecar(opts = {}) {
 			if (wtDir) await removeWorktreeCleanly(repoRoot, wtDir);
 			const msg = err instanceof Error ? err.message : String(err);
 			updateMission(mission, { phase: "failed", error: msg });
+			dreamEngine.updateJournalEntry(mission.id, {
+				status: "failed_gate",
+				error: msg,
+				filesChanged: mission.files ?? [],
+			});
 			emit("mission_failed", { missionId: mission.id, error: msg });
 		} finally {
 			activeControllers.delete(mission.id);
@@ -677,6 +738,15 @@ export function createCodingSidecar(opts = {}) {
 						m.stages = { ...(m.stages ?? {}), canary: "passed" };
 						updateMission(m, { phase: "completed" });
 					}
+					dreamEngine.updateJournalEntry(done.missionId, {
+						status: "promoted",
+						commitHash: done.commitHash,
+						rollbackTag: done.preMergeRef,
+						visualScore: m?.visualScore ?? null,
+						visualVerdict: m?.visualVerdict ?? null,
+						snapshotFile: m?.snapshotFile ?? null,
+						filesChanged: m?.files ?? [],
+					});
 					emit("self_evolution_promoted", {
 						missionId: done.missionId,
 						commitHash: done.commitHash,

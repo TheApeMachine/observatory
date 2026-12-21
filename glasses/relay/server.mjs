@@ -533,21 +533,40 @@ const server = createServer(async (req, res) => {
       const body = await readBody(req, 32 * 1024);
       const parsed = JSON.parse(body.toString("utf8") || "{}");
       const action = parsed?.action;
-      if (
-        action !== "run_directive" &&
-        action !== "poll_all" &&
-        action !== "focus_node" &&
-        action !== "fire_node"
-      ) {
+      const allowedActions = [
+        "run_directive",
+        "poll_all",
+        "focus_node",
+        "fire_node",
+        "approve_pending",
+        "reject_pending",
+        "cam_slot",
+        "toggle_sky_view",
+      ];
+      if (!allowedActions.includes(action)) {
         send(res, 400, {
-          error: "action must be 'run_directive', 'poll_all', 'focus_node', or 'fire_node'",
+          error: `action must be one of: ${allowedActions.map((a) => `'${a}'`).join(", ")}`,
         });
+        return;
+      }
+      let slot;
+      if (parsed.slot !== undefined) {
+        const n = Number(parsed.slot);
+        if (!Number.isFinite(n) || n < 1 || n > 4) {
+          send(res, 400, { error: "slot must be a number between 1 and 4" });
+          return;
+        }
+        slot = Math.round(n);
+      } else if (action === "cam_slot") {
+        send(res, 400, { error: "cam_slot requires a numeric slot (1-4)" });
         return;
       }
       osCommand = {
         action,
         text: typeof parsed.text === "string" ? parsed.text.slice(0, 600) : undefined,
         nodeId: typeof parsed.nodeId === "string" ? parsed.nodeId.slice(0, 128) : undefined,
+        id: typeof parsed.id === "string" ? parsed.id.slice(0, 256) : undefined,
+        slot,
         at: Date.now(),
       };
       console.log(`[observatory-g2] OS command queued: ${action}`);

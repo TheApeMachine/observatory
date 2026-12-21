@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, symlinkSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import {
+	assertWritablePath,
 	killProcessGroup,
 	runCommandBounded,
 	spawnManaged,
@@ -224,6 +225,7 @@ export async function isMainCheckoutClean(repoRoot) {
 			const filePart = line.slice(3).trim();
 			return (
 				!filePart.startsWith(".observatory-worktrees") &&
+				!filePart.startsWith(".observatory-evolution") &&
 				!filePart.startsWith("workspace/") &&
 				filePart !== "workspace" &&
 				filePart !== ".observatory-coding-state.json" &&
@@ -310,6 +312,58 @@ export async function listGitRollbackPoints(repoRoot) {
 			const [ref, commitHash, createdAt, subject] = line.split("|");
 			return { ref, commitHash, createdAt, title: subject || ref };
 		});
+}
+
+export async function ensureBaselineSnapshot({
+	repoRoot,
+	headShort,
+	portAllocator,
+	onLog,
+}) {
+	if (!headShort) return null;
+	const baselinePath = path.join(
+		repoRoot,
+		".observatory-evolution",
+		"snapshots",
+		`baseline-${headShort}.png`,
+	);
+	if (existsSync(baselinePath)) return baselinePath;
+	const serverEntry = path.join(repoRoot, ".output", "server", "index.mjs");
+	if (!existsSync(serverEntry)) {
+		onLog?.(`Stage 3/4: Baseline snapshot skipped (no .output/server/index.mjs in main checkout)`);
+		return null;
+	}
+	const port = await portAllocator.allocate(4173, 4189);
+	let proc = null;
+	try {
+		onLog?.(`Stage 3/4: Capturing baseline screenshot for ${headShort} on :${port}`);
+		proc = spawnManaged("node", [".output/server/index.mjs"], {
+			cwd: repoRoot,
+			env: { PORT: String(port), HOST: "127.0.0.1" },
+		});
+		const baseUrl = `http://127.0.0.1:${port}/`;
+		const probe = await waitForHttpOk(baseUrl, 10_000);
+		if (!probe.ok || !String(probe.body || "").includes("<")) {
+			onLog?.(`Stage 3/4: Baseline boot failed (${probe.error || "invalid HTML"}); proceeding without diff`);
+			return null;
+		}
+		const baseShot = await captureShadowScreenshot(baseUrl, baselinePath);
+		if (!baseShot.available || baseShot.blankCanvas || baseShot.pageErrors.length > 0) {
+			if (existsSync(baselinePath)) {
+				try {
+					unlinkSync(baselinePath);
+				} catch {
+					// ignore
+				}
+			}
+			onLog?.("Stage 3/4: Baseline capture unavailable or blank; proceeding with single-frame check");
+			return null;
+		}
+		return baselinePath;
+	} finally {
+		if (proc) await killProcessGroup(proc, 1200);
+		portAllocator.release(port);
+	}
 }
 
 export async function verifyAndPromoteTier3({
@@ -466,16 +520,16 @@ export async function verifyAndPromoteTier3({
 			const headShort = (
 				await runCommandBounded("git rev-parse --short HEAD", { cwd: repoRoot, timeoutMs: 5000 })
 			).stdout.trim();
-			const baselinePath = path.join(
+			const baselinePath = await ensureBaselineSnapshot({
 				repoRoot,
-				".observatory-evolution",
-				"snapshots",
-				`baseline-${headShort}.png`,
-			);
+				headShort,
+				portAllocator,
+				onLog,
+			});
 			const vc = await runVisionCritic({
 				llmConfig,
 				mission,
-				baselinePngPath: existsSync(baselinePath) ? baselinePath : null,
+				baselinePngPath: baselinePath && existsSync(baselinePath) ? baselinePath : null,
 				afterPngPath: shot.outPath,
 				pageErrors: shot.pageErrors,
 				webglErrors: shot.webglErrors,
@@ -490,6 +544,7 @@ export async function verifyAndPromoteTier3({
 				return {
 					ok: false,
 					stages,
+					visualRejected: true,
 					visualScore,
 					visualVerdict,
 					error: `Stage 3 (Vision Gate) rejected render:\n${vc.reasons.join("\n")}${vc.fixInstructions ? `\nFix: ${vc.fixInstructions}` : ""}`,
@@ -506,12 +561,37 @@ export async function verifyAndPromoteTier3({
 		cwd: wtDir,
 		timeoutMs: 15_000,
 	});
-	const diffCheck = await runCommandBounded("git diff --cached --stat", {
-		cwd: wtDir,
-		timeoutMs: 10_000,
-	});
-	if (!diffCheck.stdout) {
+	// Hard second Immutable Kernel Guard gate: catches edits performed via exec_cmd
+	const stagedNamesRes = await runCommandBounded(
+		"git diff --cached --name-only --no-renames",
+		{ cwd: wtDir, timeoutMs: 10_000 },
+	);
+	const stagedPaths = String(stagedNamesRes.stdout || "")
+		.split("\n")
+		.map((l) => l.trim())
+		.filter(Boolean);
+	if (stagedPaths.length === 0) {
 		return { ok: false, stages, error: "No changes produced inside worktree." };
+	}
+	for (const relPath of stagedPaths) {
+		let nextContent;
+		if (path.basename(relPath) === "package.json") {
+			const showRes = await runCommandBounded(`git show :${JSON.stringify(relPath)}`, {
+				cwd: wtDir,
+				timeoutMs: 5000,
+			});
+			if (showRes.exitCode === 0) nextContent = showRes.stdout;
+		}
+		try {
+			assertWritablePath(wtDir, relPath, "self_evolution", nextContent);
+		} catch (err) {
+			await runCommandBounded("git reset -q", { cwd: wtDir, timeoutMs: 10_000 });
+			return {
+				ok: false,
+				stages,
+				error: err instanceof Error ? err.message : String(err),
+			};
+		}
 	}
 	const commitRes = await runCommandBounded(
 		`git commit -m "[forge-evo] ${mission.title.replace(/"/g, "'")}"`,
@@ -537,6 +617,9 @@ export async function verifyAndPromoteTier3({
 			awaitingCleanTree: true,
 			branch,
 			stages,
+			visualScore,
+			visualVerdict,
+			snapshotFile,
 			error: `Main checkout is dirty (${cleanliness.dirtyLines.slice(0, 3).join(", ")}). Verified branch '${branch}' preserved.`,
 		};
 	}
@@ -585,6 +668,7 @@ export async function verifyAndPromoteTier3({
 		preMergeRef,
 		preMergeHash,
 		branch,
+		filesChanged: stagedPaths,
 		visualScore,
 		visualVerdict,
 		snapshotFile,

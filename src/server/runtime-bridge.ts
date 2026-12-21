@@ -1585,11 +1585,7 @@ async function runExternalHttpFetch(
 	if (!/^https?:\/\//i.test(url)) {
 		return { ok: false, error: "URL must start with http:// or https://" };
 	}
-	const { checkOutboundUrlPolicy } = await import("./warden-policy");
-	const pol = checkOutboundUrlPolicy(url, { kind: "fetch" });
-	if (!pol.ok) {
-		return { ok: false, error: pol.reason ?? "Blocked by Warden policy" };
-	}
+	const { fetchWithRedirectGuard } = await import("./warden-policy");
 	const { resolveVaultRefs } = await import("./secrets-vault");
 	const method =
 		String(args.method ?? "GET").toUpperCase() === "POST" ? "POST" : "GET";
@@ -1597,7 +1593,7 @@ async function runExternalHttpFetch(
 	const rawHeaders = typeof args.headersJson === "string" ? args.headersJson : undefined;
 	const customHeaders = parseCustomHeaders(resolveVaultRefs(rawHeaders));
 	try {
-		const res = await fetchWithTimeout(
+		const res = await fetchWithRedirectGuard(
 			url,
 			{
 				method,
@@ -1611,7 +1607,7 @@ async function runExternalHttpFetch(
 				},
 				body: method === "POST" ? body : undefined,
 			},
-			9000,
+			{ kind: "fetch", timeoutMs: 9000 },
 		);
 		const contentType = res.headers.get("content-type") ?? "";
 		const rawText = await res.text();
@@ -1852,13 +1848,9 @@ async function runExternalBrowsePage(
 	if (!/^https?:\/\//i.test(url)) {
 		return { ok: false, error: "URL must start with http:// or https://" };
 	}
-	const { checkOutboundUrlPolicy } = await import("./warden-policy");
-	const pol = checkOutboundUrlPolicy(url, { kind: "fetch" });
-	if (!pol.ok) {
-		return { ok: false, error: pol.reason ?? "Blocked by Warden policy" };
-	}
+	const { fetchWithRedirectGuard } = await import("./warden-policy");
 	try {
-		const res = await fetchWithTimeout(
+		const res = await fetchWithRedirectGuard(
 			url,
 			{
 				method: "GET",
@@ -1869,7 +1861,7 @@ async function runExternalBrowsePage(
 						"text/html,application/xhtml+xml,application/xml,application/json;q=0.9,*/*;q=0.8",
 				},
 			},
-			9000,
+			{ kind: "fetch", timeoutMs: 9000 },
 		);
 		const html = await res.text();
 		const base = new URL(res.url || url);
@@ -3246,16 +3238,8 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 					}
 
 					try {
-						const { checkOutboundUrlPolicy } = await import("./warden-policy");
-						const pol = checkOutboundUrlPolicy(resolvedUrl, { kind: "fetch" });
-						if (!pol.ok) {
-							return {
-								category: "os_graph",
-								ok: false,
-								result: { ok: false, error: pol.reason ?? "Blocked by Warden SSRF policy" },
-							};
-						}
-						const res = await fetchWithTimeout(
+						const { fetchWithRedirectGuard } = await import("./warden-policy");
+						const res = await fetchWithRedirectGuard(
 							resolvedUrl,
 							{
 								method: "GET",
@@ -3266,7 +3250,7 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 										"application/json, application/rss+xml, application/atom+xml, application/xml, text/plain, */*",
 								},
 							},
-							9000,
+							{ kind: "fetch", timeoutMs: 9000 },
 						);
 						const contentType = res.headers.get("content-type") ?? "";
 						const rawText = await res.text();
@@ -4534,11 +4518,12 @@ export const fetchLiveGeoFeed = createServerFn({ method: "POST" })
 						: data.streamUrl;
 
 				if (!url) return { ok: false, entities: [] };
-				const { checkOutboundUrlPolicy } = await import("./warden-policy");
-				if (!checkOutboundUrlPolicy(url, { kind: "fetch" }).ok) {
-					return { ok: false, entities: [] };
-				}
-				const res = await fetchWithTimeout(url, { method: "GET" }, 4000);
+				const { fetchWithRedirectGuard } = await import("./warden-policy");
+				const res = await fetchWithRedirectGuard(
+					url,
+					{ method: "GET" },
+					{ kind: "fetch", timeoutMs: 4000 },
+				);
 				if (!res.ok) return { ok: false, entities: [] };
 				const raw = await res.json();
 				const entities = normalizeGeoPayload(raw, data.sourceNodeId);
@@ -4593,25 +4578,12 @@ export const executeHttpSourceNode = createServerFn({ method: "POST" })
 					error: "Invalid URL (must begin with http:// or https://)",
 				};
 			}
-			const { checkOutboundUrlPolicy } = await import("./warden-policy");
-			const pol = checkOutboundUrlPolicy(url, { kind: "fetch" });
-			if (!pol.ok) {
-				return {
-					ok: false,
-					status: 403,
-					contentType: "",
-					detectedFormat: "text",
-					latencyMs: 0,
-					payloadJson: "null",
-					itemCount: 0,
-					error: pol.reason ?? "Blocked by Warden SSRF/domain policy",
-				};
-			}
+			const { fetchWithRedirectGuard, WardenPolicyError } = await import("./warden-policy");
 			const { resolveVaultRefs } = await import("./secrets-vault");
 			const method = data.method === "POST" ? "POST" : "GET";
 			const customHeaders = parseCustomHeaders(resolveVaultRefs(data.headersJson));
 			try {
-				const res = await fetchWithTimeout(
+				const res = await fetchWithRedirectGuard(
 					url,
 					{
 						method,
@@ -4627,7 +4599,7 @@ export const executeHttpSourceNode = createServerFn({ method: "POST" })
 						},
 						body: method === "POST" ? data.bodyJson : undefined,
 					},
-					9000,
+					{ kind: "fetch", timeoutMs: 9000 },
 				);
 				const contentType = res.headers.get("content-type") ?? "";
 				const rawText = await res.text();
@@ -4730,7 +4702,7 @@ export const executeHttpSourceNode = createServerFn({ method: "POST" })
 			} catch (err) {
 				return {
 					ok: false,
-					status: 0,
+					status: err instanceof WardenPolicyError ? 403 : 0,
 					contentType: "",
 					detectedFormat: "text",
 					latencyMs: Date.now() - started,
@@ -4776,17 +4748,7 @@ export const executeHttpSinkNode = createServerFn({ method: "POST" })
 					error: "Invalid webhook URL (must begin with http:// or https://)",
 				};
 			}
-			const { checkOutboundUrlPolicy } = await import("./warden-policy");
-			const pol = checkOutboundUrlPolicy(url, { kind: "webhook" });
-			if (!pol.ok) {
-				return {
-					ok: false,
-					status: 403,
-					latencyMs: 0,
-					responsePreview: "",
-					error: pol.reason ?? "Blocked by Warden webhook policy",
-				};
-			}
+			const { fetchWithRedirectGuard, WardenPolicyError } = await import("./warden-policy");
 			const { resolveVaultRefs } = await import("./secrets-vault");
 			const method =
 				data.method === "PUT" || data.method === "PATCH" ? data.method : "POST";
@@ -4795,7 +4757,7 @@ export const executeHttpSinkNode = createServerFn({ method: "POST" })
 			const looksJson =
 				bodyStr.trim().startsWith("{") || bodyStr.trim().startsWith("[");
 			try {
-				const res = await fetchWithTimeout(
+				const res = await fetchWithRedirectGuard(
 					url,
 					{
 						method,
@@ -4811,7 +4773,7 @@ export const executeHttpSinkNode = createServerFn({ method: "POST" })
 						},
 						body: bodyStr,
 					},
-					9000,
+					{ kind: "webhook", timeoutMs: 9000 },
 				);
 				const text = await res.text();
 				const latencyMs = Date.now() - started;
@@ -4833,7 +4795,7 @@ export const executeHttpSinkNode = createServerFn({ method: "POST" })
 			} catch (err) {
 				return {
 					ok: false,
-					status: 0,
+					status: err instanceof WardenPolicyError ? 403 : 0,
 					latencyMs: Date.now() - started,
 					responsePreview: "",
 					error:
@@ -5213,11 +5175,7 @@ export const pollStreamSourceFn = createServerFn({ method: "POST" })
 			if (!/^https?:\/\//i.test(url)) {
 				return { ok: false, events: [], error: "Stream URL must start with http:// or https://" };
 			}
-			const { checkOutboundUrlPolicy } = await import("./warden-policy");
-			const pol = checkOutboundUrlPolicy(url, { kind: "fetch" });
-			if (!pol.ok) {
-				return { ok: false, events: [], error: pol.reason };
-			}
+			const { fetchWithRedirectGuard } = await import("./warden-policy");
 			let state = serverStreamBuffers.get(data.nodeId);
 			if (!state || state.url !== url) {
 				state = { url, events: [], active: false };
@@ -5225,16 +5183,16 @@ export const pollStreamSourceFn = createServerFn({ method: "POST" })
 			}
 			// Sample a bounded burst of SSE lines or JSON frame cleanly per poll cycle
 			try {
-				const ctrl = new AbortController();
-				const timer = setTimeout(() => ctrl.abort(), 2200);
-				const res = await fetch(url, {
-					headers: {
-						Accept: "text/event-stream, application/json, text/plain",
-						"User-Agent": "Observatory-Stream-Proxy/1.0",
+				const res = await fetchWithRedirectGuard(
+					url,
+					{
+						headers: {
+							Accept: "text/event-stream, application/json, text/plain",
+							"User-Agent": "Observatory-Stream-Proxy/1.0",
+						},
 					},
-					signal: ctrl.signal,
-				});
-				clearTimeout(timer);
+					{ kind: "fetch", timeoutMs: 2200 },
+				);
 				if (!res.ok) {
 					return { ok: false, events: [], error: `Stream HTTP ${res.status}` };
 				}

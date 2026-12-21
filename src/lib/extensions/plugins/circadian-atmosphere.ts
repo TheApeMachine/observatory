@@ -65,7 +65,7 @@ const plugin: ObservatoryPlugin = {
 			let lastRippleSpawn = 0;
 
 			return {
-				tick(t, _dt, state) {
+				tick(t, dt, state) {
 					// Update solar arc gently once per 10 seconds of wall time
 					if (t - lastHourUpdate > 10) {
 						lastHourUpdate = t;
@@ -122,9 +122,10 @@ const plugin: ObservatoryPlugin = {
 							slot.mesh.scale.setScalar(1);
 						}
 					}
+					const stepDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.1) : 0.016;
 					for (const r of ripples) {
 						if (!r.active) continue;
-						r.age += 0.016;
+						r.age += stepDt;
 						const p = r.age / 1.45;
 						if (p >= 1) {
 							r.active = false;

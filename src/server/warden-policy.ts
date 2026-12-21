@@ -28,6 +28,15 @@ export interface PolicyCheckResult {
 const POLICY_DIR = path.resolve(process.cwd(), ".observatory");
 const POLICY_PATH = path.join(POLICY_DIR, "warden-policy.json");
 
+export const BLOCKED_LOCAL_SIDECAR_PORTS = new Set([8765, 8766, 3010]);
+
+export class WardenPolicyError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "WardenPolicyError";
+	}
+}
+
 export const DEFAULT_WARDEN_POLICY: WardenPolicy = {
 	allowPrivateIps: false,
 	allowedPrivateHosts: ["localhost", "127.0.0.1"],
@@ -126,6 +135,23 @@ export function isPrivateOrMetadataHost(hostname: string): boolean {
 	) {
 		return true;
 	}
+	// Normalize IPv4-mapped IPv6 (::ffff:127.0.0.1 or ::ffff:7f00:1)
+	if (h.startsWith("::ffff:")) {
+		const rest = h.slice("::ffff:".length);
+		if (rest.includes(".")) return isPrivateOrMetadataHost(rest);
+		const parts = rest.split(":");
+		if (parts.length === 2) {
+			const hi = Number.parseInt(parts[0], 16);
+			const lo = Number.parseInt(parts[1], 16);
+			if (Number.isFinite(hi) && Number.isFinite(lo)) {
+				const a = (hi >> 8) & 0xff;
+				const b = hi & 0xff;
+				const c = (lo >> 8) & 0xff;
+				const d = lo & 0xff;
+				return isPrivateOrMetadataHost(`${a}.${b}.${c}.${d}`);
+			}
+		}
+	}
 	const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
 	if (ipv4) {
 		const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
@@ -138,6 +164,21 @@ export function isPrivateOrMetadataHost(hostname: string): boolean {
 		if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
 	}
 	return false;
+}
+
+function isCloudMetadataHost(hostname: string): boolean {
+	const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+	if (h === "169.254.169.254" || h === "metadata.google.internal") return true;
+	if (h.startsWith("::ffff:")) {
+		const rest = h.slice("::ffff:".length);
+		if (rest === "169.254.169.254" || rest === "a9fe:a9fe") return true;
+	}
+	return false;
+}
+
+function effectivePort(parsed: URL): number {
+	if (parsed.port) return Number(parsed.port);
+	return parsed.protocol === "https:" ? 443 : 80;
 }
 
 function hostMatchesRule(hostname: string, rule: string): boolean {
@@ -166,10 +207,23 @@ export function checkOutboundUrlPolicy(
 
 	const policy = opts?.policy ?? getWardenPolicy();
 	const host = parsed.hostname.toLowerCase();
+	const port = effectivePort(parsed);
 
 	// Always block cloud metadata regardless of allowPrivateIps
-	if (host === "169.254.169.254" || host === "metadata.google.internal") {
+	if (isCloudMetadataHost(host)) {
 		return { ok: false, reason: `Warden blocked cloud metadata host (${host})` };
+	}
+
+	// Always block local Observatory sidecar control planes from outbound agent fetches/webhooks
+	if (
+		opts?.kind !== "llm" &&
+		isPrivateOrMetadataHost(host) &&
+		BLOCKED_LOCAL_SIDECAR_PORTS.has(port)
+	) {
+		return {
+			ok: false,
+			reason: `Warden SSRF guard blocked local sidecar port ${port} on "${host}".`,
+		};
 	}
 
 	for (const blocked of policy.blockedDomains) {
@@ -212,6 +266,94 @@ export function checkOutboundUrlPolicy(
 	}
 
 	return { ok: true };
+}
+
+export async function fetchWithRedirectGuard(
+	rawUrl: string,
+	init: RequestInit = {},
+	opts?: {
+		kind?: "fetch" | "webhook" | "llm";
+		policy?: WardenPolicy;
+		timeoutMs?: number;
+		maxRedirects?: number;
+		fetchImpl?: typeof fetch;
+	},
+): Promise<Response> {
+	const doFetch = opts?.fetchImpl ?? fetch;
+	const maxRedirects = Math.max(0, Math.min(10, opts?.maxRedirects ?? 5));
+	const kind = opts?.kind ?? "fetch";
+	const timeoutMs = opts?.timeoutMs ?? 9000;
+
+	const ctrl = new AbortController();
+	const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+	const headers = new Headers(init.headers);
+	let currentUrl = rawUrl;
+	let method = (init.method ?? "GET").toUpperCase();
+	let body = init.body;
+
+	try {
+		for (let hop = 0; hop <= maxRedirects; hop++) {
+			const pol = checkOutboundUrlPolicy(currentUrl, {
+				kind,
+				policy: opts?.policy,
+			});
+			if (!pol.ok) {
+				throw new WardenPolicyError(
+					pol.reason ?? `Blocked by Warden SSRF policy: ${currentUrl}`,
+				);
+			}
+			const res = await doFetch(currentUrl, {
+				...init,
+				method,
+				headers,
+				body: method === "GET" || method === "HEAD" ? undefined : body,
+				redirect: "manual",
+				signal: ctrl.signal,
+			});
+			const isRedirect =
+				res.status === 301 ||
+				res.status === 302 ||
+				res.status === 303 ||
+				res.status === 307 ||
+				res.status === 308;
+			const location = res.headers.get("location");
+			if (!isRedirect || !location) {
+				return res;
+			}
+			if (hop === maxRedirects) {
+				throw new WardenPolicyError(
+					`Warden redirect guard blocked URL: exceeded ${maxRedirects} redirects`,
+				);
+			}
+			let nextUrl: string;
+			try {
+				nextUrl = new URL(location, currentUrl).toString();
+			} catch {
+				throw new WardenPolicyError(`Invalid redirect Location: ${location}`);
+			}
+			const curOrigin = new URL(currentUrl).origin;
+			const nextOrigin = new URL(nextUrl).origin;
+			if (nextOrigin !== curOrigin) {
+				headers.delete("authorization");
+				headers.delete("cookie");
+			}
+			if (
+				res.status === 303 ||
+				((res.status === 301 || res.status === 302) && method === "POST")
+			) {
+				method = "GET";
+				body = undefined;
+				headers.delete("content-type");
+				headers.delete("content-length");
+			}
+			// Drain redirect body so sockets can be reused cleanly
+			await res.body?.cancel?.().catch(() => {});
+			currentUrl = nextUrl;
+		}
+		throw new WardenPolicyError("Warden redirect guard exceeded max redirects");
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 export function checkTokenBudgetPolicy(policy?: WardenPolicy): PolicyCheckResult {
