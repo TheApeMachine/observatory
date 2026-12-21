@@ -147,10 +147,14 @@ export function createNodeHoloScreen(plinthHalf: number): NodeHoloScreenHandle {
 	group.add(mesh);
 
 	let lastSig = "";
+	let lastDistLod: "far" | "near" = "near";
+	const sparkHistory = new Float32Array(24);
+	let sparkIdx = 0;
+	let lastSparkSampleAt = 0;
 	const offsetDir = new THREE.Vector3();
 	const targetScaleVec = new THREE.Vector3(1, 1, 1);
 
-	const redraw = (info: HoloScreenUpdate) => {
+	const redraw = (info: HoloScreenUpdate, isFar: boolean) => {
 		if (!ctx) return;
 		ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
 
@@ -211,7 +215,15 @@ export function createNodeHoloScreen(plinthHalf: number): NodeHoloScreenHandle {
 		const titleMaxW = CANVAS_W - 84;
 		ctx.fillText(truncate(ctx, info.title, titleMaxW), 62, 65);
 
-		// Bottom status / telemetry / error line
+		// Bottom status / telemetry / error line (simplified in far LOD)
+		if (isFar && !info.selected && !isError) {
+			ctx.font = "700 22px ui-monospace, SFMono-Regular, Menlo, monospace";
+			ctx.fillStyle = st.accent;
+			ctx.fillText(st.label, 62, 110);
+			texture.needsUpdate = true;
+			return;
+		}
+
 		const detailText = isError
 			? (info.errorText?.trim() || info.subBadge || "ERROR").toUpperCase()
 			: (info.subBadge?.trim() || st.label).toUpperCase();
@@ -229,7 +241,25 @@ export function createNodeHoloScreen(plinthHalf: number): NodeHoloScreenHandle {
 			: info.selected
 				? st.accent
 				: "rgba(186, 230, 253, 0.85)";
-		ctx.fillText(truncate(ctx, detailText, CANVAS_W - 60), 30, 118);
+		ctx.fillText(truncate(ctx, detailText, CANVAS_W - 180), 30, 118);
+
+		// Compact live sparkline waveform on right edge of active/streaming panels
+		const sx0 = CANVAS_W - 140;
+		const sw = 108;
+		const syMid = 112;
+		ctx.strokeStyle = isError ? "rgba(248,113,113,0.72)" : st.accent;
+		ctx.globalAlpha = info.status === "idle" && !info.selected ? 0.35 : 0.85;
+		ctx.lineWidth = 2.2;
+		ctx.beginPath();
+		for (let i = 0; i < sparkHistory.length; i++) {
+			const val = sparkHistory[(sparkIdx + i) % sparkHistory.length];
+			const px = sx0 + (i / (sparkHistory.length - 1)) * sw;
+			const py = syMid - (val - 0.35) * 26;
+			if (i === 0) ctx.moveTo(px, py);
+			else ctx.lineTo(px, py);
+		}
+		ctx.stroke();
+		ctx.globalAlpha = 1;
 
 		texture.needsUpdate = true;
 	};
@@ -260,10 +290,33 @@ export function createNodeHoloScreen(plinthHalf: number): NodeHoloScreenHandle {
 			targetScaleVec.setScalar(scale);
 			group.scale.lerp(targetScaleVec, 0.2);
 
-			const sig = `${info.title}|${info.status}|${info.subBadge ?? ""}|${info.errorText ?? ""}|${info.selected ? 1 : 0}`;
-			if (sig !== lastSig) {
+			const camDist = cameraPos.distanceTo(holderPos);
+			const isFar = camDist > 22 && !info.selected;
+			const nextLod: "far" | "near" = isFar ? "far" : "near";
+
+			// Update mini throughput sparkline smoothly on active nodes (~3 Hz)
+			const nowMs = performance.now();
+			const activeEnergy =
+				info.status === "streaming" || info.status === "mutating_graph"
+					? 0.72 + Math.sin(nowMs * 0.008) * 0.2
+					: info.status === "thinking" || info.status === "retrieving" || info.status === "tool_calling"
+						? 0.56 + Math.sin(nowMs * 0.011) * 0.25
+						: info.status === "error"
+							? 0.15 + Math.random() * 0.45
+							: 0.22;
+			let sparkTick = 0;
+			if (!isFar && nowMs - lastSparkSampleAt > 360) {
+				lastSparkSampleAt = nowMs;
+				sparkHistory[sparkIdx] = activeEnergy;
+				sparkIdx = (sparkIdx + 1) % sparkHistory.length;
+				sparkTick = info.status === "idle" ? 0 : Math.floor(nowMs / 360);
+			}
+
+			const sig = `${info.title}|${info.status}|${info.subBadge ?? ""}|${info.errorText ?? ""}|${info.selected ? 1 : 0}|${nextLod}|${sparkTick}`;
+			if (sig !== lastSig || nextLod !== lastDistLod) {
 				lastSig = sig;
-				redraw(info);
+				lastDistLod = nextLod;
+				redraw(info, isFar);
 			}
 		},
 		dispose: () => {

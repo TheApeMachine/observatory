@@ -1,18 +1,81 @@
 /**
  * Procedural Spatial Web Audio Soundscape for Observatory OS.
- * Zero external audio assets — synthesizes warm, restrained, cinematic sci-fi
- * tactile feedback (sub-thumps, crystalline chimes, radar sweeps, magnetic clicks).
+ *
+ * Zero external audio assets — synthesizes restrained, cinematic sci-fi tactile
+ * feedback routed through a shared 1.4s procedural stereo convolution reverb
+ * bus (18% wet, 3.5 kHz low-pass) so every node drop, port snap, and uplink
+ * feels grounded inside a physical room. Includes an opt-in reactive ambient
+ * OS room-tone harmonic bed.
  */
 export class ObservatorySoundEngine {
 	private ctx: AudioContext | null = null;
+	private dryBus: GainNode | null = null;
+	private wetSend: GainNode | null = null;
 	private enabled = true;
+	private ambientOscA: OscillatorNode | null = null;
+	private ambientOscB: OscillatorNode | null = null;
+	private ambientGain: GainNode | null = null;
 
 	setEnabled(on: boolean) {
 		this.enabled = on;
+		if (!on && this.ambientGain && this.ctx) {
+			this.ambientGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.25);
+		}
 	}
 
 	isEnabled() {
 		return this.enabled;
+	}
+
+	/** Opt-in ultra-quiet generative room-tone harmonic bed. */
+	setAmbientBed(on: boolean, mood: "idle" | "busy" | "dream" = "idle") {
+		if (!on) {
+			if (this.ambientGain && this.ctx) {
+				this.ambientGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.4);
+			}
+			return;
+		}
+		const ctx = this.ensureCtx();
+		if (!ctx || !this.wetSend) return;
+		if (!this.ambientOscA) {
+			const oscA = ctx.createOscillator();
+			const oscB = ctx.createOscillator();
+			const filter = ctx.createBiquadFilter();
+			const gain = ctx.createGain();
+			oscA.type = "sine";
+			oscB.type = "triangle";
+			filter.type = "lowpass";
+			filter.frequency.value = 320;
+			gain.gain.value = 0.0001;
+			oscA.connect(filter);
+			oscB.connect(filter);
+			filter.connect(gain);
+			gain.connect(this.wetSend);
+			oscA.start();
+			oscB.start();
+			this.ambientOscA = oscA;
+			this.ambientOscB = oscB;
+			this.ambientGain = gain;
+		}
+		const now = ctx.currentTime;
+		const baseFreq = mood === "dream" ? 55 : mood === "busy" ? 65.41 : 58.27;
+		this.ambientOscA.frequency.setTargetAtTime(baseFreq, now, 1.2);
+		this.ambientOscB?.frequency.setTargetAtTime(baseFreq * 1.5, now, 1.2);
+		this.ambientGain?.gain.setTargetAtTime(this.enabled ? 0.014 : 0.0001, now, 0.8);
+	}
+
+	private buildImpulseResponse(ctx: AudioContext, durationSec = 1.4): AudioBuffer {
+		const len = Math.floor(ctx.sampleRate * durationSec);
+		const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+		for (let ch = 0; ch < 2; ch++) {
+			const data = buf.getChannelData(ch);
+			for (let i = 0; i < len; i++) {
+				const t = i / len;
+				const decay = Math.pow(1 - t, 2.8);
+				data[i] = (Math.random() * 2 - 1) * decay;
+			}
+		}
+		return buf;
 	}
 
 	private ensureCtx(): AudioContext | null {
@@ -28,6 +91,25 @@ export class ObservatorySoundEngine {
 			} catch {
 				return null;
 			}
+			const dry = this.ctx.createGain();
+			dry.gain.value = 0.86;
+			dry.connect(this.ctx.destination);
+
+			const conv = this.ctx.createConvolver();
+			conv.buffer = this.buildImpulseResponse(this.ctx, 1.4);
+			const lp = this.ctx.createBiquadFilter();
+			lp.type = "lowpass";
+			lp.frequency.value = 3500;
+			const wetGain = this.ctx.createGain();
+			wetGain.gain.value = 0.2;
+			conv.connect(lp).connect(wetGain).connect(this.ctx.destination);
+
+			const wetSend = this.ctx.createGain();
+			wetSend.gain.value = 1.0;
+			wetSend.connect(conv);
+
+			this.dryBus = dry;
+			this.wetSend = wetSend;
 		}
 		if (this.ctx.state === "suspended") {
 			void this.ctx.resume().catch(() => {});
@@ -45,7 +127,7 @@ export class ObservatorySoundEngine {
 		pan = 0,
 	) {
 		const ctx = this.ensureCtx();
-		if (!ctx) return;
+		if (!ctx || !this.dryBus || !this.wetSend) return;
 		const now = ctx.currentTime + delay;
 
 		const osc = ctx.createOscillator();
@@ -66,9 +148,13 @@ export class ObservatorySoundEngine {
 		if (typeof ctx.createStereoPanner === "function") {
 			const panner = ctx.createStereoPanner();
 			panner.pan.setValueAtTime(Math.max(-1, Math.min(1, pan)), now);
-			osc.connect(gain).connect(panner).connect(ctx.destination);
+			osc.connect(gain).connect(panner);
+			panner.connect(this.dryBus);
+			panner.connect(this.wetSend);
 		} else {
-			osc.connect(gain).connect(ctx.destination);
+			osc.connect(gain);
+			gain.connect(this.dryBus);
+			gain.connect(this.wetSend);
 		}
 
 		osc.start(now);
@@ -134,6 +220,17 @@ export class ObservatorySoundEngine {
 	}
 
 	dispose() {
+		try {
+			this.ambientOscA?.stop();
+			this.ambientOscB?.stop();
+		} catch {
+			// ignore
+		}
+		this.ambientOscA = null;
+		this.ambientOscB = null;
+		this.ambientGain = null;
+		this.dryBus = null;
+		this.wetSend = null;
 		if (this.ctx) {
 			void this.ctx.close().catch(() => {});
 			this.ctx = null;

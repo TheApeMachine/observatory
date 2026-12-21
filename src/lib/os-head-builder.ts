@@ -496,8 +496,8 @@ export function createMasterOsHead(
 	const headPivot = new THREE.Group();
 	root.add(headPivot);
 
-	// 1. Volumetric hologram projection cone rising from emitter plinth below the head
-	const coneGeo = new THREE.CylinderGeometry(2.35, 0.72, 4.4, 48, 1, true);
+	// 1. Volumetric hologram projection cone rising cleanly from the deck emitter lens up to the head
+	const coneGeo = new THREE.CylinderGeometry(2.35, 0.78, 4.9, 48, 1, true);
 	const coneMat = new THREE.ShaderMaterial({
 		vertexShader: CONE_VERTEX_SHADER,
 		fragmentShader: CONE_FRAGMENT_SHADER,
@@ -512,10 +512,10 @@ export function createMasterOsHead(
 		side: THREE.DoubleSide,
 	});
 	const coneMesh = new THREE.Mesh(coneGeo, coneMat);
-	coneMesh.position.y = -3.85;
+	coneMesh.position.y = -2.62;
 	root.add(coneMesh);
 
-	// Subtle double orbital emitter rings
+	// Subtle upper orbital halo + deck-flush recessed holographic emitter lens (world y ≈ 0.04)
 	const haloGeoA = new THREE.RingGeometry(2.15, 2.21, 96);
 	const haloMatA = new THREE.MeshBasicMaterial({
 		color: 0x38bdf8,
@@ -527,21 +527,21 @@ export function createMasterOsHead(
 	});
 	const haloMeshA = new THREE.Mesh(haloGeoA, haloMatA);
 	haloMeshA.rotation.x = -Math.PI / 2;
-	haloMeshA.position.y = -2.55;
+	haloMeshA.position.y = -2.35;
 	root.add(haloMeshA);
 
-	const haloGeoB = new THREE.RingGeometry(0.66, 0.76, 64);
+	const haloGeoB = new THREE.RingGeometry(0.68, 0.88, 64);
 	const haloMatB = new THREE.MeshBasicMaterial({
 		color: 0x67e8f9,
 		transparent: true,
-		opacity: 0.45,
+		opacity: 0.52,
 		side: THREE.DoubleSide,
 		blending: THREE.AdditiveBlending,
 		depthWrite: false,
 	});
 	const haloMeshB = new THREE.Mesh(haloGeoB, haloMatB);
 	haloMeshB.rotation.x = -Math.PI / 2;
-	haloMeshB.position.y = -6.0;
+	haloMeshB.position.y = -5.06;
 	root.add(haloMeshB);
 
 	// 2. Procedural 3D Neural Thought Tree fanning from crown & sides of head

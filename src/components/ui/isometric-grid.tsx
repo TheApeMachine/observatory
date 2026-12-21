@@ -13,6 +13,7 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { type AgentMotionMood, buildAgentModel } from "../../lib/agent-builder";
 import type { LipSyncMetrics } from "../../lib/audio-mixer";
@@ -472,7 +473,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		renderer.setClearColor(0x000000, 0);
 		renderer.shadowMap.enabled = true;
 		renderer.shadowMap.type = THREE.PCFShadowMap;
-		renderer.toneMapping = THREE.ACESFilmicToneMapping;
+		renderer.toneMapping = THREE.AgXToneMapping;
 		renderer.toneMappingExposure = 1.08;
 
 		const scene = new THREE.Scene();
@@ -528,7 +529,101 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		const moodTargetPos = new THREE.Vector3(0, 5.2, 0);
 		const moodTargetColor = new THREE.Color("#818CF8");
 		let moodTargetIntensity = 0.85;
+		// Voice-coupled downward spotlight beneath Master Core (ripples cyan/amber light onto table as OS speaks)
+		const voiceSpot = new THREE.SpotLight(0x38bdf8, 0.9, 18, Math.PI * 0.36, 0.85, 1.4);
+		voiceSpot.position.set(0, 4.9, -3.5);
+		voiceSpot.target.position.set(0, 0, -2.5);
+		scene.add(voiceSpot, voiceSpot.target);
 		scene.add(hemi, sun, rim, moodLight);
+
+		// Exponential depth fog + subtle breathing gradient skydome
+		scene.fog = new THREE.FogExp2(0x0a0f1c, 0.011);
+		const skyGeo = new THREE.SphereGeometry(95, 32, 20);
+		const skyMat = new THREE.ShaderMaterial({
+			side: THREE.BackSide,
+			depthWrite: false,
+			uniforms: {
+				uHorizonColor: { value: new THREE.Color(0x111b30) },
+				uZenithColor: { value: new THREE.Color(0x050811) },
+			},
+			vertexShader: `
+				varying vec3 vWorldPos;
+				void main() {
+					vec4 wp = modelMatrix * vec4(position, 1.0);
+					vWorldPos = wp.xyz;
+					gl_Position = projectionMatrix * viewMatrix * wp;
+				}
+			`,
+			fragmentShader: `
+				uniform vec3 uHorizonColor;
+				uniform vec3 uZenithColor;
+				varying vec3 vWorldPos;
+				void main() {
+					float h = clamp(normalize(vWorldPos).y * 1.4 + 0.15, 0.0, 1.0);
+					vec3 col = mix(uHorizonColor, uZenithColor, pow(h, 0.72));
+					gl_FragColor = vec4(col, 0.92);
+				}
+			`,
+		});
+		const skyMesh = new THREE.Mesh(skyGeo, skyMat);
+		scene.add(skyMesh);
+		const baseHorizonColor = new THREE.Color(0x0b1220);
+		const targetHorizonColor = new THREE.Color(0x0b1220);
+
+		// Procedural PBR micro-anodized dark slate tabletop texture + roughness map
+		const buildDeckTextures = () => {
+			const sz = 512;
+			const colCanvas = document.createElement("canvas");
+			colCanvas.width = sz;
+			colCanvas.height = sz;
+			const cctx = colCanvas.getContext("2d");
+			const rghCanvas = document.createElement("canvas");
+			rghCanvas.width = sz;
+			rghCanvas.height = sz;
+			const rctx = rghCanvas.getContext("2d");
+			if (cctx && rctx) {
+				cctx.fillStyle = "#141a26";
+				cctx.fillRect(0, 0, sz, sz);
+				rctx.fillStyle = "#b8b8b8";
+				rctx.fillRect(0, 0, sz, sz);
+				// Subtle brushed slate grain
+				for (let i = 0; i < 4200; i++) {
+					const x = Math.random() * sz;
+					const y = Math.random() * sz;
+					const a = Math.random() * 0.04;
+					cctx.fillStyle = Math.random() > 0.5 ? `rgba(180,210,255,${a})` : `rgba(0,0,0,${a * 1.4})`;
+					cctx.fillRect(x, y, 2 + Math.random() * 6, 1);
+					const rv = 155 + Math.floor(Math.random() * 55);
+					rctx.fillStyle = `rgb(${rv},${rv},${rv})`;
+					rctx.fillRect(x, y, 3, 2);
+				}
+				// Etched coordinate hairline grid + crosshair ticks
+				cctx.strokeStyle = "rgba(120, 165, 225, 0.08)";
+				cctx.lineWidth = 1;
+				for (let p = 0; p <= sz; p += 64) {
+					cctx.beginPath();
+					cctx.moveTo(p, 0);
+					cctx.lineTo(p, sz);
+					cctx.moveTo(0, p);
+					cctx.lineTo(sz, p);
+					cctx.stroke();
+				}
+				rctx.strokeStyle = "#707070";
+				rctx.lineWidth = 2;
+				for (let p = 0; p <= sz; p += 128) {
+					rctx.strokeRect(p - 6, p - 6, 12, 12);
+				}
+			}
+			const map = new THREE.CanvasTexture(colCanvas);
+			map.wrapS = map.wrapT = THREE.RepeatWrapping;
+			map.repeat.set(3, 3);
+			map.colorSpace = THREE.SRGBColorSpace;
+			const roughnessMap = new THREE.CanvasTexture(rghCanvas);
+			roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+			roughnessMap.repeat.set(3, 3);
+			return { map, roughnessMap };
+		};
+		const deckTex = buildDeckTextures();
 
 		// Dynamically Expanding Architectural Control Plane + Sculpted Tabletop Pedestal
 		let currentGridHalf = GRID_HALF;
@@ -537,14 +632,40 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		let PLATE_SPAN = computePlateSpan(currentGridHalf);
 		let floorGeo = new THREE.BoxGeometry(PLATE_SPAN, 0.28, PLATE_SPAN);
 		const floorMat = new THREE.MeshStandardMaterial({
-			color: 0x161b26,
-			roughness: 0.84,
-			metalness: 0.06,
+			color: 0xffffff,
+			map: deckTex.map,
+			roughnessMap: deckTex.roughnessMap,
+			roughness: 0.68,
+			metalness: 0.28,
 		});
 		const floorMesh = new THREE.Mesh(floorGeo, floorMat);
 		floorMesh.position.y = -0.15;
 		floorMesh.receiveShadow = true;
 		world.add(floorMesh);
+
+		// Reusable radial contact-AO shadow texture grounding plinths firmly onto the slate deck
+		const buildAoTexture = () => {
+			const c = document.createElement("canvas");
+			c.width = 128;
+			c.height = 128;
+			const g = c.getContext("2d");
+			if (g) {
+				const grad = g.createRadialGradient(64, 64, 18, 64, 64, 62);
+				grad.addColorStop(0, "rgba(0,0,0,0.62)");
+				grad.addColorStop(0.65, "rgba(0,0,0,0.28)");
+				grad.addColorStop(1, "rgba(0,0,0,0)");
+				g.fillStyle = grad;
+				g.fillRect(0, 0, 128, 128);
+			}
+			return new THREE.CanvasTexture(c);
+		};
+		const contactAoTex = buildAoTexture();
+		const contactAoGeo = new THREE.PlaneGeometry(config.plinth.size * 1.48, config.plinth.size * 1.48);
+		const contactAoMat = new THREE.MeshBasicMaterial({
+			map: contactAoTex,
+			transparent: true,
+			depthWrite: false,
+		});
 
 		let pedestalGeo = new THREE.BoxGeometry(
 			PLATE_SPAN + 1.5,
@@ -697,24 +818,66 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			micLevel: 0,
 		};
 
-		// Post-processing: carefully tuned UnrealBloomPass so emissive particles,
-		// thought filaments, and active node accents glow without washing out UI labels
+		// Post-processing: Hardware MSAA (samples: 4) + AgX-tuned UnrealBloomPass + Cinema Finish ShaderPass
 		const composerTarget = new THREE.WebGLRenderTarget(1, 1, {
 			type: THREE.HalfFloatType,
-			samples: 0,
+			samples: 4,
 		});
 		const composer = new EffectComposer(renderer, composerTarget);
 		const renderPass = new RenderPass(scene, camera);
 		renderPass.clearAlpha = 0;
 		const bloomPass = new UnrealBloomPass(
 			new THREE.Vector2(1, 1),
-			0.36, // strength
-			0.52, // radius
-			0.44, // threshold
+			0.34, // strength
+			0.54, // radius
+			0.46, // threshold
 		);
+		const cinemaPass = new ShaderPass({
+			uniforms: {
+				tDiffuse: { value: null },
+				uTime: { value: 0 },
+				uGrain: { value: 0.015 },
+				uVignette: { value: 0.26 },
+				uChroma: { value: 0.0 },
+			},
+			vertexShader: `
+				varying vec2 vUv;
+				void main() {
+					vUv = uv;
+					gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+				}
+			`,
+			fragmentShader: `
+				uniform sampler2D tDiffuse;
+				uniform float uTime;
+				uniform float uGrain;
+				uniform float uVignette;
+				uniform float uChroma;
+				varying vec2 vUv;
+				float rand(vec2 co) {
+					return fract(sin(dot(co, vec2(12.9898, 78.233))) * 43758.5453);
+				}
+				void main() {
+					vec2 centered = vUv - 0.5;
+					float dist = length(centered);
+					vec2 ca = centered * uChroma * dist * 2.0;
+					float r = texture2D(tDiffuse, vUv + ca).r;
+					vec4 base = texture2D(tDiffuse, vUv);
+					float b = texture2D(tDiffuse, vUv - ca).b;
+					vec3 col = vec3(r, base.g, b);
+					float vig = 1.0 - smoothstep(0.42, 0.96, dist) * uVignette;
+					col *= vig;
+					float grain = (rand(vUv * 400.0 + fract(uTime)) - 0.5) * uGrain;
+					col += grain;
+					gl_FragColor = vec4(col, base.a);
+				}
+			`,
+		});
+		let chromaPulse = 0;
 		const outputPass = new OutputPass();
 		composer.addPass(renderPass);
 		composer.addPass(bloomPass);
+		composer.addPass(cinemaPass);
 		composer.addPass(outputPass);
 
 		const slotBorderMat = new THREE.LineBasicMaterial({
@@ -981,7 +1144,9 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			duration: number;
 		}> = [];
 		let hasInitialSynced = false;
-		const packetGeo = new THREE.BoxGeometry(0.18, 0.14, 0.18);
+		// Elongated optical light-comet packets instead of plain cubes
+		const packetGeo = new THREE.CapsuleGeometry(0.056, 0.28, 6, 10);
+		packetGeo.rotateX(Math.PI / 2);
 		const haloGeo = new THREE.TorusGeometry(1.18, 0.032, 8, 48);
 		const matCageGeo = new THREE.EdgesGeometry(
 			new THREE.BoxGeometry(
@@ -1163,6 +1328,11 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						ring.rotation.z = Math.PI / 4;
 						ring.position.y = 0.018;
 						holder.add(ring);
+
+						const aoDecal = new THREE.Mesh(contactAoGeo, contactAoMat);
+						aoDecal.rotation.x = -Math.PI / 2;
+						aoDecal.position.y = 0.004;
+						holder.add(aoDecal);
 
 						// Diegetic orbital activity halo (visible whenever status !== idle)
 						const haloMat = new THREE.MeshBasicMaterial({
@@ -1926,22 +2096,58 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			target: THREE.Vector3,
 			duration = 0.85,
 			onComplete?: () => void,
+			targetFov?: number,
 		) => {
 			cancelFlight();
 			if (reducedMotion) {
 				camera.position.copy(pos);
 				controls.target.copy(target);
+				if (targetFov) {
+					camera.fov = targetFov;
+					camera.updateProjectionMatrix();
+				}
 				controls.update();
 				onComplete?.();
 				return;
 			}
-			camTween = gsap
-				.timeline({
-					defaults: { duration, ease: "power3.inOut" },
-					onComplete,
-				})
-				.to(camera.position, { x: pos.x, y: pos.y, z: pos.z }, 0)
-				.to(controls.target, { x: target.x, y: target.y, z: target.z }, 0);
+			// Spherical orbital arc interpolation around target (motion-control crane feel)
+			const startOff = camera.position.clone().sub(target);
+			const endOff = pos.clone().sub(target);
+			const startSph = new THREE.Spherical().setFromVector3(startOff);
+			const endSph = new THREE.Spherical().setFromVector3(endOff);
+			let dTheta = endSph.theta - startSph.theta;
+			while (dTheta > Math.PI) dTheta -= Math.PI * 2;
+			while (dTheta < -Math.PI) dTheta += Math.PI * 2;
+			const state = { t: 0, fov: camera.fov };
+			const startTarget = controls.target.clone();
+			const destFov = targetFov ?? camera.fov;
+			const curOff = new THREE.Vector3();
+
+			camTween = gsap.timeline({
+				defaults: { duration, ease: "power3.inOut" },
+				onComplete,
+			});
+			camTween.to(
+				state,
+				{
+					t: 1,
+					fov: destFov,
+					onUpdate: () => {
+						const k = state.t;
+						const r = startSph.radius + (endSph.radius - startSph.radius) * k;
+						const phi = startSph.phi + (endSph.phi - startSph.phi) * k;
+						const theta = startSph.theta + dTheta * k;
+						curOff.setFromSphericalCoords(r, phi, theta);
+						controls.target.lerpVectors(startTarget, target, k);
+						camera.position.copy(controls.target).add(curOff);
+						if (Math.abs(camera.fov - state.fov) > 0.01) {
+							camera.fov = state.fov;
+							camera.updateProjectionMatrix();
+						}
+					},
+				},
+				0,
+			);
 		};
 
 		diveIntoGlobeFn = (nodeId) => {
@@ -1957,10 +2163,19 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				rig.holder.position.z,
 			);
 			const dir = camera.position.clone().sub(center).normalize();
-			const divePos = center.clone().addScaledVector(dir, 2.2);
-			flyTo(divePos, center, 0.65, () => {
-				props.onExpandGlobe?.(nodeId);
-			});
+			const divePos = center.clone().addScaledVector(dir, 2.0);
+			chromaPulse = 0.0024;
+			flyTo(
+				divePos,
+				center,
+				0.65,
+				() => {
+					camera.fov = 36;
+					camera.updateProjectionMatrix();
+					props.onExpandGlobe?.(nodeId);
+				},
+				18,
+			);
 		};
 
 		directorFrameFn = (beat) => {
@@ -1984,6 +2199,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					center.clone().add(new THREE.Vector3(7.4, 6.0, 8.6)),
 					center,
 					1.1,
+					undefined,
+					30,
 				);
 			} else if (beat.kind === "external_uplink") {
 				const center = new THREE.Vector3(
@@ -1995,6 +2212,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					center.clone().add(new THREE.Vector3(8.5, 5.4, 10.2)),
 					center,
 					0.95,
+					undefined,
+					32,
 				);
 			} else if (beat.kind === "building" && beat.targetGrid) {
 				const targetWorld = new THREE.Vector3(
@@ -2008,12 +2227,16 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					center.clone().add(new THREE.Vector3(11.4, 9.8, 13.0)),
 					center,
 					1.05,
+					undefined,
+					38,
 				);
 			} else if (beat.kind === "complete") {
 				flyTo(
 					new THREE.Vector3(14.8, 13.4, 17.2),
 					new THREE.Vector3(0, 0.85, 0),
 					1.25,
+					undefined,
+					38,
 				);
 			}
 		};
@@ -2024,15 +2247,18 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				flyTo(
 					new THREE.Vector3(16.5, 15.2, 19.2),
 					new THREE.Vector3(0, 0.6, 0),
+					0.9,
+					undefined,
+					38,
 				);
 				return;
 			}
 			if (preset === "top") {
-				flyTo(new THREE.Vector3(0.01, 30, 5.2), new THREE.Vector3(0, 0.3, 0));
+				flyTo(new THREE.Vector3(0.01, 30, 5.2), new THREE.Vector3(0, 0.3, 0), 0.9, undefined, 40);
 				return;
 			}
 			if (preset === "low") {
-				flyTo(new THREE.Vector3(19.5, 5.8, 17.5), new THREE.Vector3(0, 1.3, 0));
+				flyTo(new THREE.Vector3(19.5, 5.8, 17.5), new THREE.Vector3(0, 1.3, 0), 0.9, undefined, 32);
 				return;
 			}
 			const targetId = nodeId ?? props.selectedId;
@@ -2043,7 +2269,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				rig.model.extent.y1 * 0.55,
 				rig.holder.position.z,
 			);
-			flyTo(center.clone().add(new THREE.Vector3(5.6, 4.5, 6.6)), center);
+			flyTo(center.clone().add(new THREE.Vector3(5.6, 4.5, 6.6)), center, 0.85, undefined, 29);
 		};
 
 		let width = 1;
@@ -3213,6 +3439,33 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				});
 				extensionRuntime.tickAll(t, dt, { mood: headMood });
 
+				// Voice-coupled downward spotlight + atmospheric horizon breathing
+				voiceSpot.intensity = 0.65 + lips.rms * 2.8 + (headListening ? 0.55 : 0);
+				voiceSpot.position.x = masterHead.root.position.x;
+				voiceSpot.position.z = masterHead.root.position.z;
+				voiceSpot.target.position.set(masterHead.root.position.x, 0, masterHead.root.position.z + 1.2);
+				voiceSpot.color.setHex(
+					headMood === "error"
+						? 0xf43f5e
+						: headMood === "thinking"
+							? 0xa78bfa
+							: headListening
+								? 0xfbbf24
+								: headMood === "delegating"
+									? 0x34d399
+									: 0x38bdf8,
+				);
+				targetHorizonColor
+					.copy(baseHorizonColor)
+					.lerp(voiceSpot.color, 0.14);
+				skyMat.uniforms.uHorizonColor.value.lerp(targetHorizonColor, 0.03);
+				if (headMood === "error" && chromaPulse < 0.0018) {
+					chromaPulse = 0.0018;
+				}
+				cinemaPass.uniforms.uTime.value = t;
+				cinemaPass.uniforms.uChroma.value = chromaPulse;
+				chromaPulse = Math.max(0, chromaPulse * 0.9 - 0.00004);
+
 				// Project floating holographic Master OS HUD tag above the head
 				masterHead.getHudAnchorWorld(headHudAnchor).project(camera);
 				const hudLabelMap: Record<OsHeadMood, string> = {
@@ -3326,6 +3579,13 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			motesMat.dispose();
 			masterHead.dispose();
 			extensionRuntime.disposeAll();
+			skyGeo.dispose();
+			skyMat.dispose();
+			deckTex.map.dispose();
+			deckTex.roughnessMap.dispose();
+			contactAoTex.dispose();
+			contactAoGeo.dispose();
+			contactAoMat.dispose();
 			composer.dispose();
 			composerTarget.dispose();
 			matCageGeo.dispose();

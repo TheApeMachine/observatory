@@ -359,6 +359,9 @@ function ObservatoryHome() {
 	const [rollbackPoints, setRollbackPoints] = createSignal<GitRollbackPoint[]>([]);
 	const [dreamStatus, setDreamStatus] = createSignal<DreamStatus | null>(null);
 	const [dreamJournal, setDreamJournal] = createSignal<DreamJournalEntry[]>([]);
+	const [headerMenuOpen, setHeaderMenuOpen] = createSignal(false);
+	const [ambientBedEnabled, setAmbientBedEnabled] = createSignal(false);
+	const [cinemaQuiet, setCinemaQuiet] = createSignal(false);
 	let canaryBootErrors = 0;
 	const [voiceSidecarMode, setVoiceSidecarMode] =
 		createSignal<SidecarMode>("disconnected");
@@ -2508,7 +2511,19 @@ function ObservatoryHome() {
 		};
 
 		window.addEventListener("keydown", onGlobalKey);
+		// Cinema Auto-Quiet: fade peripheral 2D chrome to 0.32 after 6s of pointer stillness
+		let quietTimer = window.setTimeout(() => setCinemaQuiet(true), 6000);
+		const wakeChrome = () => {
+			setCinemaQuiet(false);
+			window.clearTimeout(quietTimer);
+			quietTimer = window.setTimeout(() => setCinemaQuiet(true), 6000);
+		};
+		window.addEventListener("pointermove", wakeChrome, { passive: true });
+		window.addEventListener("keydown", wakeChrome, { passive: true });
 		onCleanup(() => {
+			window.clearTimeout(quietTimer);
+			window.removeEventListener("pointermove", wakeChrome);
+			window.removeEventListener("keydown", wakeChrome);
 			window.clearTimeout(persistTimer);
 			window.clearInterval(timer);
 			window.clearInterval(ambientTicker);
@@ -3273,69 +3288,199 @@ function ObservatoryHome() {
 				{whisper()}
 			</div>
 
-			{/* Ultra-Slim Floating Spatial Command Pill (Zero Sidebars!) */}
+			{/* Minimal Cinema Corner Pills (Zero Clutter, Auto-Quiet after 6s stillness) */}
 			<Page.Header>
-				<div class="os-brand">
+				<div
+					style={{
+						display: "flex",
+						width: "100%",
+						"align-items": "center",
+						"justify-content": "space-between",
+						opacity:
+							cinemaQuiet() &&
+							!headerMenuOpen() &&
+							!popover() &&
+							!taskDeckOpen() &&
+							!ringOpen()
+								? "0.32"
+								: "1",
+						transition: cinemaQuiet()
+							? "opacity 0.6s ease"
+							: "opacity 0.15s ease",
+					}}
+				>
+				<div class="os-brand" style={{ position: "relative" }}>
 					<span class="os-brand__mark" aria-hidden="true">
 						OB
 					</span>
 					<Typography.Title>Observatory</Typography.Title>
 					<Control.Button
-						pressed={runtimeRunning()}
-						onClick={() => setRuntimeRunning((v) => !v)}
-						title="Pause or resume live graph streams"
+						pressed={headerMenuOpen()}
+						onClick={() => setHeaderMenuOpen((v) => !v)}
+						title="Open OS Control Pill (Theme, Model, Dream, Governance, Audio, Reset)"
 					>
-						<Status.Dot level={runtimeRunning() ? "ok" : "off"} />
-						<span>{runtimeRunning() ? "LIVE" : "PAUSED"}</span>
-					</Control.Button>
-					<Control.Button
-						pressed={Boolean(dreamStatus()?.config.enabled)}
-						onClick={() => {
-							setTaskDeckTab("health");
-							setTaskDeckOpen(true);
-						}}
-						title="Overnight Dream Mode & Multimodal Visual Evolution"
-					>
-						<span>
-							{dreamStatus()?.phase && dreamStatus()!.phase !== "sleeping"
-								? `☾ ${dreamStatus()!.phase}`
-								: dreamStatus()?.config.enabled
-									? "☾ Dream ON"
-									: "☾ Dream"}
-						</span>
-					</Control.Button>
-					<Control.Button
-						pressed={governanceMode() === "approval"}
-						onClick={() =>
-							setGovernanceMode((m) =>
-								m === "autonomous" ? "approval" : "autonomous",
-							)
-						}
-						title="Toggle Warden Governance: Autonomous execution vs Ghost Blueprint approval"
-					>
-						{governanceMode() === "approval" ? "Warden: Approval" : "Auto OS"}
-					</Control.Button>
-					<Control.Button
-						onClick={() => {
-							const llm = primaryLlmNode();
-							if (llm) {
-								setSelectedId(llm.id);
-								setPopover({
-									nodeId: llm.id,
-									mode: "config",
-									anchor: { x: 240, y: 120 },
-								});
+						<Status.Dot
+							level={
+								!runtimeRunning()
+									? "off"
+									: liveModelOnline()
+										? "ok"
+										: "warn"
 							}
-						}}
-						title={`${primaryLlmNode()?.config.model ?? "No model"} (${primaryLlmNode()?.config.baseUrl ?? ""}) — click to configure`}
-					>
-						<Status.Dot level={liveModelOnline() ? "ok" : "warn"} />
-						<span class="os-model-pill-text">
+						/>
+						<span>
+							{runtimeRunning() ? "LIVE" : "PAUSED"} ·{" "}
 							{liveModelOnline()
-								? shortModelName(primaryLlmNode()?.config.model, 20)
-								: "Connect AI Model"}
+								? shortModelName(primaryLlmNode()?.config.model, 14)
+								: "Model"}{" "}
+							· {governanceMode() === "approval" ? "Warden" : "Auto"}
+							{dreamStatus()?.config.enabled ? " · ☾" : ""}
 						</span>
 					</Control.Button>
+
+					<Show when={headerMenuOpen()}>
+						<div
+							class="os-deck-card"
+							style={{
+								position: "absolute",
+								top: "calc(100% + 8px)",
+								left: "0",
+								"z-index": "60",
+								"min-width": "290px",
+								padding: "12px",
+								display: "flex",
+								"flex-direction": "column",
+								gap: "8px",
+								"backdrop-filter": "blur(18px)",
+							}}
+						>
+							<div class="choice-row">
+								<Control.Button
+									pressed={runtimeRunning()}
+									onClick={() => setRuntimeRunning((v) => !v)}
+								>
+									<Status.Dot level={runtimeRunning() ? "ok" : "off"} />
+									<span>{runtimeRunning() ? "LIVE" : "PAUSED"}</span>
+								</Control.Button>
+								<Control.Button
+									pressed={governanceMode() === "approval"}
+									onClick={() =>
+										setGovernanceMode((m) =>
+											m === "autonomous" ? "approval" : "autonomous",
+										)
+									}
+								>
+									{governanceMode() === "approval" ? "Warden: Approval" : "Auto OS"}
+								</Control.Button>
+								<Control.Button
+									pressed={Boolean(dreamStatus()?.config.enabled)}
+									onClick={() => {
+										setHeaderMenuOpen(false);
+										setTaskDeckTab("health");
+										setTaskDeckOpen(true);
+									}}
+								>
+									{dreamStatus()?.config.enabled ? "☾ Dream ON" : "☾ Dream"}
+								</Control.Button>
+							</div>
+							<div class="choice-row">
+								<Control.Button
+									onClick={() => {
+										setHeaderMenuOpen(false);
+										const llm = primaryLlmNode();
+										if (llm) {
+											setSelectedId(llm.id);
+											setPopover({
+												nodeId: llm.id,
+												mode: "config",
+												anchor: { x: 240, y: 120 },
+											});
+										}
+									}}
+								>
+									⚙ {liveModelOnline()
+										? shortModelName(primaryLlmNode()?.config.model, 20)
+										: "Connect AI Model"}
+								</Control.Button>
+								<Control.Button
+									variant="ghost"
+									pressed={sfxEnabled()}
+									onClick={() => setSfxEnabled((v) => !v)}
+								>
+									{sfxEnabled() ? "♪ SFX" : "🔇 SFX"}
+								</Control.Button>
+								<Control.Button
+									variant="ghost"
+									pressed={ambientBedEnabled()}
+									onClick={() => {
+										const next = !ambientBedEnabled();
+										setAmbientBedEnabled(next);
+										soundEngine.setAmbientBed(
+											next,
+											dreamStatus()?.config.enabled
+												? "dream"
+												: schedulerBusy()
+													? "busy"
+													: "idle",
+										);
+									}}
+								>
+									{ambientBedEnabled() ? "◉ Room Tone" : "○ Room Tone"}
+								</Control.Button>
+							</div>
+							<Theme.Switcher />
+							<Control.Button
+								variant="ghost"
+								onClick={() => {
+									setHeaderMenuOpen(false);
+									stopVoiceSpeaking();
+									voiceEngine.stopListening();
+									clearPersistedWorkspace();
+									setNodes(createStarterNodes());
+									setEdges(createStarterEdges());
+									setGhostProposal(null);
+									setEntitiesBySource({});
+									setPipelineRecordsByNode({});
+									setPipelineRecordsByReader({});
+									setPipelineRecordsByAudioOutput({});
+									setPipelineRecordsByHttpSink({});
+									setPipelineEdgeCounts({});
+									setSinkDeliveriesByNode({});
+									announcedAudioKeys.clear();
+									lastAudioSpeakAt.clear();
+									dispatchedSinkKeys.clear();
+									lastSinkDispatchAt.clear();
+									sinkFailureStreaks.clear();
+									setPipelineGeoEntitiesByGlobe({});
+									setPipelineGeoAlertsByGlobe({});
+									setPipelineSnapshots([]);
+									setManualIntel([]);
+									pipelineEngine.reset();
+									setAlertsByGlobe({});
+									setAgentAlerts([]);
+									setTasks([]);
+									setIncidents([]);
+									setRuntimeErrors([]);
+									setMemories([]);
+									setChatByNode({});
+									setSpeechBubble(null);
+									setDirectorBeat(null);
+									setPopover(null);
+									setLastSavedAt(null);
+									setSelectedId("architect");
+									void scanProvidersOnStartup();
+									logWhisper("Reset board & cleared saved Observatory workspace.");
+								}}
+								title="Reset to starter OS kernel"
+							>
+								↺ Reset Board
+							</Control.Button>
+						</div>
+					</Show>
+				</div>
+
+				{/* Top-Right Contextual Badges Only */}
+				<div class="os-brand">
 					<Show when={openErrorIncidents().length > 0 || healingIncident()}>
 						<Control.Button
 							pressed={taskDeckOpen() && taskDeckTab() === "health"}
@@ -3359,7 +3504,7 @@ function ObservatoryHome() {
 							setTaskDeckTab("tasks");
 							setTaskDeckOpen((v) => !v);
 						}}
-						title="Open OS Task Scheduler, Diagnostics & Live World Intel (hotkey: T)"
+						title="Open OS Task Scheduler, Diagnostics, Forge & Dream Mode (hotkey: T)"
 					>
 						<Status.Dot
 							level={schedulerBusy() ? "busy" : idleEnabled() ? "ok" : "off"}
@@ -3368,8 +3513,8 @@ function ObservatoryHome() {
 							{schedulerBusy()
 								? "OS Working"
 								: idleEnabled()
-									? `Idle Mind · ${idleCountdown()}s`
-									: "Idle Off"}
+									? `Tasks · ${idleCountdown()}s`
+									: "Tasks"}
 						</span>
 					</Control.Button>
 					<Control.Button
@@ -3380,69 +3525,10 @@ function ObservatoryHome() {
 						}}
 						title="Open 3D Circular Node Ring (Space)"
 					>
-						◎ 3D Ring
-					</Control.Button>
-					<Control.Button
-						variant="ghost"
-						pressed={sfxEnabled()}
-						onClick={() => setSfxEnabled((v) => !v)}
-						title={
-							sfxEnabled()
-								? "Spatial sound effects ON (click to mute)"
-								: "Spatial sound effects muted"
-						}
-						aria-label="Toggle spatial sound effects"
-					>
-						{sfxEnabled() ? "♪" : "🔇"}
-					</Control.Button>
-					<Control.Button
-						variant="ghost"
-						onClick={() => {
-							stopVoiceSpeaking();
-							voiceEngine.stopListening();
-							clearPersistedWorkspace();
-							setNodes(createStarterNodes());
-							setEdges(createStarterEdges());
-							setGhostProposal(null);
-							setEntitiesBySource({});
-							setPipelineRecordsByNode({});
-							setPipelineRecordsByReader({});
-							setPipelineRecordsByAudioOutput({});
-							setPipelineRecordsByHttpSink({});
-							setPipelineEdgeCounts({});
-							setSinkDeliveriesByNode({});
-							announcedAudioKeys.clear();
-							lastAudioSpeakAt.clear();
-							dispatchedSinkKeys.clear();
-							lastSinkDispatchAt.clear();
-							sinkFailureStreaks.clear();
-							setPipelineGeoEntitiesByGlobe({});
-							setPipelineGeoAlertsByGlobe({});
-							setPipelineSnapshots([]);
-							setManualIntel([]);
-							pipelineEngine.reset();
-							setAlertsByGlobe({});
-							setAgentAlerts([]);
-							setTasks([]);
-							setIncidents([]);
-							setRuntimeErrors([]);
-							setMemories([]);
-							setChatByNode({});
-							setSpeechBubble(null);
-							setDirectorBeat(null);
-							setPopover(null);
-							setLastSavedAt(null);
-							setSelectedId("architect");
-							void scanProvidersOnStartup();
-							logWhisper("Reset board & cleared saved Observatory workspace.");
-						}}
-						title="Reset to starter OS kernel"
-					>
-						Reset
+						◎ Ring
 					</Control.Button>
 				</div>
-
-				<Theme.Switcher />
+				</div>
 			</Page.Header>
 
 			{/* 100% Full-Viewport Interactive 3D World */}
