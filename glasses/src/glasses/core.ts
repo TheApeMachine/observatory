@@ -141,7 +141,7 @@ export class GlassesCore {
   }
 
   cycleView() {
-    const order: ViewMode[] = ["scope", "vitals", "catalog"];
+    const order: ViewMode[] = ["scope", "vitals", "catalog", "vox"];
     const idx = order.indexOf(this.view);
     this.setView(order[(idx + 1) % order.length]);
   }

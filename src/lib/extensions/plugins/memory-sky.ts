@@ -1,16 +1,22 @@
+import { buildMemoryConstellationEdges } from "../../memory-graph";
 import type { ObservatoryPlugin } from "../types";
 
 /**
  * "The Memory Sky" — Living Constellation Vault.
  *
  * Every persistent OS memory (`preference`, `watch`, `fact`, `finding`) floats
- * overhead inside the Observatory Dome as a luminous star linked by hairline
- * constellation threads. Active/recent memories gently flare warmer/brighter.
+ * overhead inside the Observatory Dome as a luminous star linked by semantic
+ * similarity and explicit `links` constellation threads. Active/recalled
+ * memories flare brightly and drop a vertical starlight beam to Master Core.
  */
 interface MemoryStarMeta {
 	id: string;
 	category: string;
 	key: string;
+	value?: string;
+	tags?: string[];
+	links?: string[];
+	embedding?: number[];
 }
 
 interface MemoryRecallState {
@@ -144,15 +150,29 @@ const plugin: ObservatoryPlugin = {
 							});
 						}
 
-						// Hairline constellation threads between adjacent stars
-						if (pts.length > 1) {
+						// True semantic + explicit-link constellation threads (clustered by category!)
+						if (memories.length > 1) {
+							const memEdges = buildMemoryConstellationEdges(
+								memories.map((m) => ({
+									id: m.id,
+									key: m.key,
+									value: m.value ?? "",
+									category: (m.category as "fact" | "preference" | "watch" | "finding") || "fact",
+									tags: m.tags,
+									links: m.links,
+									embedding: m.embedding,
+									updatedAt: 0,
+								})),
+								0.22,
+							);
+							const idToPt = new Map<string, InstanceType<typeof THREE.Vector3>>();
+							for (let i = 0; i < memories.length; i++) idToPt.set(memories[i].id, pts[i]);
 							const linePts: number[] = [];
-							for (let i = 0; i < pts.length - 1; i++) {
-								if (pts[i].distanceTo(pts[i + 1]) < 22) {
-									linePts.push(
-										pts[i].x, pts[i].y, pts[i].z,
-										pts[i + 1].x, pts[i + 1].y, pts[i + 1].z,
-									);
+							for (const edge of memEdges) {
+								const pa = idToPt.get(edge.fromId);
+								const pb = idToPt.get(edge.toId);
+								if (pa && pb) {
+									linePts.push(pa.x, pa.y, pa.z, pb.x, pb.y, pb.z);
 								}
 							}
 							if (linePts.length > 0) {
@@ -161,7 +181,7 @@ const plugin: ObservatoryPlugin = {
 								const lMat = new THREE.LineBasicMaterial({
 									color: 0x93c5fd,
 									transparent: true,
-									opacity: 0.16,
+									opacity: 0.24,
 									depthWrite: false,
 								});
 								const lines = new THREE.LineSegments(lGeo, lMat);

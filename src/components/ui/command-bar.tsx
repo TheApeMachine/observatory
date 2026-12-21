@@ -56,6 +56,8 @@ interface CommandBarProps {
 	onToggleConversation: () => void;
 	onStopSpeaking: () => void;
 	onOpenTaskDeck: () => void;
+	onConveneCouncil?: () => void;
+	onTidyBoard?: () => void;
 	onToggleGovernance: () => void;
 	onToggleDemoFallback: () => void;
 	onConfigureModel: () => void;
@@ -275,6 +277,30 @@ export const CommandBar = (props: CommandBarProps) => {
 						aria-label="Stop speaking"
 					>
 						⏹
+					</button>
+				</Show>
+
+				<Show when={props.onConveneCouncil}>
+					<button
+						type="button"
+						class="comms-icon-btn"
+						onClick={() => props.onConveneCouncil?.()}
+						title="Convene Spatial Council (Biscuit · Warden · Pathfinder)"
+						aria-label="Convene Spatial Council"
+					>
+						⚖
+					</button>
+				</Show>
+
+				<Show when={props.onTidyBoard}>
+					<button
+						type="button"
+						class="comms-icon-btn"
+						onClick={() => props.onTidyBoard?.()}
+						title="Auto-Layout / Tidy Board"
+						aria-label="Tidy Board"
+					>
+						⊞
 					</button>
 				</Show>
 

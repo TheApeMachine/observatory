@@ -75,6 +75,20 @@ export interface GlassesHudStatus {
   expiresAt?: number;
 }
 
+export interface GlassesPendingApproval {
+  id: string;
+  sourceKind: "approval-gate" | "ghost-proposal";
+  title: string;
+  summary: string;
+  nodeLabel?: string;
+}
+
+export interface GlassesVoxCaption {
+  user?: string;
+  reply?: string;
+  level?: number;
+}
+
 export interface GlassesWorkspace {
   nodes: GlassesNode[];
   edges: GlassesEdge[];
@@ -83,10 +97,12 @@ export interface GlassesWorkspace {
   headlines?: GlassesHeadline[];
   runtime: GlassesRuntime;
   hudStatus?: GlassesHudStatus | null;
+  pendingApproval?: GlassesPendingApproval | null;
+  voxCaption?: GlassesVoxCaption | null;
   updatedAt: number;
 }
 
-export type ViewMode = "scope" | "vitals" | "catalog";
+export type ViewMode = "scope" | "vitals" | "catalog" | "vox";
 
 export type DataMode = "demo" | "relay";
 

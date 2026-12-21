@@ -25,12 +25,18 @@ import {
 	Theme,
 	Typography,
 } from "../components/ui";
+import { AppPortalModal } from "../components/ui/app-portal-modal";
+import { FlamegraphDrawer } from "../components/ui/flamegraph-drawer";
+import { MemoryLens } from "../components/ui/memory-lens";
+import { WiretapDrawer } from "../components/ui/wiretap-drawer";
+import { computeTidyBoardLayout } from "../lib/auto-layout";
 import {
 	type AgentChatMessage,
 	type AgentSpeechBubble,
 	type ConstructionBeamEvent,
 	type DelegationBeamEvent,
 	type DirectorBeat,
+	type ExecutionLatencySpan,
 	type GeoAlert,
 	type GeoEntity,
 	type GhostProposal,
@@ -44,14 +50,25 @@ import {
 	type OsMemoryEntry,
 	type OsRuntimeErrorRecord,
 	type OsTask,
+	type PendingApprovalItem,
 	REGION_PRESETS,
 	type RuntimeStatus,
 	SPECIAL_NODES,
 	shortModelName,
+	type TimeMachineCheckpoint,
 	type UplinkBeamEvent,
 	type VoiceSettings,
 	type WorldIntelItem,
 } from "../lib/graph-ir";
+import { retrieveHybridMemories } from "../lib/memory-graph";
+import {
+	appendCheckpoint,
+	checkpointToGhostProposal,
+	computeTimeMachineDiff,
+	createCheckpoint,
+} from "../lib/time-machine";
+import { selectNextQueuedTasks } from "../lib/task-scheduler";
+import { analyzeVisionImageFn } from "../server/runtime-bridge";
 import { protocols, sharedProtocols } from "../lib/mockup-catalog";
 import {
 	pickNextAutoHealIncident,
@@ -452,6 +469,257 @@ function ObservatoryHome() {
 	const [historyFrames, setHistoryFrames] = createSignal<
 		Array<{ at: number; label: string; nodes: Array<{ id: string; grid: [number, number] }> }>
 	>([]);
+	// Pillars 1-9 new interactive state
+	const [wiretapEdgeId, setWiretapEdgeId] = createSignal<string | null>(null);
+	const [openPortalNodeId, setOpenPortalNodeId] = createSignal<string | null>(null);
+	const [portalRecordsById, setPortalRecordsById] = createSignal<Record<string, WorldIntelItem[]>>({});
+	const [selectedMemoryId, setSelectedMemoryId] = createSignal<string | null>(null);
+	const [flamegraphOpen, setFlamegraphOpen] = createSignal(false);
+	const [highlightedNodeId, setHighlightedNodeId] = createSignal<string | null>(null);
+	const [voiceCascadeSpans, setVoiceCascadeSpans] = createSignal<ExecutionLatencySpan[]>([]);
+	const [activeModuleId, setActiveModuleId] = createSignal<string | null>(null);
+	const [timeMachineCheckpoints, setTimeMachineCheckpoints] = createSignal<TimeMachineCheckpoint[]>([]);
+	const [pendingApprovals, setPendingApprovals] = createSignal<PendingApprovalItem[]>([]);
+	const [councilState, setCouncilState] = createSignal<{
+		active: boolean;
+		speakerNodeId?: string;
+		participantIds?: string[];
+		topic?: string;
+	} | null>(null);
+	const runningAgentIds = new Set<string>();
+	const recordCheckpoint = (label: string, cause: string) => {
+		const cp = createCheckpoint({
+			nodes: nodes(),
+			edges: edges(),
+			memoriesCount: memories().length,
+			activeIncidentCount: openErrorIncidents().length,
+			label,
+			cause,
+		});
+		setTimeMachineCheckpoints((prev) => appendCheckpoint(prev, cp));
+	};
+	const handleTidyBoard = () => {
+		recordCheckpoint("Before Tidy Board", "manual");
+		const layout = computeTidyBoardLayout(nodes(), edges());
+		if (layout.size === 0) return;
+		setNodes((prev) =>
+			prev.map((n) => {
+				const pos = layout.get(n.id);
+				return pos ? { ...n, grid: pos } : n;
+			}),
+		);
+		flashCamSlate("AUTO-LAYOUT · SUGIYAMA PIPELINE LANES");
+		logWhisper(`⊞ Tidied ${layout.size} nodes into clean topological lanes.`);
+	};
+	const handleConveneCouncil = (topicArg?: string, rolesArg?: string[]) => {
+		const topic =
+			topicArg?.trim() ||
+			window.prompt("Topic for the Spatial Council?", "Should we add a live diff watcher and alert gate?")?.trim();
+		if (!topic) return;
+		const robots = nodes()
+			.filter((n) => !n.isGhost && Boolean(n.agentPresetId))
+			.slice(0, 3);
+		if (robots.length === 0) {
+			logWhisper("No robot agents on the board to convene a council.");
+			return;
+		}
+		const roles = rolesArg?.length ? rolesArg : ["Architect", "Risk Critic", "Researcher"];
+		setCouncilState({ active: true, participantIds: robots.map((r) => r.id), topic });
+		logWhisper(`⚖ Convening Spatial Council (${robots.map((r) => r.label).join(", ")}) on "${topic}"`);
+		robots.forEach((robot, idx) => {
+			const role = roles[idx] ?? "Advisor";
+			window.setTimeout(() => {
+				setCouncilState({
+					active: true,
+					speakerNodeId: robot.id,
+					participantIds: robots.map((r) => r.id),
+					topic,
+				});
+				const line =
+					idx === 0
+						? `[${role}] Recommend wiring a composable DAG lane with diff-watcher before alerting.`
+						: idx === 1
+							? `[${role}] Guard outbound sinks behind an approval-gate and verify SSRF policy rules.`
+							: `[${role}] Attach semantic memory tags so future tasks recall our decision automatically.`;
+				setSpeechBubble({
+					nodeId: robot.id,
+					agentLabel: `${robot.label} · ${role}`,
+					headline: `Council · ${role}`,
+					body: line,
+					kind: "speech",
+					updatedAt: Date.now(),
+				});
+				if (voiceReplyEnabled()) speakAsNode(robot.id, line, false);
+			}, idx * 3600);
+		});
+		window.setTimeout(() => {
+			setCouncilState(null);
+			triggerEurekaCue();
+			logWhisper(`⚖ Spatial Council concluded consensus on "${topic}".`);
+		}, robots.length * 3600 + 1800);
+	};
+	const handleDropPayload = async (payload: {
+		kind: "url" | "file";
+		url?: string;
+		file?: File;
+		cell: [number, number];
+	}) => {
+		recordCheckpoint("Before Drag-Drop Ingest", "ingest");
+		if (payload.kind === "url" && payload.url) {
+			const idBase = `drop-${Date.now().toString(36)}`;
+			const [gx, gz] = payload.cell;
+			const srcNode: GraphNode = {
+				id: `${idBase}-src`,
+				componentId: SPECIAL_NODES["http-source"].fallbackComponentId,
+				specialKind: "http-source",
+				label: `Feed · ${new URL(payload.url).hostname}`,
+				category: "Composable Pipelines",
+				grid: [gx, gz],
+				turn: 0,
+				typeIndex: 0,
+				stateIndex: 0,
+				region: { label: "Global", lng: 0, lat: 0 },
+				config: { url: payload.url, parseAs: "auto", pollIntervalMs: 45000 },
+				runtimeState: { status: "streaming", metrics: {} },
+			};
+			const trNode: GraphNode = {
+				id: `${idBase}-wrangle`,
+				componentId: SPECIAL_NODES["data-transform"].fallbackComponentId,
+				specialKind: "data-transform",
+				label: "Data Wrangler",
+				category: "Composable Pipelines",
+				grid: [gx + 1, gz],
+				turn: 0,
+				typeIndex: 0,
+				stateIndex: 0,
+				region: { label: "Global", lng: 0, lat: 0 },
+				config: {},
+				runtimeState: { status: "idle", metrics: {} },
+			};
+			const dispNode: GraphNode = {
+				id: `${idBase}-disp`,
+				componentId: SPECIAL_NODES["intel-reader-display"].fallbackComponentId,
+				specialKind: "intel-reader-display",
+				label: "Holo Display",
+				category: "Composable Pipelines",
+				grid: [gx + 2, gz],
+				turn: 0,
+				typeIndex: 0,
+				stateIndex: 0,
+				region: { label: "Global", lng: 0, lat: 0 },
+				config: {},
+				runtimeState: { status: "idle", metrics: {} },
+			};
+			commitMutation(
+				[srcNode, trNode, dispNode],
+				[
+					{ id: `${idBase}-e1`, fromNode: srcNode.id, fromPort: 0, toNode: trNode.id, toPort: 0, protocol: "https", contract: "data_stream" },
+					{ id: `${idBase}-e2`, fromNode: trNode.id, fromPort: 0, toNode: dispNode.id, toPort: 0, protocol: "sse", contract: "data_stream" },
+				],
+			);
+			logWhisper(`Ingested URL → spawned 3-node pipeline for ${payload.url}`);
+			return;
+		}
+		if (payload.kind === "file" && payload.file) {
+			const f = payload.file;
+			if (f.type.startsWith("image/")) {
+				const reader = new FileReader();
+				reader.onload = async () => {
+					const dataUrl = String(reader.result ?? "");
+					const llm = primaryLlmNode();
+					logWhisper(`Analyzing dropped image "${f.name}" via local VLM…`);
+					const res = await analyzeVisionImageFn({
+						data: {
+							imageDataUrl: dataUrl,
+							baseUrl: llm?.config.baseUrl,
+							model: llm?.config.model,
+							apiKey: llm?.config.apiKey,
+						},
+					});
+					const text = res.ok ? res.analysis : `Dropped image: ${f.name} (${res.error ?? "no VLM online"})`;
+					setManualIntel((prev) => [
+						{
+							id: `img-${Date.now()}`,
+							title: `Vision · ${f.name}`,
+							summary: text.slice(0, 260),
+							source: "Local VLM",
+							category: "vision",
+							timestamp: Date.now(),
+						},
+						...prev,
+					]);
+					logWhisper(res.ok ? `Vision analyzed "${f.name}".` : `Vision fallback: ${res.error}`);
+				};
+				reader.readAsDataURL(f);
+				return;
+			}
+			const rawText = await f.text();
+			let items: WorldIntelItem[] = [];
+			try {
+				if (f.name.toLowerCase().endsWith(".json")) {
+					const parsed = JSON.parse(rawText);
+					const arr = Array.isArray(parsed) ? parsed : [parsed];
+					items = arr.slice(0, 60).map((row: Record<string, unknown>, idx: number) => ({
+						id: `file-${Date.now()}-${idx}`,
+						title: String(row.title ?? row.name ?? `${f.name} #${idx + 1}`),
+						summary: String(row.summary ?? row.description ?? JSON.stringify(row).slice(0, 140)),
+						source: f.name,
+						category: String(row.category ?? "dataset"),
+						lat: Number.isFinite(Number(row.lat)) ? Number(row.lat) : undefined,
+						lng: Number.isFinite(Number(row.lng ?? row.lon)) ? Number(row.lng ?? row.lon) : undefined,
+						timestamp: Date.now(),
+					}));
+				} else if (f.name.toLowerCase().endsWith(".csv")) {
+					const lines = rawText.split(/\r?\n/).filter((l) => l.trim());
+					const hdrs = (lines[0] ?? "").split(",").map((h) => h.trim().toLowerCase());
+					items = lines.slice(1, 61).map((ln, idx) => {
+						const vals = ln.split(",").map((v) => v.trim());
+						const row: Record<string, string> = {};
+						hdrs.forEach((h, i) => { row[h] = vals[i] ?? ""; });
+						return {
+							id: `csv-${Date.now()}-${idx}`,
+							title: row.title || row.name || `${f.name} row ${idx + 1}`,
+							summary: row.summary || row.description || vals.slice(0, 3).join(" · "),
+							source: f.name,
+							category: row.category || "csv",
+							lat: row.lat ? Number(row.lat) : undefined,
+							lng: row.lng || row.lon ? Number(row.lng || row.lon) : undefined,
+							timestamp: Date.now(),
+						};
+					});
+				}
+			} catch {
+				logWhisper(`Could not parse dropped file "${f.name}".`);
+				return;
+			}
+			const idBase = `ds-${Date.now().toString(36)}`;
+			const storeNode: GraphNode = {
+				id: idBase,
+				componentId: SPECIAL_NODES["data-store"].fallbackComponentId,
+				specialKind: "data-store",
+				label: f.name.slice(0, 28),
+				category: "Composable Pipelines",
+				grid: payload.cell,
+				turn: 0,
+				typeIndex: 0,
+				stateIndex: 0,
+				region: { label: "Local", lng: 0, lat: 0 },
+				config: {},
+				runtimeState: { status: "streaming", metrics: { entityCount: items.length } },
+			};
+			pipelineEngine.ingestExternalRecords(idBase, items);
+			commitMutation([storeNode], []);
+			setManualIntel((prev) => [...items.slice(0, 12), ...prev].slice(0, 48));
+			logWhisper(`Ingested ${items.length} records from "${f.name}" into new Dataset Store.`);
+		}
+	};
+	const timeMachineDiff = createMemo(() => {
+		if (!timeMachineOpen()) return null;
+		const cps = timeMachineCheckpoints();
+		const idx = timeMachineIdx();
+		if (idx < 0 || idx >= cps.length) return null;
+		return computeTimeMachineDiff(cps[idx], nodes());
+	});
 	const passedForgeStages = new Set<string>();
 	let canaryBootErrors = 0;
 	const [voiceSidecarMode, setVoiceSidecarMode] =
@@ -1688,6 +1956,8 @@ function ObservatoryHome() {
 			setPipelineRecordsByReader(res.recordsByReader);
 			setPipelineRecordsByAudioOutput(res.recordsByAudioOutput);
 			setPipelineRecordsByHttpSink(res.recordsByHttpSink);
+			setPortalRecordsById(res.recordsByPortal);
+			setPendingApprovals(res.pendingApprovals);
 			setPipelineGeoEntitiesByGlobe(res.geoEntitiesByGlobe);
 			setPipelineGeoAlertsByGlobe(res.geoAlertsByGlobe);
 			setPipelineEdgeCounts(res.edgeCountsById);
@@ -2866,6 +3136,7 @@ function ObservatoryHome() {
 					`Agent stored ${entries.length} persistent OS memor${entries.length === 1 ? "y" : "ies"}.`,
 				);
 			},
+			onConveneCouncil: (topic, roles) => handleConveneCouncil(topic, roles),
 			onDelegateTasks: (_fromId, delegations, beams) => {
 				if (beams.length > 0) {
 					setDelegationBeams((prev) => [...prev.slice(-10), ...beams]);
@@ -3141,15 +3412,24 @@ function ObservatoryHome() {
 			return;
 		}
 
-		// Layer-2 Memory Sky starlight recall filament when prompt overlaps a stored memory
-		const recalledMem = memories().find(
-			(m) =>
-				m.key.length >= 3 &&
-				(low.includes(m.key.toLowerCase()) ||
-					low.includes(m.key.replace(/_/g, " ").toLowerCase())),
-		);
+		if (/\b(tidy\s+(the\s+)?board|auto\s+layout)\b/i.test(low)) {
+			handleTidyBoard();
+			return;
+		}
+		if (/\b(convene\s+(a\s+)?council|spatial\s+council)\b/i.test(low)) {
+			handleConveneCouncil(clean);
+			return;
+		}
+		// Hybrid Semantic + Lexical Memory Sky starlight recall filament
+		const hybridMatches = retrieveHybridMemories(memories(), clean, { limit: 1, minScore: 0.32 });
+		const recalledMem = hybridMatches[0]?.entry;
 		if (recalledMem) {
 			triggerMemoryRecall(recalledMem.id, recalledMem.key);
+			setMemories((prev) =>
+				prev.map((m) =>
+					m.id === recalledMem.id ? { ...m, hitCount: (m.hitCount ?? 0) + 1 } : m,
+				),
+			);
 		}
 
 		if (!opts?.keepDuplexAlive) {
@@ -3850,10 +4130,29 @@ function ObservatoryHome() {
 								onClick={() => {
 									setHeaderMenuOpen(false);
 									setTimeMachineOpen((v) => !v);
-									setTimeMachineIdx(Math.max(0, historyFrames().length - 1));
+									setTimeMachineIdx(Math.max(0, timeMachineCheckpoints().length - 1));
 								}}
 							>
 								◷ 4D Timeline
+							</Control.Button>
+							<Control.Button
+								variant="ghost"
+								pressed={flamegraphOpen()}
+								onClick={() => {
+									setHeaderMenuOpen(false);
+									setFlamegraphOpen((v) => !v);
+								}}
+							>
+								▤ Flamegraph & Latency
+							</Control.Button>
+							<Control.Button
+								variant="ghost"
+								onClick={() => {
+									setHeaderMenuOpen(false);
+									handleTidyBoard();
+								}}
+							>
+								⊞ Tidy Board
 							</Control.Button>
 							<Theme.Switcher />
 							<div class="choice-row" aria-label="Visual Density Director Dial">
@@ -4205,6 +4504,17 @@ function ObservatoryHome() {
 					onMacroFoley={(active, kind, proximity) =>
 						soundEngine.updateMacroFoley(active, kind, proximity)
 					}
+					onInspectWire={(edgeId) => setWiretapEdgeId(edgeId)}
+					onSelectMemoryStar={(memId) => setSelectedMemoryId(memId)}
+					onOpenAppPortal={(nid) => setOpenPortalNodeId(nid)}
+					onOpenModule={(nid) => setActiveModuleId(nid)}
+					onDropPayload={(payload) => void handleDropPayload(payload)}
+					timeMachineDiff={timeMachineDiff()}
+					approvalGates={pendingApprovals()
+						.filter((p) => p.sourceKind === "approval-gate" && p.nodeId)
+						.map((p) => ({ id: p.nodeId!, pendingCount: 1 }))}
+					councilState={councilState()}
+					highlightedNodeId={highlightedNodeId()}
 					onSpeakingNodePan={(pan) => audioMixer.setAlertPan(pan)}
 					getLipSyncMetrics={() => audioMixer.getLipSyncMetrics()}
 					onSpeakToggle={(txt) => {
@@ -4469,6 +4779,8 @@ function ObservatoryHome() {
 						}}
 						onStopSpeaking={stopVoiceSpeaking}
 						onOpenTaskDeck={() => setTaskDeckOpen((v) => !v)}
+						onConveneCouncil={() => handleConveneCouncil()}
+						onTidyBoard={handleTidyBoard}
 						onToggleGovernance={() =>
 							setGovernanceMode((m) =>
 								m === "autonomous" ? "approval" : "autonomous",
@@ -4800,6 +5112,149 @@ function ObservatoryHome() {
 							}}
 						/>
 					)}
+				</Show>
+
+				{/* Live 3D Cable Wiretap / Packet Oscilloscope (Pillar 1) */}
+				<Show when={wiretapEdgeId()}>
+					{(eid) => {
+						const edgeObj = () => edges().find((e) => e.id === eid());
+						const tap = () => pipelineEngine.getEdgeWiretap(eid());
+						return (
+							<Show when={edgeObj()}>
+								{(edge) => (
+									<WiretapDrawer
+										edge={edge()}
+										fromLabel={nodes().find((n) => n.id === edge().fromNode)?.label ?? edge().fromNode}
+										toLabel={nodes().find((n) => n.id === edge().toNode)?.label ?? edge().toNode}
+										packets={tap().packets}
+										packetsPerSec={tap().packetsPerSec}
+										onClose={() => setWiretapEdgeId(null)}
+										onReplayPacket={(payload) => {
+											pipelineEngine.injectEdgePacket(eid(), payload, "Replay");
+											setEdgePulseCommand((p) => ({ seq: (p?.seq ?? 0) + 1, edgeId: eid() }));
+											void runPipelinePass();
+											logWhisper("↻ Replayed packet down routed 3D cable.");
+										}}
+										onInjectJson={(payload) => {
+											pipelineEngine.injectEdgePacket(eid(), payload, "Wiretap Inject");
+											setEdgePulseCommand((p) => ({ seq: (p?.seq ?? 0) + 1, edgeId: eid() }));
+											void runPipelinePass();
+											logWhisper("⚡ Injected custom JSON test comet down cable.");
+										}}
+										onDisconnect={() => {
+											setEdges((prev) => prev.filter((e) => e.id !== eid()));
+											setWiretapEdgeId(null);
+											syncDiagnosticsNow();
+											logWhisper("Severed 3D cable.");
+										}}
+									/>
+								)}
+							</Show>
+						);
+					}}
+				</Show>
+
+				{/* Data-Wired Sandboxed App Portal Modal (Pillar 5) */}
+				<Show when={openPortalNodeId()}>
+					{(pid) => {
+						const pNode = () => nodes().find((n) => n.id === pid());
+						return (
+							<Show when={pNode()}>
+								{(node) => (
+									<AppPortalModal
+										node={node()}
+										records={portalRecordsById()[pid()] ?? []}
+										onClose={() => setOpenPortalNodeId(null)}
+										onPortalEvent={(ev) => {
+											logWhisper(`Portal event: ${String(ev.title ?? ev.action ?? "interaction")}`);
+											if (ev.title) {
+												enqueueUserGoal(`Inspect portal event: ${String(ev.title)}`, {
+													fromVoice: false,
+												});
+											}
+										}}
+									/>
+								)}
+							</Show>
+						);
+					}}
+				</Show>
+
+				{/* Interactive Sky View Memory Lens (Pillar 3) */}
+				<Show when={selectedMemoryId()}>
+					{(mid) => {
+						const mem = () => memories().find((m) => m.id === mid());
+						return (
+							<Show when={mem()}>
+								{(m) => (
+									<MemoryLens
+										memory={m()}
+										allMemories={memories()}
+										onClose={() => setSelectedMemoryId(null)}
+										onUpdate={(updated) => {
+											setMemories((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+											logWhisper(`Updated memory "${updated.key}".`);
+										}}
+										onDelete={(id) => {
+											handleDeleteMemory(id);
+											setSelectedMemoryId(null);
+										}}
+										onSendToAgent={(entry) => {
+											setSelectedMemoryId(null);
+											setSkyViewActive(false);
+											enqueueUserGoal(`Using OS memory "${entry.key}" (${entry.value}), act on it.`, {
+												fromVoice: false,
+											});
+										}}
+									/>
+								)}
+							</Show>
+						);
+					}}
+				</Show>
+
+				{/* Execution Timeline & Latency Flamegraph Drawer (Pillar 9) */}
+				<Show when={flamegraphOpen()}>
+					<FlamegraphDrawer
+						tasks={tasks()}
+						voiceSpans={voiceCascadeSpans()}
+						onHoverNode={(nid) => setHighlightedNodeId(nid)}
+						onClose={() => {
+							setHighlightedNodeId(null);
+							setFlamegraphOpen(false);
+						}}
+					/>
+				</Show>
+
+				{/* Collapsible 3D Module Breadcrumb Dive Banner (Pillar 7) */}
+				<Show when={activeModuleId()}>
+					{(modId) => {
+						const mod = () => nodes().find((n) => n.id === modId());
+						return (
+							<div
+								class="os-deck-card"
+								style={{
+									position: "fixed",
+									top: "68px",
+									left: "50%",
+									transform: "translateX(-50%)",
+									"z-index": "85",
+									display: "flex",
+									"align-items": "center",
+									gap: "10px",
+									padding: "6px 14px",
+									"border-radius": "999px",
+								}}
+							>
+								<Typography.Mono>
+									Board / {mod()?.label ?? modId()} ({mod()?.config.moduleMemberIds?.length ?? 0} inner nodes)
+								</Typography.Mono>
+								<Control.Button variant="ghost" onClick={() => setActiveModuleId(null)}>
+									← Back to Board
+								</Control.Button>
+							</div>
+						);
+					}}
 				</Show>
 			</Page.Main>
 

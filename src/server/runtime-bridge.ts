@@ -1144,6 +1144,27 @@ function buildResponsesToolSet(
 			},
 			{
 				type: "function",
+				name: "os_convene_council",
+				description:
+					"Convene a 2–3 robot Spatial Council (e.g. Biscuit as Architect, Warden as Critic, Pathfinder as Researcher) to deliberate aloud over a shared Mission Blackboard and synthesize a consensus plan.",
+				parameters: {
+					type: "object",
+					properties: {
+						topic: {
+							type: "string",
+							description: "The question, design decision, or mission for the council to debate.",
+						},
+						roles: {
+							type: "array",
+							items: { type: "string" },
+							description: "Optional role assignments (e.g. ['Architect', 'Risk Critic', 'Researcher']).",
+						},
+					},
+					required: ["topic"],
+				},
+			},
+			{
+				type: "function",
 				name: "os_deploy_coding_agent",
 				description:
 					"Deploy Forge · Coding Agent (100% local MTPLX Qwen 4) on one of three tiers: 'artifact' (standalone scripts/dashboards/utilities), 'mcp_tool' (builds, tests, launches & hot-mounts a brand-new JSON-RPC 2.0 MCP tool server onto the 3D board), or 'self_evolution' (edits Observatory's own codebase inside an isolated git worktree with 4-stage verification, autonomous merge, and 15s canary auto-rollback). Use pipelines for data/feeds; use Forge for real software, new MCP tools, or Observatory code upgrades.",
@@ -1519,12 +1540,17 @@ async function runExternalHttpFetch(
 	if (!/^https?:\/\//i.test(url)) {
 		return { ok: false, error: "URL must start with http:// or https://" };
 	}
+	const { checkOutboundUrlPolicy } = await import("./warden-policy");
+	const pol = checkOutboundUrlPolicy(url, { kind: "fetch" });
+	if (!pol.ok) {
+		return { ok: false, error: pol.reason ?? "Blocked by Warden policy" };
+	}
+	const { resolveVaultRefs } = await import("./secrets-vault");
 	const method =
 		String(args.method ?? "GET").toUpperCase() === "POST" ? "POST" : "GET";
 	const body = typeof args.body === "string" ? args.body : undefined;
-	const customHeaders = parseCustomHeaders(
-		typeof args.headersJson === "string" ? args.headersJson : undefined,
-	);
+	const rawHeaders = typeof args.headersJson === "string" ? args.headersJson : undefined;
+	const customHeaders = parseCustomHeaders(resolveVaultRefs(rawHeaders));
 	try {
 		const res = await fetchWithTimeout(
 			url,
@@ -1780,6 +1806,11 @@ async function runExternalBrowsePage(
 	const url = rawUrl.trim();
 	if (!/^https?:\/\//i.test(url)) {
 		return { ok: false, error: "URL must start with http:// or https://" };
+	}
+	const { checkOutboundUrlPolicy } = await import("./warden-policy");
+	const pol = checkOutboundUrlPolicy(url, { kind: "fetch" });
+	if (!pol.ok) {
+		return { ok: false, error: pol.reason ?? "Blocked by Warden policy" };
 	}
 	try {
 		const res = await fetchWithTimeout(
@@ -3978,6 +4009,35 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 				};
 			}
 
+			if (name === "os_convene_council") {
+				const topic = String(cleanArgs.topic ?? "").trim();
+				const roles = Array.isArray(cleanArgs.roles)
+					? cleanArgs.roles.map(String).slice(0, 3)
+					: ["Architect", "Risk Critic", "Researcher"];
+				if (!topic) {
+					return {
+						category: "os_graph",
+						ok: false,
+						result: { ok: false, error: "topic is required" },
+					};
+				}
+				accumulatedMutations.push({
+					name: "os_convene_council",
+					args: { topic, roles },
+				});
+				return {
+					category: "os_graph",
+					ok: true,
+					result: {
+						ok: true,
+						convened: true,
+						topic,
+						roles,
+						note: "Spatial Council summoned on the 3D board.",
+					},
+				};
+			}
+
 			if (name === "os_deploy_coding_agent") {
 				const tier = String(cleanArgs.tier ?? "artifact");
 				const title = String(cleanArgs.title ?? "").trim();
@@ -4015,10 +4075,10 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 							accumulatedMutations.push({
 								name: "os_connect_nodes",
 								args: {
-									fromNodeId: llmN.id,
-									fromPort: 0,
-									toNodeId: "forge-coder",
-									toPort: 1,
+									sourceNodeId: llmN.id,
+									sourcePort: 0,
+									targetNodeId: "forge-coder",
+									targetPort: 1,
 								},
 							});
 						}
@@ -4440,8 +4500,23 @@ export const executeHttpSourceNode = createServerFn({ method: "POST" })
 					error: "Invalid URL (must begin with http:// or https://)",
 				};
 			}
+			const { checkOutboundUrlPolicy } = await import("./warden-policy");
+			const pol = checkOutboundUrlPolicy(url, { kind: "fetch" });
+			if (!pol.ok) {
+				return {
+					ok: false,
+					status: 403,
+					contentType: "",
+					detectedFormat: "text",
+					latencyMs: 0,
+					payloadJson: "null",
+					itemCount: 0,
+					error: pol.reason ?? "Blocked by Warden SSRF/domain policy",
+				};
+			}
+			const { resolveVaultRefs } = await import("./secrets-vault");
 			const method = data.method === "POST" ? "POST" : "GET";
-			const customHeaders = parseCustomHeaders(data.headersJson);
+			const customHeaders = parseCustomHeaders(resolveVaultRefs(data.headersJson));
 			try {
 				const res = await fetchWithTimeout(
 					url,
@@ -4608,9 +4683,21 @@ export const executeHttpSinkNode = createServerFn({ method: "POST" })
 					error: "Invalid webhook URL (must begin with http:// or https://)",
 				};
 			}
+			const { checkOutboundUrlPolicy } = await import("./warden-policy");
+			const pol = checkOutboundUrlPolicy(url, { kind: "webhook" });
+			if (!pol.ok) {
+				return {
+					ok: false,
+					status: 403,
+					latencyMs: 0,
+					responsePreview: "",
+					error: pol.reason ?? "Blocked by Warden webhook policy",
+				};
+			}
+			const { resolveVaultRefs } = await import("./secrets-vault");
 			const method =
 				data.method === "PUT" || data.method === "PATCH" ? data.method : "POST";
-			const customHeaders = parseCustomHeaders(data.headersJson);
+			const customHeaders = parseCustomHeaders(resolveVaultRefs(data.headersJson));
 			const bodyStr = data.body ?? "";
 			const looksJson =
 				bodyStr.trim().startsWith("{") || bodyStr.trim().startsWith("[");
@@ -4891,3 +4978,351 @@ export const saveOsState = createServerFn({ method: "POST" })
 			return { ok: false };
 		}
 	});
+
+/* -------------------------------------------------------------------------- */
+/*  Pillar 9: Server-Side Secrets Vault & Enforceable Warden Policy           */
+/* -------------------------------------------------------------------------- */
+
+export const listVaultSecretsFn = createServerFn({ method: "GET" }).handler(
+	async (): Promise<Array<{ name: string; source: "vault" | "env" }>> => {
+		const { listVaultSecretNames } = await import("./secrets-vault");
+		return listVaultSecretNames();
+	},
+);
+
+export const setVaultSecretFn = createServerFn({ method: "POST" })
+	.validator((d: { name: string; value: string }) => d)
+	.handler(async ({ data }): Promise<{ ok: boolean; name?: string; error?: string }> => {
+		try {
+			const { setVaultSecret } = await import("./secrets-vault");
+			const name = setVaultSecret(data.name, data.value);
+			return { ok: true, name };
+		} catch (err) {
+			return { ok: false, error: err instanceof Error ? err.message : "Failed to save secret" };
+		}
+	});
+
+export const deleteVaultSecretFn = createServerFn({ method: "POST" })
+	.validator((d: { name: string }) => d)
+	.handler(async ({ data }): Promise<{ ok: boolean }> => {
+		const { deleteVaultSecret } = await import("./secrets-vault");
+		return { ok: deleteVaultSecret(data.name) };
+	});
+
+export const getWardenPolicyFn = createServerFn({ method: "GET" }).handler(
+	async () => {
+		const { getWardenPolicy, getSessionTokenUsage } = await import("./warden-policy");
+		return {
+			policy: getWardenPolicy(),
+			usage: getSessionTokenUsage(),
+		};
+	},
+);
+
+export const updateWardenPolicyFn = createServerFn({ method: "POST" })
+	.validator(
+		(d: {
+			allowPrivateIps?: boolean;
+			allowedPrivateHosts?: string[];
+			allowedDomains?: string[];
+			blockedDomains?: string[];
+			sessionTokenBudget?: number;
+			requireWebhookApproval?: boolean;
+		}) => d,
+	)
+	.handler(async ({ data }) => {
+		const { saveWardenPolicy, getSessionTokenUsage } = await import("./warden-policy");
+		return {
+			policy: saveWardenPolicy(data),
+			usage: getSessionTokenUsage(),
+		};
+	});
+
+/* -------------------------------------------------------------------------- */
+/*  Pillar 3: Server-Side Embeddings (OpenAI/Ollama/LM Studio /v1/embeddings) */
+/* -------------------------------------------------------------------------- */
+
+export const computeEmbeddingFn = createServerFn({ method: "POST" })
+	.validator(
+		(d: {
+			text: string;
+			baseUrl?: string;
+			model?: string;
+			apiKey?: string;
+		}) => d,
+	)
+	.handler(async ({ data }): Promise<{ ok: boolean; embedding: number[] | null }> => {
+		const baseUrl = data.baseUrl?.trim().replace(/\/+$/, "");
+		if (!baseUrl || !data.text?.trim()) {
+			return { ok: false, embedding: null };
+		}
+		try {
+			const { resolveVaultRefs } = await import("./secrets-vault");
+			const key = resolveVaultRefs(data.apiKey);
+			const endpoint = baseUrl.endsWith("/v1")
+				? `${baseUrl}/embeddings`
+				: `${baseUrl}/v1/embeddings`;
+			const headers: Record<string, string> = { "Content-Type": "application/json" };
+			if (key) headers.Authorization = `Bearer ${key}`;
+			const res = await fetchWithTimeout(
+				endpoint,
+				{
+					method: "POST",
+					headers,
+					body: JSON.stringify({
+						model: data.model || "nomic-embed-text",
+						input: data.text.slice(0, 2000),
+					}),
+				},
+				3500,
+			);
+			if (!res.ok) return { ok: false, embedding: null };
+			const json = (await res.json()) as { data?: Array<{ embedding?: number[] }> };
+			const vec = json.data?.[0]?.embedding;
+			if (!Array.isArray(vec) || vec.length === 0) return { ok: false, embedding: null };
+			return { ok: true, embedding: vec.slice(0, 1024) };
+		} catch {
+			return { ok: false, embedding: null };
+		}
+	});
+
+/* -------------------------------------------------------------------------- */
+/*  Pillar 1: Server-Proxied Live SSE / Stream Poller + Opt-In File Watcher   */
+/* -------------------------------------------------------------------------- */
+
+const serverStreamBuffers = new Map<
+	string,
+	{ url: string; events: Array<{ id: string; title: string; summary: string; at: number }>; active: boolean; lastErr?: string }
+>();
+
+export const pollStreamSourceFn = createServerFn({ method: "POST" })
+	.validator((d: { nodeId: string; url: string; protocol?: "sse" | "websocket" }) => d)
+	.handler(
+		async ({
+			data,
+		}): Promise<{
+			ok: boolean;
+			events: Array<{ id: string; title: string; summary: string; at: number }>;
+			error?: string;
+		}> => {
+			const url = data.url.trim();
+			if (!/^https?:\/\//i.test(url)) {
+				return { ok: false, events: [], error: "Stream URL must start with http:// or https://" };
+			}
+			const { checkOutboundUrlPolicy } = await import("./warden-policy");
+			const pol = checkOutboundUrlPolicy(url, { kind: "fetch" });
+			if (!pol.ok) {
+				return { ok: false, events: [], error: pol.reason };
+			}
+			let state = serverStreamBuffers.get(data.nodeId);
+			if (!state || state.url !== url) {
+				state = { url, events: [], active: false };
+				serverStreamBuffers.set(data.nodeId, state);
+			}
+			// Sample a bounded burst of SSE lines or JSON frame cleanly per poll cycle
+			try {
+				const ctrl = new AbortController();
+				const timer = setTimeout(() => ctrl.abort(), 2200);
+				const res = await fetch(url, {
+					headers: {
+						Accept: "text/event-stream, application/json, text/plain",
+						"User-Agent": "Observatory-Stream-Proxy/1.0",
+					},
+					signal: ctrl.signal,
+				});
+				clearTimeout(timer);
+				if (!res.ok) {
+					return { ok: false, events: [], error: `Stream HTTP ${res.status}` };
+				}
+				const text = (await res.text()).slice(0, 12000);
+				const lines = text
+					.split(/\r?\n/)
+					.map((l) => l.trim())
+					.filter((l) => l.startsWith("data:") || l.startsWith("{") || l.startsWith("["))
+					.slice(-6);
+				const events: Array<{ id: string; title: string; summary: string; at: number }> = [];
+				for (const line of lines) {
+					const raw = line.startsWith("data:") ? line.slice(5).trim() : line;
+					if (!raw || raw === "[DONE]") continue;
+					let title = raw.slice(0, 72);
+					let summary = raw.slice(0, 180);
+					try {
+						const parsed = JSON.parse(raw) as Record<string, unknown>;
+						title = String(parsed.title ?? parsed.event ?? parsed.symbol ?? parsed.type ?? title);
+						summary = JSON.stringify(parsed).slice(0, 180);
+					} catch {
+						// plain SSE text event
+					}
+					events.push({
+						id: `sse-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+						title,
+						summary,
+						at: Date.now(),
+					});
+				}
+				state.events = [...events, ...state.events].slice(0, 40);
+				state.lastErr = undefined;
+				return { ok: true, events };
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : "Stream sample interrupted";
+				return { ok: state.events.length > 0, events: [], error: msg };
+			}
+		},
+	);
+
+const lastFileWatchState = new Map<string, string>();
+
+export const pollWorkspaceWatcherFn = createServerFn({ method: "POST" })
+	.validator((d: { nodeId: string; watchPath?: string }) => d)
+	.handler(
+		async ({
+			data,
+		}): Promise<{
+			ok: boolean;
+			events: Array<{ id: string; title: string; summary: string; at: number }>;
+			error?: string;
+		}> => {
+			if (process.env.OBSERVATORY_ALLOW_WORKSPACE_WATCH !== "1") {
+				return {
+					ok: false,
+					events: [],
+					error: "Workspace watcher disabled (set OBSERVATORY_ALLOW_WORKSPACE_WATCH=1 to enable).",
+				};
+			}
+			try {
+				const fs = await import("node:fs");
+				const path = await import("node:path");
+				const root = process.cwd();
+				const target = path.resolve(root, data.watchPath?.trim() || ".");
+				// Restrict strictly within repository workspace root
+				if (!target.startsWith(root)) {
+					return { ok: false, events: [], error: "watchPath must stay inside workspace root." };
+				}
+				if (!fs.existsSync(target)) {
+					return { ok: false, events: [], error: `Path not found: ${data.watchPath}` };
+				}
+				const entries = fs.readdirSync(target, { withFileTypes: true }).slice(0, 60);
+				const sigParts: string[] = [];
+				for (const ent of entries) {
+					if (ent.name === "node_modules" || ent.name === ".git" || ent.name === ".output") continue;
+					try {
+						const st = fs.statSync(path.join(target, ent.name));
+						sigParts.push(`${ent.name}:${Math.floor(st.mtimeMs)}`);
+					} catch {
+						// ignore transient file
+					}
+				}
+				const nextSig = sigParts.sort().join("|");
+				const prevSig = lastFileWatchState.get(data.nodeId);
+				lastFileWatchState.set(data.nodeId, nextSig);
+				if (!prevSig || prevSig === nextSig) {
+					return { ok: true, events: [] };
+				}
+				const prevSet = new Set(prevSig.split("|"));
+				const changed = sigParts
+					.filter((p) => !prevSet.has(p))
+					.slice(0, 6)
+					.map((p) => p.split(":")[0]);
+				return {
+					ok: true,
+					events: changed.map((name) => ({
+						id: `fw-${Date.now()}-${name}`,
+						title: `Modified: ${name}`,
+						summary: `Workspace file change detected in ${data.watchPath || "."}/${name}`,
+						at: Date.now(),
+					})),
+				};
+			} catch (err) {
+				return { ok: false, events: [], error: err instanceof Error ? err.message : "Watch error" };
+			}
+		},
+	);
+
+/* -------------------------------------------------------------------------- */
+/*  Pillar 6: Local Vision Perception Tool (`ext_vision_analyze`)             */
+/* -------------------------------------------------------------------------- */
+
+export const analyzeVisionImageFn = createServerFn({ method: "POST" })
+	.validator(
+		(d: {
+			imageDataUrl: string;
+			prompt?: string;
+			baseUrl?: string;
+			model?: string;
+			apiKey?: string;
+		}) => d,
+	)
+	.handler(
+		async ({
+			data,
+		}): Promise<{
+			ok: boolean;
+			analysis: string;
+			modelUsed?: string;
+			error?: string;
+		}> => {
+			if (!data.imageDataUrl.startsWith("data:image/")) {
+				return { ok: false, analysis: "", error: "Expected a base64 data:image/* URL." };
+			}
+			const baseUrl = (data.baseUrl?.trim() || "http://127.0.0.1:11434/v1").replace(/\/+$/, "");
+			const endpoint = baseUrl.endsWith("/chat/completions")
+				? baseUrl
+				: baseUrl.endsWith("/v1")
+					? `${baseUrl}/chat/completions`
+					: `${baseUrl}/v1/chat/completions`;
+			try {
+				const { resolveVaultRefs } = await import("./secrets-vault");
+				const key = resolveVaultRefs(data.apiKey);
+				const headers: Record<string, string> = { "Content-Type": "application/json" };
+				if (key) headers.Authorization = `Bearer ${key}`;
+				const model = data.model?.trim() || "qwen2.5vl";
+				const res = await fetchWithTimeout(
+					endpoint,
+					{
+						method: "POST",
+						headers,
+						body: JSON.stringify({
+							model,
+							max_tokens: 450,
+							messages: [
+								{
+									role: "user",
+									content: [
+										{
+											type: "text",
+											text:
+												data.prompt?.trim() ||
+												"Describe this image concisely for a spatial OS dashboard: extract key labels, metrics, architecture relationships, or structured records.",
+										},
+										{
+											type: "image_url",
+											image_url: { url: data.imageDataUrl },
+										},
+									],
+								},
+							],
+						}),
+					},
+					22000,
+				);
+				if (!res.ok) {
+					return {
+						ok: false,
+						analysis: "",
+						error: `VLM endpoint HTTP ${res.status} (${model}). Ensure a local vision model (e.g. Qwen2.5-VL / LLaVA) is loaded.`,
+					};
+				}
+				const json = (await res.json()) as {
+					choices?: Array<{ message?: { content?: string } }>;
+				};
+				const text = (json.choices?.[0]?.message?.content ?? "").trim();
+				return { ok: Boolean(text), analysis: text, modelUsed: model };
+			} catch (err) {
+				return {
+					ok: false,
+					analysis: "",
+					error: err instanceof Error ? err.message : "Vision analysis failed",
+				};
+			}
+		},
+	);

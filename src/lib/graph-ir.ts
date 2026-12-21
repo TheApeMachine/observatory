@@ -27,10 +27,17 @@ export type SpecialNodeKind =
 	| "world-globe"
 	| "local-llm-provider"
 	| "http-source"
+	| "stream-source"
 	| "data-transform"
+	| "diff-watcher"
+	| "merge-join"
 	| "llm-transform"
 	| "condition-router"
+	| "approval-gate"
+	| "file-watcher"
 	| "data-store"
+	| "app-portal"
+	| "module-group"
 	| "intel-reader-display"
 	| "audio-output"
 	| "http-sink"
@@ -43,9 +50,28 @@ export type SpecialNodeKind =
 
 export function isPipelinePrimitiveKind(
 	kind?: SpecialNodeKind,
-): kind is "http-source" | "data-transform" | "data-store" {
+): kind is
+	| "http-source"
+	| "stream-source"
+	| "data-transform"
+	| "diff-watcher"
+	| "merge-join"
+	| "approval-gate"
+	| "file-watcher"
+	| "data-store"
+	| "app-portal"
+	| "module-group" {
 	return (
-		kind === "http-source" || kind === "data-transform" || kind === "data-store"
+		kind === "http-source" ||
+		kind === "stream-source" ||
+		kind === "data-transform" ||
+		kind === "diff-watcher" ||
+		kind === "merge-join" ||
+		kind === "approval-gate" ||
+		kind === "file-watcher" ||
+		kind === "data-store" ||
+		kind === "app-portal" ||
+		kind === "module-group"
 	);
 }
 
@@ -172,6 +198,27 @@ export interface NodeConfig {
 	pollIntervalMs?: number;
 	filterRule?: string;
 	readerStoryIndex?: number;
+	// Reactive Pipelines 2.0 (stream-source, diff-watcher, merge-join, approval-gate, file-watcher)
+	streamProtocol?: "sse" | "websocket";
+	diffKeyField?: string;
+	diffThreshold?: number;
+	diffEmitRemoved?: boolean;
+	joinMode?: "union" | "inner-join" | "geo-proximity-join";
+	joinKeyField?: string;
+	joinRadiusKm?: number;
+	watchPath?: string;
+	watchGlob?: string;
+	approvalPrompt?: string;
+	// Data-Wired Spatial App Portal (Pillar 5)
+	portalArtifactId?: string;
+	portalTitle?: string;
+	portalHtml?: string;
+	portalMode?: "artifact" | "dashboard";
+	// Collapsible 3D Module Plinth (Pillar 7)
+	moduleCollapsed?: boolean;
+	moduleMemberIds?: string[];
+	moduleInternalEdges?: GraphEdge[];
+	moduleBoundarySummary?: string;
 	// Globe focus
 	focusLat?: number;
 	focusLng?: number;
@@ -349,6 +396,57 @@ export interface GitRollbackPoint {
 	missionId?: string;
 }
 
+export interface TaskReplayEvent {
+	at: number;
+	kind: "beam" | "uplink" | "delegate" | "pulse" | "speech";
+	fromId?: string;
+	toId?: string;
+	edgeId?: string;
+	color?: string;
+	label?: string;
+}
+
+export interface ExecutionLatencySpan {
+	id: string;
+	label: string;
+	nodeId?: string;
+	kind: "agent_turn" | "tool" | "voice_vad" | "voice_asr" | "voice_llm" | "voice_tts";
+	startedAt: number;
+	durationMs: number;
+	tokensPerSec?: number;
+	ok?: boolean;
+}
+
+export interface PendingApprovalItem {
+	id: string;
+	sourceKind: "approval-gate" | "ghost-proposal";
+	nodeId?: string;
+	nodeLabel?: string;
+	title: string;
+	summary: string;
+	payloadJson?: string;
+	createdAt: number;
+}
+
+export interface EdgePacketRecord {
+	id: string;
+	edgeId: string;
+	at: number;
+	contract: PortContract;
+	summary: string;
+	payload: Record<string, unknown>;
+}
+
+export interface CouncilTurn {
+	agentId: string;
+	agentLabel: string;
+	role: string;
+	text: string;
+	voicePreset?: string;
+	pan: number;
+	at: number;
+}
+
 export interface OsTask {
 	id: string;
 	title: string;
@@ -373,6 +471,13 @@ export interface OsTask {
 	targetNodeId?: string;
 	/** Whether the OS should speak the summary aloud upon completion */
 	speakReply?: boolean;
+	/** Chaining loop guard (maxHops = 4) */
+	hopDepth?: number;
+	parentTaskId?: string;
+	/** Recorded visual replay timeline for 2x DVR playback */
+	replayEvents?: TaskReplayEvent[];
+	/** Execution telemetry spans for the Flamegraph drawer */
+	latencySpans?: ExecutionLatencySpan[];
 }
 
 export interface ScheduledTaskSpec {
@@ -478,6 +583,23 @@ export interface OsMemoryEntry {
 	category: "fact" | "preference" | "watch" | "finding";
 	sourceAgent?: string;
 	updatedAt: number;
+	tags?: string[];
+	links?: string[];
+	embedding?: number[];
+	importance?: number;
+	hitCount?: number;
+	originTaskId?: string;
+}
+
+export interface TimeMachineCheckpoint {
+	id: string;
+	at: number;
+	label: string;
+	cause: string;
+	nodes: GraphNode[];
+	edges: GraphEdge[];
+	memoriesSummary: string;
+	activeIncidentCount: number;
 }
 
 export interface DelegationBeamEvent {
@@ -1212,6 +1334,251 @@ export const SPECIAL_NODES: Record<SpecialNodeKind, SpecialNodeSpec> = {
 			enabled: true,
 			triggerLabel: "Scheduled Pulse",
 			payloadText: "",
+		},
+	},
+	"stream-source": {
+		id: "stream-source",
+		name: "Live Stream Source",
+		category: "Composable Pipelines",
+		summary:
+			"Persistent server-proxied SSE or WebSocket streamer with auto-reconnect backoff and ring-buffered sub-second emissions.",
+		fallbackComponentId: "api-gateway",
+		swatch: "#06B6D4",
+		accent: "#67E8F9",
+		inputs: [
+			{
+				id: "trigger_in",
+				name: "Control In",
+				note: "Optional trigger to reconnect or flush buffered events.",
+				contract: "prompt_in",
+				via: ["https", "sse", "mcp"],
+			},
+		],
+		outputs: [
+			{
+				id: "stream_out",
+				name: "Live Events",
+				note: "Emits live ring-buffered JSON events from the SSE/WebSocket feed.",
+				contract: "data_stream",
+				via: ["sse", "websocket", "https"],
+			},
+			{
+				id: "geo_out",
+				name: "Geo Feed",
+				note: "Auto-extracted geolocated records (lat/lng) for the 3D World Globe.",
+				contract: "geo_stream",
+				via: ["websocket", "sse"],
+			},
+		],
+		defaultConfig: {
+			streamUrl: "",
+			streamProtocol: "sse",
+			enabled: true,
+		},
+	},
+	"diff-watcher": {
+		id: "diff-watcher",
+		name: "Diff Watcher",
+		category: "Composable Pipelines",
+		summary:
+			"Stateful delta & change detector. Compares incoming records against prior snapshot by keyField and emits ONLY added, changed, or threshold-crossing deltas.",
+		fallbackComponentId: "stream-processor",
+		swatch: "#F59E0B",
+		accent: "#FCD34D",
+		inputs: [
+			{
+				id: "records_in",
+				name: "Records In",
+				note: "Incoming structured records snapshot to diff against prior state.",
+				contract: "data_stream",
+				via: ["sse", "https", "kafka"],
+			},
+		],
+		outputs: [
+			{
+				id: "delta_out",
+				name: "Deltas Only",
+				note: "Records tagged with _diff ('added' | 'changed' | 'removed') and numeric deltas.",
+				contract: "data_stream",
+				via: ["sse", "https", "kafka"],
+			},
+		],
+		defaultConfig: {
+			diffKeyField: "id",
+			diffThreshold: 0,
+			diffEmitRemoved: false,
+		},
+	},
+	"merge-join": {
+		id: "merge-join",
+		name: "Merge & Join",
+		category: "Composable Pipelines",
+		summary:
+			"Dual-input multi-stream correlator supporting union, inner-join (shared key / fuzzy title), and geo-proximity-join (within radiusKm).",
+		fallbackComponentId: "stream-processor",
+		swatch: "#8B5CF6",
+		accent: "#C4B5FD",
+		inputs: [
+			{
+				id: "stream_a",
+				name: "Stream A",
+				note: "Primary record stream.",
+				contract: "data_stream",
+				via: ["sse", "https", "kafka"],
+			},
+			{
+				id: "stream_b",
+				name: "Stream B",
+				note: "Secondary record stream to merge or correlate.",
+				contract: "data_stream",
+				via: ["sse", "https", "kafka"],
+			},
+		],
+		outputs: [
+			{
+				id: "joined_out",
+				name: "Joined Stream",
+				note: "Merged or correlated output records.",
+				contract: "data_stream",
+				via: ["sse", "https", "kafka"],
+			},
+			{
+				id: "geo_out",
+				name: "Geo Joined",
+				note: "Correlated records containing lat/lng coordinates.",
+				contract: "geo_stream",
+				via: ["websocket", "sse"],
+			},
+		],
+		defaultConfig: {
+			joinMode: "union",
+			joinKeyField: "title",
+			joinRadiusKm: 150,
+		},
+	},
+	"approval-gate": {
+		id: "approval-gate",
+		name: "Approval Gate",
+		category: "Composable Pipelines",
+		summary:
+			"Human-in-the-loop pause gate. Holds incoming packets behind an amber containment halo until approved via popover or Even G2 glasses.",
+		fallbackComponentId: "load-balancer",
+		swatch: "#F59E0B",
+		accent: "#FDE68A",
+		inputs: [
+			{
+				id: "pending_in",
+				name: "Pending In",
+				note: "Incoming records paused for operator authorization.",
+				contract: "data_stream",
+				via: ["sse", "https", "kafka", "mcp"],
+			},
+		],
+		outputs: [
+			{
+				id: "approved_out",
+				name: "Approved Out",
+				note: "Releases only operator-approved packets downstream.",
+				contract: "data_stream",
+				via: ["sse", "https", "kafka", "mcp"],
+			},
+		],
+		defaultConfig: {
+			approvalPrompt: "Authorize outbound packet release?",
+			enabled: true,
+		},
+	},
+	"file-watcher": {
+		id: "file-watcher",
+		name: "Workspace Watcher",
+		category: "Composable Pipelines",
+		summary:
+			"Opt-in server-side file & git commit watcher (gated by OBSERVATORY_ALLOW_WORKSPACE_WATCH=1) emitting live workspace changes onto 3D cables.",
+		fallbackComponentId: "event-stream",
+		swatch: "#10B981",
+		accent: "#6EE7B7",
+		inputs: [],
+		outputs: [
+			{
+				id: "events_out",
+				name: "Repo Events",
+				note: "Live file edits, log lines, and git commit events.",
+				contract: "data_stream",
+				via: ["sse", "https", "kafka"],
+			},
+		],
+		defaultConfig: {
+			watchPath: ".",
+			watchGlob: "*",
+			pollIntervalMs: 5000,
+			enabled: true,
+		},
+	},
+	"app-portal": {
+		id: "app-portal",
+		name: "Spatial App Portal",
+		category: "Composable Pipelines",
+		summary:
+			"Data-wired sandboxed interactive app/dashboard portal rendering Forge Tier-1 HTML artifacts or declarative micro-dashboards fed live via postMessage.",
+		fallbackComponentId: "metrics-store",
+		swatch: "#38BDF8",
+		accent: "#BAE6FD",
+		inputs: [
+			{
+				id: "data_in",
+				name: "Data Stream",
+				note: "Live pipeline records forwarded into the sandboxed portal via postMessage.",
+				contract: "data_stream",
+				via: ["sse", "https", "kafka"],
+			},
+		],
+		outputs: [
+			{
+				id: "events_out",
+				name: "Portal Events",
+				note: "User actions emitted from the interactive portal back onto the 3D board.",
+				contract: "message_out",
+				via: ["sse", "https", "mcp"],
+			},
+		],
+		defaultConfig: {
+			portalMode: "dashboard",
+			portalTitle: "Live App Portal",
+			portalHtml: "",
+		},
+	},
+	"module-group": {
+		id: "module-group",
+		name: "3D Module Plinth",
+		category: "Composable Pipelines",
+		summary:
+			"Collapsible composite sub-graph plinth encapsulating multiple nodes and internal edges while mirroring boundary ports and executing internally.",
+		fallbackComponentId: "stream-processor",
+		swatch: "#6366F1",
+		accent: "#A5B4FC",
+		inputs: [
+			{
+				id: "mod_in",
+				name: "Module In",
+				note: "Boundary input mirrored into encapsulated sub-graph.",
+				contract: "data_stream",
+				via: ["sse", "https", "kafka", "mcp"],
+			},
+		],
+		outputs: [
+			{
+				id: "mod_out",
+				name: "Module Out",
+				note: "Boundary output emitted from encapsulated sub-graph.",
+				contract: "data_stream",
+				via: ["sse", "https", "kafka", "mcp"],
+			},
+		],
+		defaultConfig: {
+			moduleCollapsed: true,
+			moduleMemberIds: [],
+			moduleInternalEdges: [],
+			moduleBoundarySummary: "Collapsed Sub-Graph",
 		},
 	},
 	"coding-agent": {

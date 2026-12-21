@@ -915,6 +915,8 @@ export interface ExecuteAgentDirectiveCallbacks {
 		delegations: AgentDelegationSpec[],
 		beams: DelegationBeamEvent[],
 	) => void;
+	onConveneCouncil?: (topic: string, roles: string[]) => void;
+	onRecordMemoryRecall?: (query: string) => void;
 	shouldPreempt?: () => boolean;
 	onPulseEdge: (edgeId: string) => void;
 	onBeam: (beam: ConstructionBeamEvent) => void;
@@ -1386,6 +1388,15 @@ export async function executeAgentDirective(
 		let spawnDelayMs = 0;
 
 		if (response.toolCalls.length > 0) {
+			for (const tc of response.toolCalls) {
+				if (tc.name === "os_convene_council") {
+					const topic = String(tc.args?.topic ?? "").trim();
+					const roles = Array.isArray(tc.args?.roles)
+						? tc.args.roles.map(String)
+						: ["Architect", "Risk Critic", "Researcher"];
+					if (topic) cb.onConveneCouncil?.(topic, roles);
+				}
+			}
 			const delta = convertMutations(response.toolCalls);
 			const stepMutCount =
 				delta.spawnedNodes.length +

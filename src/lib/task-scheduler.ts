@@ -240,6 +240,8 @@ export function createOsTask(params: {
 	speakReply?: boolean;
 	incidentFingerprint?: string;
 	targetNodeId?: string;
+	hopDepth?: number;
+	parentTaskId?: string;
 }): OsTask {
 	taskSeq += 1;
 	return {
@@ -261,6 +263,8 @@ export function createOsTask(params: {
 		incidentFingerprint: params.incidentFingerprint,
 		targetNodeId: params.targetNodeId,
 		speakReply: params.speakReply ?? params.kind === "user_goal",
+		hopDepth: params.hopDepth ?? 0,
+		parentTaskId: params.parentTaskId,
 	};
 }
 
@@ -292,6 +296,36 @@ const KIND_WEIGHT: Record<OsTaskKind, number> = {
 	self_heal: 1,
 	idle_daemon: 2,
 };
+
+export function selectNextQueuedTasks(
+	tasks: OsTask[],
+	runningAgentIds: Set<string>,
+	maxConcurrent = 3,
+): OsTask[] {
+	const availableSlots = Math.max(0, maxConcurrent - runningAgentIds.size);
+	if (availableSlots === 0) return [];
+	const queued = tasks
+		.filter(
+			(t) =>
+				t.status === "queued" && !runningAgentIds.has(t.assignedAgentId),
+		)
+		.sort((a, b) => {
+			const kw = KIND_WEIGHT[a.kind] - KIND_WEIGHT[b.kind];
+			if (kw !== 0) return kw;
+			const pw = PRIORITY_WEIGHT[a.priority] - PRIORITY_WEIGHT[b.priority];
+			if (pw !== 0) return pw;
+			return a.createdAt - b.createdAt;
+		});
+	const picked: OsTask[] = [];
+	const claimedAgents = new Set<string>(runningAgentIds);
+	for (const t of queued) {
+		if (picked.length >= availableSlots) break;
+		if (claimedAgents.has(t.assignedAgentId)) continue;
+		claimedAgents.add(t.assignedAgentId);
+		picked.push(t);
+	}
+	return picked;
+}
 
 export function selectNextQueuedTask(tasks: OsTask[]): OsTask | null {
 	const queued = tasks.filter((t) => t.status === "queued");

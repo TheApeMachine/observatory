@@ -8,6 +8,7 @@ import {
 	type OsMemoryEntry,
 	type OsTask,
 	SPECIAL_NODES,
+	type TimeMachineCheckpoint,
 	type VoiceSettings,
 	type WorldIntelItem,
 } from "./graph-ir";
@@ -42,6 +43,7 @@ export interface PersistedOsWorkspace {
 	runtimeRunning?: boolean;
 	governanceMode?: "autonomous" | "approval";
 	allowDemoFallback?: boolean;
+	timeMachineCheckpoints?: TimeMachineCheckpoint[];
 }
 
 function sanitizePersistedNode(n: GraphNode): GraphNode {
@@ -213,6 +215,9 @@ export function sanitizePersistedWorkspace(
 		runtimeRunning: parsed.runtimeRunning,
 		governanceMode: parsed.governanceMode,
 		allowDemoFallback: parsed.allowDemoFallback,
+		timeMachineCheckpoints: Array.isArray(parsed.timeMachineCheckpoints)
+			? (parsed.timeMachineCheckpoints as TimeMachineCheckpoint[]).slice(-40)
+			: undefined,
 	};
 }
 

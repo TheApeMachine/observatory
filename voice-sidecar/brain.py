@@ -647,3 +647,108 @@ class CollaborativeBrain:
             return res
         except Exception:
             return ImplicitObserverResult()
+
+    def query_os_context(self, question: str) -> str:
+        """
+        Fast (<5ms) zero-blocking local state query over the full synced
+        `os_context` (nodes, tasks, incidents, intel, memories, Dream journal)
+        so Layer-1 Master Core answers grounded operational questions immediately
+        without queuing a full Biscuit turn.
+        """
+        q = (question or "").strip().lower()
+        if not q:
+            return ""
+        tokens = {w for w in re.findall(r"[a-z0-9_]+", q) if len(w) >= 3}
+        hits: list[str] = []
+
+        # 1. Incidents / errors
+        for inc in self.os_context.get("incidents") or []:
+            text = f"{inc.get('title', '')} {inc.get('message', '')} {inc.get('nodeLabel', '')}".lower()
+            if "error" in q or "fault" in q or "broken" in q or any(t in text for t in tokens):
+                hits.append(
+                    f"[INCIDENT:{inc.get('severity','error')}] {inc.get('title','Fault')}: {inc.get('message','')}"
+                )
+
+        # 2. Nodes
+        for n in self.os_context.get("nodes") or []:
+            text = f"{n.get('label','')} {n.get('specialKind','')} {n.get('lastEvent','')}".lower()
+            if tokens and any(t in text for t in tokens):
+                hits.append(
+                    f"[NODE] {n.get('label')} ({n.get('status','idle')}): {n.get('lastEvent','') or n.get('error','')}"
+                )
+
+        # 3. Memories
+        for m in self.os_context.get("memories") or []:
+            text = f"{m.get('key','')} {m.get('value','')}".lower()
+            if "memor" in q or (tokens and any(t in text for t in tokens)):
+                hits.append(f"[MEMORY:{m.get('category','fact')}] {m.get('key')}: {m.get('value')}")
+
+        # 4. Intel / Seismic / Live events
+        for it in self.os_context.get("intel") or []:
+            text = f"{it.get('title','')} {it.get('summary','')} {it.get('category','')} {it.get('source','')}".lower()
+            if "intel" in q or "top" in q or "news" in q or (tokens and any(t in text for t in tokens)):
+                hits.append(f"[INTEL] {it.get('title','')} ({it.get('source','')})")
+
+        # 5. Active / recent tasks
+        for tk in self.os_context.get("tasks") or []:
+            text = f"{tk.get('title','')} {tk.get('status','')} {tk.get('summary','')}".lower()
+            if "task" in q or (tokens and any(t in text for t in tokens)):
+                hits.append(f"[TASK:{tk.get('status','')}] {tk.get('title','')}")
+
+        if not hits:
+            return ""
+        return "\n".join(hits[:10])
+
+
+class SpokenBriefingSession:
+    """Interruptible step-by-step briefing queue (next / dive deeper / fix it / skip)."""
+
+    def __init__(self, items: list[dict[str, str]]) -> None:
+        self.items = items
+        self.index = 0
+        self.active = bool(items)
+
+    def current(self) -> Optional[dict[str, str]]:
+        if not self.active or self.index < 0 or self.index >= len(self.items):
+            return None
+        return self.items[self.index]
+
+    def advance(self) -> Optional[dict[str, str]]:
+        self.index += 1
+        if self.index >= len(self.items):
+            self.active = False
+            return None
+        return self.items[self.index]
+
+    @staticmethod
+    def build_from_context(ctx: dict[str, Any]) -> "SpokenBriefingSession":
+        items: list[dict[str, str]] = []
+        for inc in (ctx.get("incidents") or [])[:4]:
+            items.append(
+                {
+                    "kind": "incident",
+                    "title": str(inc.get("title", "Open Fault")),
+                    "summary": str(inc.get("message", ""))[:180],
+                    "nodeId": str(inc.get("nodeId", "")),
+                }
+            )
+        dream = ctx.get("dreamStatus") or {}
+        if dream.get("promoted"):
+            items.append(
+                {
+                    "kind": "dream",
+                    "title": "Overnight Dream Mode",
+                    "summary": f"Promoted {dream.get('promoted')} improvement(s) overnight.",
+                    "nodeId": "",
+                }
+            )
+        for it in (ctx.get("intel") or [])[:4]:
+            items.append(
+                {
+                    "kind": "intel",
+                    "title": str(it.get("title", "Live Intel")),
+                    "summary": str(it.get("summary", ""))[:160],
+                    "nodeId": "",
+                }
+            )
+        return SpokenBriefingSession(items)

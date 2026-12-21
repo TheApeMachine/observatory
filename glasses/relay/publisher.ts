@@ -81,6 +81,14 @@ export interface PublisherHudStatus {
   expiresAt?: number;
 }
 
+export interface PublisherPendingApproval {
+  id: string;
+  sourceKind: "approval-gate" | "ghost-proposal";
+  title: string;
+  summary: string;
+  nodeLabel?: string;
+}
+
 export interface PublisherInput {
   nodes: PublisherNode[];
   edges: PublisherEdge[];
@@ -88,6 +96,8 @@ export interface PublisherInput {
   incidents: PublisherIncident[];
   intel?: PublisherIntelItem[];
   edgeCounts?: Record<string, number>;
+  pendingApproval?: PublisherPendingApproval | null;
+  voxCaption?: { user?: string; reply?: string; level?: number } | null;
   nodeItemCounts?: Record<string, number>;
   governance?: string;
   hudStatus?: PublisherHudStatus | null;

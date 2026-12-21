@@ -121,8 +121,15 @@ function buildCatalogTiers(): RingCategoryTier[] {
 		swatch: "#38BDF8",
 		items: [
 			makeSpecialOption("http-source"),
+			makeSpecialOption("stream-source"),
 			makeSpecialOption("data-transform"),
+			makeSpecialOption("diff-watcher"),
+			makeSpecialOption("merge-join"),
+			makeSpecialOption("approval-gate"),
+			makeSpecialOption("file-watcher"),
 			makeSpecialOption("data-store"),
+			makeSpecialOption("app-portal"),
+			makeSpecialOption("module-group"),
 			makeSpecialOption("intel-reader-display"),
 		],
 	};

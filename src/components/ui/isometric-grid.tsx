@@ -200,6 +200,29 @@ interface IsometricGridProps {
 	} | null;
 	onCamSlate?: (label: string, hardCut: boolean) => void;
 	onMacroFoley?: (active: boolean, kind: string | null, proximity: number) => void;
+	// Pillars 1-9 lean plugin state & interaction hooks
+	onInspectWire?: (edgeId: string) => void;
+	onSelectMemoryStar?: (memoryId: string) => void;
+	onOpenAppPortal?: (nodeId: string) => void;
+	onOpenModule?: (nodeId: string) => void;
+	onDropPayload?: (payload: {
+		kind: "url" | "file";
+		url?: string;
+		file?: File;
+		cell: [number, number];
+	}) => void;
+	timeMachineDiff?: {
+		changed: Array<{ id: string; grid: [number, number]; label: string }>;
+		removed: Array<{ id: string; grid: [number, number]; label: string }>;
+		added: Array<{ id: string; grid: [number, number]; label: string }>;
+	} | null;
+	approvalGates?: Array<{ id: string; pendingCount: number }>;
+	councilState?: {
+		active: boolean;
+		speakerNodeId?: string;
+		participantIds?: string[];
+	} | null;
+	highlightedNodeId?: string | null;
 }
 
 interface ProjectedMemoryTag {
@@ -3376,6 +3399,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			const rig = rigs.get(nid);
 			if (rig?.node.specialKind === "world-globe") {
 				diveIntoGlobeFn?.(nid);
+			} else if (rig?.node.specialKind === "app-portal") {
+				props.onOpenAppPortal?.(nid);
+			} else if (rig?.node.specialKind === "module-group") {
+				props.onOpenModule?.(nid);
 			} else if (rig?.node.specialKind === "intel-reader-display") {
 				const center = new THREE.Vector3(
 					rig.holder.position.x,
@@ -4469,6 +4496,48 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					dreamActive: Boolean(props.dreamActive),
 					dawnActive: Boolean(props.dawnActive),
 					skyViewActive: skyView,
+					timeMachineDiff: props.timeMachineDiff ?? undefined,
+					approvalGates: (props.approvalGates ?? [])
+						.map((g) => {
+							const gr = rigs.get(g.id);
+							return gr
+								? {
+										id: g.id,
+										x: gr.holder.position.x,
+										y: gr.holder.position.y,
+										z: gr.holder.position.z,
+										pendingCount: g.pendingCount,
+									}
+								: null;
+						})
+						.filter(Boolean),
+					collapsedModules: [...rigs.values()]
+						.filter((r) => !r.isGhost && r.specialKind === "module-group")
+						.map((r) => ({
+							id: r.node.id,
+							x: r.holder.position.x,
+							y: r.holder.position.y,
+							z: r.holder.position.z,
+							memberCount: r.node.config.moduleMemberIds?.length ?? 2,
+						})),
+					councilState: props.councilState?.active
+						? {
+								active: true,
+								speakerPos: (() => {
+									const sr = props.councilState?.speakerNodeId
+										? rigs.get(props.councilState.speakerNodeId)
+										: undefined;
+									return sr
+										? {
+												x: sr.holder.position.x,
+												y: sr.holder.position.y,
+												z: sr.holder.position.z,
+											}
+										: undefined;
+								})(),
+								participants: [],
+							}
+						: undefined,
 					lipsRms: lips.rms,
 					micLevel: lips.micLevel,
 					voiceListening: headListening,
@@ -4830,6 +4899,28 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			class="iso-stage"
 			ref={viewportEl}
 			data-placing={Boolean(props.placement || props.movingNodeId)}
+			onDragOver={(e) => {
+				if (props.onDropPayload) {
+					e.preventDefault();
+				}
+			}}
+			onDrop={(e) => {
+				if (!props.onDropPayload) return;
+				e.preventDefault();
+				const cell: [number, number] = hoveredCell() ?? [0, 0];
+				const files = e.dataTransfer?.files;
+				if (files && files.length > 0) {
+					props.onDropPayload({ kind: "file", file: files[0], cell });
+					return;
+				}
+				const url =
+					e.dataTransfer?.getData("text/uri-list") ||
+					e.dataTransfer?.getData("text/plain") ||
+					"";
+				if (/^https?:\/\//i.test(url.trim())) {
+					props.onDropPayload({ kind: "url", url: url.trim(), cell });
+				}
+			}}
 		>
 			<Show
 				when={!webglFailed()}
@@ -5036,6 +5127,17 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 										? ` · ${props.edgeCountsById?.[c().id]} recs`
 										: ""}
 								</Typography.Mono>
+								<Show when={props.onInspectWire}>
+									<button
+										type="button"
+										class="iso-conduit-pill__cut"
+										title="Inspect live cable wiretap"
+										aria-label="Inspect Wire"
+										onClick={() => props.onInspectWire?.(c().id)}
+									>
+										◎
+									</button>
+								</Show>
 								<button
 									type="button"
 									class="iso-conduit-pill__cut"
@@ -5053,40 +5155,43 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					)}
 				</Show>
 
-				{/* Floating Monospace Tags beside Memory Sky Constellations in Sky View */}
+				{/* Floating Interactive Monospace Tags beside Memory Sky Constellations in Sky View */}
 				<Show when={props.skyViewActive && memoryTags().length > 0}>
 					<Index each={memoryTags()}>
 						{(tag) => (
 							<Show when={tag().visible}>
-								<div
+								<button
+									type="button"
+									onClick={() => props.onSelectMemoryStar?.(tag().id)}
 									style={{
 										position: "absolute",
 										left: "0",
 										top: "0",
 										transform: `translate(${tag().x + 12}px, ${tag().y - 10}px)`,
-										"pointer-events": "none",
+										"pointer-events": "auto",
+										cursor: "pointer",
 										"font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
 										"font-size": "10px",
 										"letter-spacing": "0.1em",
 										"text-transform": "uppercase",
-										padding: "2px 6px",
-										"border-radius": "4px",
-										background: "rgba(6, 12, 24, 0.72)",
+										padding: "3px 7px",
+										"border-radius": "5px",
+										background: "rgba(6, 12, 24, 0.82)",
 										border: `1px solid ${
 											tag().category === "preference"
-												? "rgba(251,191,36,0.45)"
+												? "rgba(251,191,36,0.55)"
 												: tag().category === "watch"
-													? "rgba(34,211,238,0.45)"
+													? "rgba(34,211,238,0.55)"
 													: tag().category === "finding"
-														? "rgba(52,211,153,0.45)"
-														: "rgba(167,139,250,0.45)"
+														? "rgba(52,211,153,0.55)"
+														: "rgba(167,139,250,0.55)"
 										}`,
-										color: "rgba(226, 232, 240, 0.92)",
+										color: "rgba(226, 232, 240, 0.96)",
 										"white-space": "nowrap",
 									}}
 								>
-									{tag().category.slice(0, 4)} · {tag().key}
-								</div>
+									✦ {tag().category.slice(0, 4)} · {tag().key}
+								</button>
 							</Show>
 						)}
 					</Index>

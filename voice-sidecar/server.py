@@ -732,6 +732,66 @@ class VoiceSidecar:
             self._pending_heard_turn_id = tid
             self._pending_heard_ms = max(0.0, played_ms)
             return
+        if mtype == "start_briefing":
+            from brain import SpokenBriefingSession
+
+            session = SpokenBriefingSession.build_from_context(self.brain.os_context)
+            self._briefing = session
+            first = session.current()
+            if not first:
+                await ws.send_str(
+                    json.dumps(
+                        {
+                            "type": "status",
+                            "state": self.mode,
+                            "detail": "Nothing new to brief — all clear.",
+                        }
+                    )
+                )
+                return
+            await self.broadcast_json(
+                {
+                    "type": "briefing_item",
+                    "index": 0,
+                    "total": len(session.items),
+                    "item": first,
+                }
+            )
+            prompt = f"Present briefing item 1 of {len(session.items)} crisply in 1-2 sentences and invite next/skip/fix it: {first['title']} — {first['summary']}"
+            asyncio.create_task(self._process_user_utterance(prompt, source="system"))
+            return
+        if mtype == "briefing_cue":
+            cue = str(msg.get("cue", "next")).lower()
+            session = getattr(self, "_briefing", None)
+            if not session or not session.active:
+                return
+            cur = session.current()
+            if cue in ("fix", "fix it") and cur and cur.get("kind") == "incident":
+                await self.broadcast_json(
+                    {
+                        "type": "os_action",
+                        "action": {
+                            "kind": "repair",
+                            "goal": f"Fix incident: {cur.get('title')} — {cur.get('summary')}",
+                            "nodeId": cur.get("nodeId", ""),
+                        },
+                    }
+                )
+            nxt = session.advance()
+            if not nxt:
+                await self.broadcast_json({"type": "briefing_done"})
+                return
+            await self.broadcast_json(
+                {
+                    "type": "briefing_item",
+                    "index": session.index,
+                    "total": len(session.items),
+                    "item": nxt,
+                }
+            )
+            prompt = f"Present briefing item {session.index + 1} of {len(session.items)} crisply in 1-2 sentences: {nxt['title']} — {nxt['summary']}"
+            asyncio.create_task(self._process_user_utterance(prompt, source="system"))
+            return
         if mtype == "mute":
             self.muted = bool(msg.get("muted", False))
             if self.muted:

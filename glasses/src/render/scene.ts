@@ -33,7 +33,7 @@ import { drawText, drawTextCentered, drawTextRight, fitText, textWidth } from ".
 export interface SceneState {
   workspace: GlassesWorkspace;
   selectedId: string | null;
-  view: Extract<ViewMode, "scope" | "vitals">;
+  view: Extract<ViewMode, "scope" | "vitals" | "vox">;
   /** Animation clock, seconds. */
   t: number;
   /** IMU-driven azimuth offset, radians. */
@@ -104,6 +104,8 @@ export function renderScene(
 
   if (state.view === "vitals") {
     renderVitals(ctx, w, h, state, px);
+  } else if (state.view === "vox") {
+    renderVox(ctx, w, h, state, px);
   } else {
     drawStarfield(ctx, w, h, state.t);
     renderScope(ctx, state, px);
@@ -759,5 +761,76 @@ function renderVitals(
       drawText(ctx, fitText(line, maxW / px), colX, cy, px);
       cy += lineH * 0.85;
     }
+  }
+}
+
+// ------------------------------------------------------------------ vox view
+
+function renderVox(
+  ctx: SceneCtx,
+  w: number,
+  h: number,
+  state: SceneState,
+  px: number,
+): void {
+  const ws = state.workspace;
+  const pad = 18 * px;
+  const maxW = w - pad * 2;
+  let y = 16 * px;
+
+  ctx.fillStyle = L(13);
+  drawText(ctx, "OBSERVATORY · VOX TELEPROMPTER", pad, y, px);
+  ctx.fillStyle = L(state.live ? 14 : 7);
+  drawTextRight(ctx, state.live ? "LIVE" : "STANDBY", w - pad, y, px);
+  y += 18 * px;
+
+  // 4-bit pixel waveform bar driven by relay level (or calm breathing when idle)
+  const bars = 32;
+  const bw = Math.floor((maxW - (bars - 1) * 3 * px) / bars);
+  const lvl = Math.max(0.08, Math.min(1, ws.voxCaption?.level ?? 0.2));
+  const waveMid = y + 18 * px;
+  for (let i = 0; i < bars; i++) {
+    const wave =
+      Math.abs(Math.sin(state.t * 5.2 + i * 0.45)) * lvl * 16 * px + 2 * px;
+    ctx.fillStyle = L(i % 2 === 0 ? 13 : 9);
+    ctx.fillRect(pad + i * (bw + 3 * px), waveMid - wave, bw, wave * 2);
+  }
+  y += 48 * px;
+
+  // User transcript line
+  const userLine = ws.voxCaption?.user || ws.hudStatus?.text || "LISTENING FOR DIRECTIVE...";
+  ctx.fillStyle = L(9);
+  drawText(ctx, "YOU", pad, y, px);
+  y += 12 * px;
+  ctx.fillStyle = L(12);
+  for (const ln of wrapText(userLine.toUpperCase(), Math.floor(maxW / (5 * px)), 2)) {
+    drawText(ctx, ln, pad, y, px);
+    y += 13 * px;
+  }
+
+  y += 8 * px;
+  // Streaming Master Core reply
+  const replyLine = ws.voxCaption?.reply || ws.headlines?.[0]?.title || "AWAITING VOICE TURN.";
+  ctx.fillStyle = L(9);
+  drawText(ctx, "CORE", pad, y, px);
+  y += 12 * px;
+  ctx.fillStyle = L(15);
+  for (const ln of wrapText(replyLine.toUpperCase(), Math.floor(maxW / (5 * px)), 3)) {
+    drawText(ctx, ln, pad, y, px);
+    y += 13 * px;
+  }
+
+  // Pending Warden / Approval Gate banner at bottom if present
+  if (ws.pendingApproval && h > 180 * px) {
+    const by = h - 38 * px;
+    drawBrackets(ctx, pad, by, maxW, 28 * px, 6 * px, 14, 1);
+    ctx.fillStyle = L(14);
+    drawText(
+      ctx,
+      fitText(`GATE: ${ws.pendingApproval.title.toUpperCase()}`, (maxW - 12 * px) / px),
+      pad + 6 * px,
+      by + 9 * px,
+      px,
+    );
   }
 }

@@ -4,12 +4,14 @@ import {
 } from "../server/runtime-bridge";
 import type {
 	ApiSchemaKind,
+	EdgePacketRecord,
 	GeoAlert,
 	GeoEntity,
 	GraphEdge,
 	GraphNode,
 	NodeOutputSnapshot,
 	NodeRuntimeMetrics,
+	PendingApprovalItem,
 	ProviderKind,
 	WorldIntelItem,
 } from "./graph-ir";
@@ -45,6 +47,8 @@ export interface PipelineEvaluationResult {
 	recordsByReader: Record<string, WorldIntelItem[]>;
 	recordsByAudioOutput: Record<string, WorldIntelItem[]>;
 	recordsByHttpSink: Record<string, WorldIntelItem[]>;
+	recordsByPortal: Record<string, WorldIntelItem[]>;
+	pendingApprovals: PendingApprovalItem[];
 	geoEntitiesByGlobe: Record<string, GeoEntity[]>;
 	geoAlertsByGlobe: Record<string, GeoAlert[]>;
 	nodeSnapshots: NodeOutputSnapshot[];
@@ -98,6 +102,13 @@ export class GraphPipelineEngine {
 	private storeBuffers = new Map<string, WorldIntelItem[]>();
 	private cronLastRun = new Map<string, number>();
 	private cronLastItem = new Map<string, WorldIntelItem>();
+	private diffSnapshots = new Map<string, Map<string, Record<string, unknown>>>();
+	private externalBuffers = new Map<string, WorldIntelItem[]>();
+	private gatePending = new Map<string, Map<string, { item: WorldIntelItem; at: number }>>();
+	private gateApproved = new Map<string, WorldIntelItem[]>();
+	private edgeWiretap = new Map<string, EdgePacketRecord[]>();
+	private edgeFlowTimes = new Map<string, number[]>();
+	private injectedEdgeItems = new Map<string, WorldIntelItem[]>();
 	private lastEvalKey = "";
 	private lastEvalResult: PipelineEvaluationResult | null = null;
 
@@ -108,8 +119,125 @@ export class GraphPipelineEngine {
 		this.storeBuffers.clear();
 		this.cronLastRun.clear();
 		this.cronLastItem.clear();
+		this.diffSnapshots.clear();
+		this.externalBuffers.clear();
+		this.gatePending.clear();
+		this.gateApproved.clear();
+		this.edgeWiretap.clear();
+		this.edgeFlowTimes.clear();
+		this.injectedEdgeItems.clear();
 		this.lastEvalKey = "";
 		this.lastEvalResult = null;
+	}
+
+	/** Push live records from server-proxied `stream-source` or `file-watcher`. */
+	ingestExternalRecords(nodeId: string, items: WorldIntelItem[], maxKeep = 60) {
+		if (!items || items.length === 0) return;
+		const existing = this.externalBuffers.get(nodeId) ?? [];
+		const merged = [...items, ...existing].slice(0, maxKeep);
+		this.externalBuffers.set(nodeId, merged);
+		this.lastEvalKey = "";
+	}
+
+	/** Approve a pending packet (or all pending packets) at an `approval-gate` node. */
+	approveGate(nodeId: string, itemId?: string): WorldIntelItem[] {
+		const map = this.gatePending.get(nodeId);
+		if (!map) return [];
+		const released: WorldIntelItem[] = [];
+		if (itemId) {
+			const entry = map.get(itemId);
+			if (entry) {
+				released.push(entry.item);
+				map.delete(itemId);
+			}
+		} else {
+			for (const entry of map.values()) released.push(entry.item);
+			map.clear();
+		}
+		if (released.length > 0) {
+			const cur = this.gateApproved.get(nodeId) ?? [];
+			this.gateApproved.set(nodeId, [...released, ...cur].slice(0, 80));
+			this.lastEvalKey = "";
+		}
+		return released;
+	}
+
+	/** Reject/discard a pending packet (or all) at an `approval-gate` node. */
+	rejectGate(nodeId: string, itemId?: string): number {
+		const map = this.gatePending.get(nodeId);
+		if (!map) return 0;
+		if (itemId) {
+			const ok = map.delete(itemId);
+			if (ok) this.lastEvalKey = "";
+			return ok ? 1 : 0;
+		}
+		const n = map.size;
+		map.clear();
+		if (n > 0) this.lastEvalKey = "";
+		return n;
+	}
+
+	/** Return pending items for a specific `approval-gate` (or all gates). */
+	getPendingGateItems(nodeId?: string): Array<{ gateNodeId: string; item: WorldIntelItem; at: number }> {
+		const out: Array<{ gateNodeId: string; item: WorldIntelItem; at: number }> = [];
+		for (const [gid, map] of this.gatePending.entries()) {
+			if (nodeId && gid !== nodeId) continue;
+			for (const v of map.values()) out.push({ gateNodeId: gid, item: v.item, at: v.at });
+		}
+		return out.sort((a, b) => b.at - a.at);
+	}
+
+	/** Inject a custom JSON payload straight onto a routed 3D cable for live testing/replay. */
+	injectEdgePacket(edgeId: string, rawPayload: Record<string, unknown>, nodeLabel = "Wiretap Inject") {
+		const item = normalizeRecord(rawPayload, 0, nodeLabel, "wiretap", Date.now());
+		const rec: WorldIntelItem = item ?? {
+			id: `inj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+			title: String(rawPayload.title ?? rawPayload.name ?? "Injected Packet"),
+			summary: JSON.stringify(rawPayload).slice(0, 180),
+			source: nodeLabel,
+			category: String(rawPayload.category ?? "injected"),
+			timestamp: Date.now(),
+		};
+		const cur = this.injectedEdgeItems.get(edgeId) ?? [];
+		this.injectedEdgeItems.set(edgeId, [rec, ...cur].slice(0, 20));
+		this.recordEdgeWiretap(edgeId, "data_stream", rec.title, rawPayload);
+		this.lastEvalKey = "";
+		return rec;
+	}
+
+	private recordEdgeWiretap(
+		edgeId: string,
+		contract: EdgePacketRecord["contract"],
+		summary: string,
+		payload: Record<string, unknown>,
+	) {
+		const now = Date.now();
+		const list = this.edgeWiretap.get(edgeId) ?? [];
+		const last = list[0];
+		if (last && last.summary === summary && now - last.at < 2500) return;
+		const rec: EdgePacketRecord = {
+			id: `pkt-${now}-${Math.random().toString(36).slice(2, 6)}`,
+			edgeId,
+			at: now,
+			contract,
+			summary: summary.slice(0, 120),
+			payload,
+		};
+		this.edgeWiretap.set(edgeId, [rec, ...list].slice(0, 20));
+		const times = (this.edgeFlowTimes.get(edgeId) ?? []).filter((t) => now - t < 15000);
+		times.push(now);
+		this.edgeFlowTimes.set(edgeId, times);
+	}
+
+	/** Live Cable Wiretap snapshot for a specific routed 3D edge. */
+	getEdgeWiretap(edgeId: string): { packets: EdgePacketRecord[]; packetsPerSec: number } {
+		const now = Date.now();
+		const packets = this.edgeWiretap.get(edgeId) ?? [];
+		const times = (this.edgeFlowTimes.get(edgeId) ?? []).filter((t) => now - t < 15000);
+		return {
+			packets,
+			packetsPerSec: Number((times.length / 15).toFixed(2)),
+		};
 	}
 
 	/** Export deduplicated `data-store` buffers for persistence across reloads. */
@@ -527,15 +655,40 @@ export class GraphPipelineEngine {
 			}
 		}
 
-		// Execute `data-transform`, `condition-router`, and `data-store` nodes in true
-		// topological order (supports arbitrarily deep DAG chains; handles cycles safely).
+		// Feed external stream-source & file-watcher ring buffers into DAG
+		for (const node of nodes) {
+			if (node.isGhost) continue;
+			if (node.specialKind === "stream-source" || node.specialKind === "file-watcher") {
+				const buf = this.externalBuffers.get(node.id) ?? [];
+				recordsByNode[node.id] = buf;
+				rawByNode.set(node.id, buf);
+				if (buf.length > 0) {
+					statusUpdates.push({
+						nodeId: node.id,
+						status: "streaming",
+						lastEvent: `Emitting ${buf.length} buffered live events`,
+						metrics: { throughput: buf.length },
+					});
+					activeSourceIds.add(node.id);
+					for (const e of edges) {
+						if (e.fromNode === node.id) pulsedEdgeIds.push(e.id);
+					}
+				}
+			}
+		}
+
+		// Execute DAG transform / reactive / routing nodes in topological order
 		const dagNodes = nodes.filter(
 			(n) =>
 				!n.isGhost &&
 				(n.specialKind === "data-transform" ||
+					n.specialKind === "diff-watcher" ||
+					n.specialKind === "merge-join" ||
 					n.specialKind === "llm-transform" ||
 					n.specialKind === "condition-router" ||
-					n.specialKind === "data-store"),
+					n.specialKind === "approval-gate" ||
+					n.specialKind === "data-store" ||
+					n.specialKind === "module-group"),
 		);
 		const dagIds = new Set(dagNodes.map((n) => n.id));
 		const inDegree = new Map<string, number>();
@@ -850,6 +1003,194 @@ export class GraphPipelineEngine {
 						}
 					}
 				}
+			} else if (node.specialKind === "diff-watcher") {
+				const keyField = node.config.diffKeyField?.trim() || "id";
+				const threshold = Number(node.config.diffThreshold ?? 0);
+				const emitRemoved = Boolean(node.config.diffEmitRemoved);
+				const prior = this.diffSnapshots.get(node.id) ?? new Map<string, Record<string, unknown>>();
+				const nextSnap = new Map<string, Record<string, unknown>>();
+				const deltas: WorldIntelItem[] = [];
+				for (const edge of incomingEdges) {
+					for (const rec of getEdgeRecords(edge)) {
+						const rawKey = String(getByPath(rec, keyField) ?? rec.id ?? rec.title);
+						const obj = rec as unknown as Record<string, unknown>;
+						nextSnap.set(rawKey, obj);
+						const prev = prior.get(rawKey);
+						if (!prev) {
+							deltas.push({ ...rec, summary: `[ADDED] ${rec.summary}` });
+						} else if (JSON.stringify(prev) !== JSON.stringify(obj)) {
+							let passes = true;
+							if (threshold > 0) {
+								const curNum = Number(obj.value ?? obj.mag ?? obj.price ?? NaN);
+								const prevNum = Number(prev.value ?? prev.mag ?? prev.price ?? NaN);
+								if (Number.isFinite(curNum) && Number.isFinite(prevNum)) {
+									passes = Math.abs(curNum - prevNum) >= threshold;
+								}
+							}
+							if (passes) {
+								deltas.push({ ...rec, summary: `[CHANGED] ${rec.summary}` });
+							}
+						}
+					}
+				}
+				if (emitRemoved) {
+					for (const [k, prev] of prior.entries()) {
+						if (!nextSnap.has(k)) {
+							deltas.push({
+								id: `rm-${k}-${Date.now()}`,
+								title: String(prev.title ?? k),
+								summary: `[REMOVED] No longer present in upstream feed.`,
+								source: node.label,
+								category: String(prev.category ?? "diff"),
+								timestamp: Date.now(),
+							});
+						}
+					}
+				}
+				this.diffSnapshots.set(node.id, nextSnap);
+				recordsByNode[node.id] = deltas;
+				rawByNode.set(node.id, deltas);
+				if (deltas.length > 0) {
+					activeSourceIds.add(node.id);
+					for (const e of edges) {
+						if (e.fromNode === node.id) pulsedEdgeIds.push(e.id);
+					}
+				}
+				statusUpdates.push({
+					nodeId: node.id,
+					status: nextSnap.size > 0 ? "streaming" : "idle",
+					lastEvent: `Tracked ${nextSnap.size} keys · ${deltas.length} delta${deltas.length === 1 ? "" : "s"}`,
+					metrics: { throughput: deltas.length },
+				});
+			} else if (node.specialKind === "merge-join") {
+				const mode = node.config.joinMode ?? "union";
+				const keyField = node.config.joinKeyField?.trim() || "title";
+				const radiusKm = Math.max(1, Number(node.config.joinRadiusKm ?? 150));
+				const listA: WorldIntelItem[] = [];
+				const listB: WorldIntelItem[] = [];
+				for (const edge of incomingEdges) {
+					const recs = getEdgeRecords(edge);
+					if (edge.toPort === 1) listB.push(...recs);
+					else listA.push(...recs);
+				}
+				let joined: WorldIntelItem[] = [];
+				if (mode === "union") {
+					const seen = new Set<string>();
+					for (const r of [...listA, ...listB]) {
+						const k = `${r.title}|${r.source}`.toLowerCase();
+						if (!seen.has(k)) {
+							seen.add(k);
+							joined.push(r);
+						}
+					}
+				} else if (mode === "inner-join") {
+					const mapB = new Map<string, WorldIntelItem>();
+					for (const b of listB) {
+						const k = String(getByPath(b, keyField) ?? b.title).toLowerCase().trim();
+						if (k) mapB.set(k, b);
+					}
+					for (const a of listA) {
+						const k = String(getByPath(a, keyField) ?? a.title).toLowerCase().trim();
+						const match = mapB.get(k) ?? [...mapB.entries()].find(([bk]) => k.includes(bk) || bk.includes(k))?.[1];
+						if (match) {
+							joined.push({
+								...a,
+								id: `join-${a.id}-${match.id}`,
+								summary: `${a.summary} · [JOINED: ${match.source}] ${match.summary}`,
+								lat: a.lat ?? match.lat,
+								lng: a.lng ?? match.lng,
+							});
+						}
+					}
+				} else if (mode === "geo-proximity-join") {
+					const haversineKm = (lat1: number, lon1: number, lat2: number, lon2: number) => {
+						const r = 6371;
+						const dLat = ((lat2 - lat1) * Math.PI) / 180;
+						const dLon = ((lon2 - lon1) * Math.PI) / 180;
+						const s =
+							Math.sin(dLat / 2) ** 2 +
+							Math.cos((lat1 * Math.PI) / 180) *
+								Math.cos((lat2 * Math.PI) / 180) *
+								Math.sin(dLon / 2) ** 2;
+						return 2 * r * Math.asin(Math.sqrt(Math.min(1, s)));
+					};
+					for (const a of listA) {
+						if (a.lat === undefined || a.lng === undefined) continue;
+						for (const b of listB) {
+							if (b.lat === undefined || b.lng === undefined) continue;
+							const dist = haversineKm(a.lat, a.lng, b.lat, b.lng);
+							if (dist <= radiusKm) {
+								joined.push({
+									...a,
+									id: `geojoin-${a.id}-${b.id}`,
+									summary: `${a.summary} · [${Math.round(dist)} km from ${b.title}]`,
+								});
+							}
+						}
+					}
+				}
+				joined = joined.slice(0, 80);
+				recordsByNode[node.id] = joined;
+				rawByNode.set(node.id, joined);
+				if (joined.length > 0) {
+					activeSourceIds.add(node.id);
+					for (const e of edges) {
+						if (e.fromNode === node.id) pulsedEdgeIds.push(e.id);
+					}
+				}
+				statusUpdates.push({
+					nodeId: node.id,
+					status: joined.length > 0 ? "streaming" : "idle",
+					lastEvent: `${mode}: ${joined.length} records (A:${listA.length} B:${listB.length})`,
+					metrics: { throughput: joined.length },
+				});
+			} else if (node.specialKind === "approval-gate") {
+				const pending = this.gatePending.get(node.id) ?? new Map<string, { item: WorldIntelItem; at: number }>();
+				const approved = this.gateApproved.get(node.id) ?? [];
+				const approvedIds = new Set(approved.map((a) => a.id));
+				for (const edge of incomingEdges) {
+					for (const rec of getEdgeRecords(edge)) {
+						if (!approvedIds.has(rec.id) && !pending.has(rec.id)) {
+							pending.set(rec.id, { item: rec, at: Date.now() });
+						}
+					}
+				}
+				// Cap pending queue cleanly at 25 items
+				while (pending.size > 25) {
+					const oldest = pending.keys().next().value;
+					if (oldest) pending.delete(oldest);
+					else break;
+				}
+				this.gatePending.set(node.id, pending);
+				recordsByNode[node.id] = approved;
+				rawByNode.set(node.id, approved);
+				if (pending.size > 0) {
+					statusUpdates.push({
+						nodeId: node.id,
+						status: "idle",
+						lastEvent: `Awaiting approval (${pending.size} pending)`,
+						metrics: { throughput: pending.size },
+					});
+				} else if (approved.length > 0) {
+					statusUpdates.push({
+						nodeId: node.id,
+						status: "streaming",
+						lastEvent: `Released ${approved.length} approved item${approved.length === 1 ? "" : "s"}`,
+					});
+				}
+			} else if (node.specialKind === "module-group") {
+				const pass: WorldIntelItem[] = [];
+				for (const edge of incomingEdges) pass.push(...getEdgeRecords(edge));
+				recordsByNode[node.id] = pass;
+				rawByNode.set(node.id, pass);
+				if (pass.length > 0) {
+					activeSourceIds.add(node.id);
+					statusUpdates.push({
+						nodeId: node.id,
+						status: "streaming",
+						lastEvent: `Module passing ${pass.length} records`,
+					});
+				}
 			} else if (node.specialKind === "data-store") {
 				const dedupeField = node.config.dedupeKey?.trim() || "title";
 				const maxRecs = Math.min(200, Math.max(10, node.config.maxRecords ?? 60));
@@ -930,6 +1271,31 @@ export class GraphPipelineEngine {
 			recordsByNode[node.id] = list;
 		}
 
+		// 3d. Route into `app-portal` (Data-Wired Spatial App Portal) nodes
+		const recordsByPortal: Record<string, WorldIntelItem[]> = {};
+		for (const node of nodes) {
+			if (node.isGhost || node.specialKind !== "app-portal") continue;
+			const list = collectSinkRecords(node.id);
+			recordsByPortal[node.id] = list;
+			recordsByNode[node.id] = list;
+		}
+
+		// Build structured pending approval list for UI + Even G2 glasses
+		const pendingApprovals: PendingApprovalItem[] = [];
+		for (const { gateNodeId, item, at } of this.getPendingGateItems()) {
+			const gn = nodeById.get(gateNodeId);
+			pendingApprovals.push({
+				id: `${gateNodeId}::${item.id}`,
+				sourceKind: "approval-gate",
+				nodeId: gateNodeId,
+				nodeLabel: gn?.label ?? "Approval Gate",
+				title: item.title,
+				summary: item.summary.slice(0, 140),
+				payloadJson: JSON.stringify(item, null, 2),
+				createdAt: at,
+			});
+		}
+
 		// 4. Route any geo-located records (lat/lng) into wired `world-globe` nodes!
 		const geoEntitiesByGlobe: Record<string, GeoEntity[]> = {};
 		const geoAlertsByGlobe: Record<string, GeoAlert[]> = {};
@@ -980,12 +1346,25 @@ export class GraphPipelineEngine {
 			geoAlertsByGlobe[node.id] = alerts;
 		}
 
-		// 5. Compute live per-edge record flow counts (honors condition-router port 0 vs 1!)
+		// 5. Compute live per-edge record flow counts + feed Wiretap ring buffer (including injected packets!)
 		const edgeCountsById: Record<string, number> = {};
 		for (const edge of edges) {
 			if (edge.isGhost) continue;
-			const srcCount = getEdgeRecords(edge).length;
-			if (srcCount > 0) edgeCountsById[edge.id] = srcCount;
+			const injected = this.injectedEdgeItems.get(edge.id) ?? [];
+			const flow = getEdgeRecords(edge);
+			const total = flow.length + injected.length;
+			if (total > 0) {
+				edgeCountsById[edge.id] = total;
+				const sample = injected[0] ?? flow[0];
+				if (sample) {
+					this.recordEdgeWiretap(
+						edge.id,
+						edge.contract,
+						sample.title,
+						sample as unknown as Record<string, unknown>,
+					);
+				}
+			}
 		}
 
 		// 6. Build rich diagnostic `NodeOutputSnapshot[]` so agents can inspect & self-heal pipelines
@@ -1057,6 +1436,8 @@ export class GraphPipelineEngine {
 			recordsByReader,
 			recordsByAudioOutput,
 			recordsByHttpSink,
+			recordsByPortal,
+			pendingApprovals,
 			geoEntitiesByGlobe,
 			geoAlertsByGlobe,
 			nodeSnapshots,
