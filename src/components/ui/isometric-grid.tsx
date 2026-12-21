@@ -171,6 +171,7 @@ interface IsometricGridProps {
 	rewindSeq?: number;
 	xrayActive?: boolean;
 	galleryTriggerSeq?: number;
+	filmStock?: "observatory" | "andor" | "oblivion";
 }
 
 interface ProjectedLabel {
@@ -660,17 +661,17 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			opacity: 0.86,
 		});
 		const floorMesh = new THREE.Mesh(floorGeo, floorMat);
-		floorMesh.position.y = -0.15;
+		floorMesh.position.y = -0.168;
 		floorMesh.receiveShadow = true;
 		world.add(floorMesh);
 
-		// Subtle low-res planar reflection beneath semi-translucent dark slate deck
+		// Subtle low-res planar reflection gleaming softly through the brushed dark slate tabletop
 		let reflectorGeo = new THREE.PlaneGeometry(PLATE_SPAN - 0.16, PLATE_SPAN - 0.16);
 		const tableReflector = new Reflector(reflectorGeo, {
 			clipBias: 0.004,
 			textureWidth: 512,
 			textureHeight: 512,
-			color: 0x26324a,
+			color: 0x354666,
 		});
 		tableReflector.rotation.x = -Math.PI / 2;
 		tableReflector.position.y = -0.012;
@@ -3273,17 +3274,25 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					setHoveredConduit(nextConduit);
 				}
 
-				// Advance ambient packets
+				// Advance ambient tangent-aligned optical light comets
+				const tangentTarget = new THREE.Vector3();
 				if (!reducedMotion) {
 					for (const c of conduitRigs) {
 						if (c.conn.isGhost) continue;
 						c.ambientT = (c.ambientT + dt * c.speed) % 1;
 						const pt = safePointAt(c.curve, c.ambientT);
-						if (pt) c.ambientPacket.position.copy(pt);
+						if (pt) {
+							c.ambientPacket.position.copy(pt);
+							const tan = c.curve.getTangentAt(c.ambientT);
+							if (tan && tan.lengthSq() > 0.0001) {
+								tangentTarget.copy(pt).add(tan);
+								c.ambientPacket.lookAt(tangentTarget);
+							}
+						}
 					}
 				}
 
-				// Advance burst packets
+				// Advance burst tangent-aligned optical comets
 				for (let i = burstPackets.length - 1; i >= 0; i--) {
 					const bp = burstPackets[i];
 					if (bp.delay > 0) {
@@ -3299,7 +3308,14 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						burstPackets.splice(i, 1);
 					} else {
 						const pt = safePointAt(bp.conduit.curve, bp.t);
-						if (pt) bp.mesh.position.copy(pt);
+						if (pt) {
+							bp.mesh.position.copy(pt);
+							const tan = bp.conduit.curve.getTangentAt(bp.t);
+							if (tan && tan.lengthSq() > 0.0001) {
+								tangentTarget.copy(pt).add(tan);
+								bp.mesh.lookAt(tangentTarget);
+							}
+						}
 						if (bp.t < 0.15) highlightPort(bp.conduit.outPort, true);
 						if (bp.t > 0.85) highlightPort(bp.conduit.inPort, true);
 					}
@@ -3608,9 +3624,40 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				const forgeRig = [...rigs.values()].find(
 					(r) => !r.isGhost && r.specialKind === "coding-agent",
 				);
+				const ghostRig = [...rigs.values()].find((r) => r.isGhost);
+				const stock = props.filmStock ?? "observatory";
+				const dreamDim = props.dreamActive ? 0.34 : 1.0;
+
+				// 3 Film-Stock Director Lighting Profiles + Dream Mode Night-Shift dimming
+				const targetSunInt =
+					(stock === "oblivion" ? 2.55 : stock === "andor" ? 1.65 : 2.08) * dreamDim;
+				const targetHemiInt =
+					(stock === "oblivion" ? 1.45 : stock === "andor" ? 0.72 : 0.96) * dreamDim;
+				sun.intensity += (targetSunInt - sun.intensity) * 0.06;
+				hemi.intensity += (targetHemiInt - hemi.intensity) * 0.06;
+				if (stock === "andor") {
+					sun.color.setHex(0xffc98b);
+					rim.color.setHex(0xf59e0b);
+					bloomPass.threshold = 0.42;
+				} else if (stock === "oblivion") {
+					sun.color.setHex(0xffffff);
+					rim.color.setHex(0x93c5fd);
+					bloomPass.threshold = 0.58;
+				} else {
+					sun.color.setHex(0xfff8f0);
+					rim.color.setHex(0x9db8ff);
+					bloomPass.threshold = 0.46;
+				}
+
 				extensionRuntime.tickAll(t, dt, {
 					mood: headMood,
+					filmStock: stock,
 					dreamActive: Boolean(props.dreamActive),
+					lipsRms: lips.rms,
+					masterWorldPos: {
+						x: masterHead.root.position.x,
+						z: masterHead.root.position.z,
+					},
 					forgeWorldPos: forgeRig
 						? {
 								x: forgeRig.holder.position.x,
@@ -3619,15 +3666,36 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 							}
 						: undefined,
 					forgeMission: props.forgeMission ?? undefined,
+					hasGhostProposal: Boolean(ghostRig),
+					ghostWorldPos: ghostRig
+						? {
+								x: ghostRig.holder.position.x,
+								y: ghostRig.holder.position.y,
+								z: ghostRig.holder.position.z,
+							}
+						: undefined,
 				});
 
-				// Hold-Alt Tactical X-Ray Mode: smoked translucent wireframe on node housings
+				// Hold-Alt Ash Thorp Smoked-Glass X-Ray Mode (smooth translucent housings, zero messy triangles!)
 				const xray = Boolean(props.xrayActive);
 				for (const rig of rigs.values()) {
 					if (rig.isGhost) continue;
 					rig.model.root.traverse((obj) => {
 						if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
-							obj.material.wireframe = xray;
+							obj.material.wireframe = false;
+							if (xray) {
+								if (obj.material.userData._origOpacity === undefined) {
+									obj.material.userData._origOpacity = obj.material.opacity;
+									obj.material.userData._origTransparent = obj.material.transparent;
+								}
+								obj.material.transparent = true;
+								obj.material.opacity = 0.24;
+							} else if (obj.material.userData._origOpacity !== undefined) {
+								obj.material.opacity = obj.material.userData._origOpacity;
+								obj.material.transparent = obj.material.userData._origTransparent;
+								delete obj.material.userData._origOpacity;
+								delete obj.material.userData._origTransparent;
+							}
 						}
 					});
 				}

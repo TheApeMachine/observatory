@@ -366,6 +366,8 @@ function ObservatoryHome() {
 	const [morningReelActive, setMorningReelActive] = createSignal(false);
 	const [rewindSeq, setRewindSeq] = createSignal(0);
 	const [galleryTriggerSeq, setGalleryTriggerSeq] = createSignal(0);
+	const [filmStock, setFilmStock] = createSignal<"observatory" | "andor" | "oblivion">("observatory");
+	const [reelCaption, setReelCaption] = createSignal("");
 	const passedForgeStages = new Set<string>();
 	let canaryBootErrors = 0;
 	const [voiceSidecarMode, setVoiceSidecarMode] =
@@ -3321,7 +3323,7 @@ function ObservatoryHome() {
 				{whisper()}
 			</div>
 
-			{/* Cinema Letterbox Bars (glide in softly during Morning Briefing Reel) */}
+			{/* Cinema Letterbox Bars + Tracked Film-Credit Lower-Third (Morning Briefing Reel) */}
 			<Show when={morningReelActive()}>
 				<div
 					aria-hidden="true"
@@ -3330,10 +3332,11 @@ function ObservatoryHome() {
 						top: 0,
 						left: 0,
 						right: 0,
-						height: "28px",
+						height: "32px",
 						background: "rgba(3, 5, 10, 0.96)",
 						"z-index": "90",
 						"pointer-events": "none",
+						transition: "opacity 0.45s ease",
 					}}
 				/>
 				<div
@@ -3343,12 +3346,22 @@ function ObservatoryHome() {
 						bottom: 0,
 						left: 0,
 						right: 0,
-						height: "28px",
+						height: "32px",
 						background: "rgba(3, 5, 10, 0.96)",
 						"z-index": "90",
 						"pointer-events": "none",
+						display: "flex",
+						"align-items": "center",
+						"justify-content": "center",
+						color: "rgba(186, 230, 253, 0.85)",
+						"font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
+						"font-size": "11px",
+						"letter-spacing": "0.18em",
+						"text-transform": "uppercase",
 					}}
-				/>
+				>
+					{reelCaption() || "OVERNIGHT DREAM REEL"}
+				</div>
 			</Show>
 
 			{/* Minimal Cinema Corner Pills (Zero Clutter, Auto-Quiet after 6s stillness) */}
@@ -3492,6 +3505,21 @@ function ObservatoryHome() {
 								</Control.Button>
 							</div>
 							<Theme.Switcher />
+							<div class="choice-row" aria-label="Film stock lighting profile">
+								{(["observatory", "andor", "oblivion"] as const).map((st) => (
+									<Control.Button
+										variant="ghost"
+										pressed={filmStock() === st}
+										onClick={() => setFilmStock(st)}
+									>
+										{st === "observatory"
+											? "Obs"
+											: st === "andor"
+												? "Foundry"
+												: "Daylight"}
+									</Control.Button>
+								))}
+							</div>
 							<Control.Button
 								variant="ghost"
 								onClick={() => {
@@ -3636,6 +3664,7 @@ function ObservatoryHome() {
 					rewindSeq={rewindSeq()}
 					xrayActive={xrayActive()}
 					galleryTriggerSeq={galleryTriggerSeq()}
+					filmStock={filmStock()}
 					getLipSyncMetrics={() => audioMixer.getLipSyncMetrics()}
 					onSpeakToggle={(txt) => {
 						const sb = speechBubble();
@@ -4134,6 +4163,9 @@ function ObservatoryHome() {
 							setTaskDeckOpen(false);
 							setMorningReelActive(true);
 							const promoted = dreamJournal().filter((j) => j.status === "promoted");
+							setReelCaption(
+								`OVERNIGHT DREAM REEL · ${String(promoted.length).padStart(2, "0")} PROMOTED`,
+							);
 							const summary =
 								promoted.length > 0
 									? `Morning briefing. Overnight I promoted ${promoted.length} evolution${promoted.length === 1 ? "" : "s"}, including ${promoted.slice(-2).map((j) => j.title).join(" and ")}.`
@@ -4157,6 +4189,7 @@ function ObservatoryHome() {
 									const n = nodes().find((x) => x.id === nid);
 									if (!n) return;
 									setSelectedId(nid);
+									setReelCaption(`STOP ${idx + 1}/${tourIds.length} · ${n.label.toUpperCase()}`);
 									setDirectorBeat({
 										kind: idx === 0 ? "external_uplink" : "thinking",
 										agentId: nid,

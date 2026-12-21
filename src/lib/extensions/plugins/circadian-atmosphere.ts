@@ -44,6 +44,26 @@ const plugin: ObservatoryPlugin = {
 			const nightCol = new THREE.Color(0x5b7cfa);
 			let lastHourUpdate = -1;
 
+			// Concentric acoustic ripple rings expanding across the tabletop as Master Core speaks
+			const ripples: Array<{ mesh: InstanceType<typeof THREE.Mesh>; mat: InstanceType<typeof THREE.MeshBasicMaterial>; age: number; active: boolean }> = [];
+			const rippleGeo = new THREE.RingGeometry(0.65, 0.78, 64);
+			for (let i = 0; i < 3; i++) {
+				const rMat = new THREE.MeshBasicMaterial({
+					color: 0x38bdf8,
+					transparent: true,
+					opacity: 0,
+					side: THREE.DoubleSide,
+					blending: THREE.AdditiveBlending,
+					depthWrite: false,
+				});
+				const rMesh = new THREE.Mesh(rippleGeo, rMat);
+				rMesh.rotation.x = -Math.PI / 2;
+				rMesh.position.y = 0.025;
+				world.add(rMesh);
+				ripples.push({ mesh: rMesh, mat: rMat, age: 10, active: false });
+			}
+			let lastRippleSpawn = 0;
+
 			return {
 				tick(t, _dt, state) {
 					// Update solar arc gently once per 10 seconds of wall time
@@ -80,11 +100,37 @@ const plugin: ObservatoryPlugin = {
 						lampSpot.position.set(forgePos.x, 6.2, forgePos.z);
 						lampSpot.target.position.set(forgePos.x, 0, forgePos.z);
 						coneMesh.position.set(forgePos.x, 2.7, forgePos.z);
-						lampSpot.intensity += (2.8 - lampSpot.intensity) * 0.05;
-						coneMat.opacity += (0.065 - coneMat.opacity) * 0.05;
+						lampSpot.intensity += (3.6 - lampSpot.intensity) * 0.06;
+						coneMat.opacity += (0.085 - coneMat.opacity) * 0.06;
 					} else {
 						lampSpot.intensity *= 0.92;
 						coneMat.opacity *= 0.9;
+					}
+
+					// Master Core acoustic ripples across the reflective deck
+					const lipsRms = Number(state?.lipsRms ?? 0);
+					const mPos = state?.masterWorldPos as { x: number; z: number } | undefined;
+					if (mPos && lipsRms > 0.1 && t - lastRippleSpawn > 0.42) {
+						const slot = ripples.find((r) => !r.active);
+						if (slot) {
+							lastRippleSpawn = t;
+							slot.active = true;
+							slot.age = 0;
+							slot.mesh.position.set(mPos.x, 0.025, mPos.z);
+							slot.mesh.scale.setScalar(1);
+						}
+					}
+					for (const r of ripples) {
+						if (!r.active) continue;
+						r.age += 0.016;
+						const p = r.age / 1.45;
+						if (p >= 1) {
+							r.active = false;
+							r.mat.opacity = 0;
+						} else {
+							r.mesh.scale.setScalar(1 + p * 6.5);
+							r.mat.opacity = (1 - p) * 0.28;
+						}
 					}
 				},
 				dispose() {
@@ -92,6 +138,11 @@ const plugin: ObservatoryPlugin = {
 					world.remove(lampSpot, lampSpot.target, coneMesh);
 					coneGeo.dispose();
 					coneMat.dispose();
+					rippleGeo.dispose();
+					for (const r of ripples) {
+						world.remove(r.mesh);
+						r.mat.dispose();
+					}
 				},
 			};
 		},
