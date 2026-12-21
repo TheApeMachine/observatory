@@ -75,6 +75,7 @@ interface OsTaskDeckProps {
 	dreamSnapshotUrl?: (file: string) => string;
 	onUpdateDreamConfig?: (patch: Partial<DreamConfig>) => void;
 	onTriggerDreamNow?: () => void;
+	onPlayMorningReel?: () => void;
 	onClose: () => void;
 }
 
@@ -508,6 +509,11 @@ export const OsTaskDeck = (props: OsTaskDeckProps) => {
 							<Control.Button onClick={() => props.onTriggerDreamNow?.()}>
 								⚡ Dream Cycle Now
 							</Control.Button>
+							<Show when={(props.dreamJournal ?? []).length > 0 && props.onPlayMorningReel}>
+								<Control.Button onClick={() => props.onPlayMorningReel?.()}>
+									▶ Morning Reel
+								</Control.Button>
+							</Show>
 						</div>
 						<Show when={(props.dreamJournal ?? []).length > 0}>
 							<ul class="os-task-list">

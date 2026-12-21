@@ -1,0 +1,101 @@
+import type { ObservatoryPlugin } from "../types";
+
+/**
+ * Circadian Lighting & Dream Mode "Night Shift" Extension.
+ *
+ * - Gently shifts a secondary key directional light across the real local clock
+ *   (crisp morning -> warm golden hour -> deep obsidian night).
+ * - When `state.mood === "dream"` (Night Shift), shines a warm tungsten 2 AM
+ *   task-lamp cone down onto the active Forge workstation.
+ */
+const plugin: ObservatoryPlugin = {
+	id: "circadian-atmosphere",
+	name: "Circadian Lighting & Night Shift",
+	sceneLayer: {
+		id: "circadian-atmosphere",
+		name: "Circadian Solar Arc & Dream Task Lamp",
+		mount(ctx) {
+			const { THREE, world, scene } = ctx;
+
+			const solarKey = new THREE.DirectionalLight(0xcbe4ff, 0.35);
+			solarKey.position.set(12, 16, 8);
+			scene.add(solarKey);
+
+			const lampSpot = new THREE.SpotLight(0xffb454, 0, 14, Math.PI * 0.28, 0.85, 1.5);
+			lampSpot.position.set(0, 6.2, 0);
+			lampSpot.target.position.set(0, 0, 0);
+			world.add(lampSpot, lampSpot.target);
+
+			const coneGeo = new THREE.ConeGeometry(2.1, 5.4, 32, 1, true);
+			const coneMat = new THREE.MeshBasicMaterial({
+				color: 0xffb454,
+				transparent: true,
+				opacity: 0,
+				depthWrite: false,
+				blending: THREE.AdditiveBlending,
+				side: THREE.DoubleSide,
+			});
+			const coneMesh = new THREE.Mesh(coneGeo, coneMat);
+			coneMesh.position.set(0, 2.7, 0);
+			world.add(coneMesh);
+
+			const morningCol = new THREE.Color(0xcbe4ff);
+			const goldenCol = new THREE.Color(0xffb074);
+			const nightCol = new THREE.Color(0x5b7cfa);
+			let lastHourUpdate = -1;
+
+			return {
+				tick(t, _dt, state) {
+					// Update solar arc gently once per 10 seconds of wall time
+					if (t - lastHourUpdate > 10) {
+						lastHourUpdate = t;
+						const now = new Date();
+						const h = now.getHours() + now.getMinutes() / 60;
+						const angle = ((h - 6) / 24) * Math.PI * 2;
+						solarKey.position.set(
+							Math.cos(angle) * 18,
+							8 + Math.max(0, Math.sin(angle)) * 12,
+							Math.sin(angle) * 14,
+						);
+						if (h >= 6 && h < 11) {
+							solarKey.color.copy(morningCol);
+							solarKey.intensity = 0.42;
+						} else if (h >= 16 && h < 20) {
+							solarKey.color.copy(goldenCol);
+							solarKey.intensity = 0.46;
+						} else if (h >= 20 || h < 6) {
+							solarKey.color.copy(nightCol);
+							solarKey.intensity = 0.16;
+						} else {
+							solarKey.color.setHex(0xeef4ff);
+							solarKey.intensity = 0.36;
+						}
+					}
+
+					const isDream = Boolean(state?.dreamActive);
+					const forgePos = state?.forgeWorldPos as
+						| { x: number; y: number; z: number }
+						| undefined;
+					if (isDream && forgePos) {
+						lampSpot.position.set(forgePos.x, 6.2, forgePos.z);
+						lampSpot.target.position.set(forgePos.x, 0, forgePos.z);
+						coneMesh.position.set(forgePos.x, 2.7, forgePos.z);
+						lampSpot.intensity += (2.8 - lampSpot.intensity) * 0.05;
+						coneMat.opacity += (0.065 - coneMat.opacity) * 0.05;
+					} else {
+						lampSpot.intensity *= 0.92;
+						coneMat.opacity *= 0.9;
+					}
+				},
+				dispose() {
+					scene.remove(solarKey);
+					world.remove(lampSpot, lampSpot.target, coneMesh);
+					coneGeo.dispose();
+					coneMat.dispose();
+				},
+			};
+		},
+	},
+};
+
+export default plugin;

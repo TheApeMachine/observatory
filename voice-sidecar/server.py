@@ -382,6 +382,13 @@ class VoiceSidecar:
             if ev.kind == "speech_start":
                 self.user_speaking = True
                 self._last_user_speech_at = time.monotonic()
+                await self.broadcast_json(
+                    {
+                        "type": "speech_start",
+                        "source": ev.source,
+                        "timestamp": int(ev.timestamp),
+                    }
+                )
             elif ev.kind == "barge_in":
                 self.user_speaking = True
                 self._last_user_speech_at = time.monotonic()

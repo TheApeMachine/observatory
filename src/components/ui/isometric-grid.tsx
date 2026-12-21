@@ -9,6 +9,7 @@ import {
 } from "solid-js";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { Reflector } from "three/examples/jsm/objects/Reflector.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
@@ -165,6 +166,11 @@ interface IsometricGridProps {
 	effectCommand?: EffectCommand | null;
 	packetCommand?: PacketCommand | null;
 	edgePulseCommand?: EdgePulseCommand | null;
+	dreamActive?: boolean;
+	forgeMission?: { phase?: string; stages?: Record<string, string> } | null;
+	rewindSeq?: number;
+	xrayActive?: boolean;
+	galleryTriggerSeq?: number;
 }
 
 interface ProjectedLabel {
@@ -292,6 +298,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 	let runEffectFn: ((cmd: EffectCommand) => void) | undefined;
 	let firePacketFn: ((cmd: PacketCommand) => void) | undefined;
 	let pulseEdgeFn: ((edgeId: string) => void) | undefined;
+	let triggerRewindFn: (() => void) | undefined;
+	let triggerGalleryFn: (() => void) | undefined;
 	let syncHighlightsFn: (() => void) | undefined;
 	let startPortDragFn:
 		| ((port: PortRef, clientX: number, clientY: number) => void)
@@ -450,6 +458,16 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 	});
 
 	createEffect(() => {
+		const seq = props.rewindSeq;
+		if (seq && seq > 0) triggerRewindFn?.();
+	});
+
+	createEffect(() => {
+		const seq = props.galleryTriggerSeq;
+		if (seq && seq > 0) triggerGalleryFn?.();
+	});
+
+	createEffect(() => {
 		mode();
 		contrast();
 		syncPaletteFn?.();
@@ -474,6 +492,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		renderer.shadowMap.enabled = true;
 		renderer.shadowMap.type = THREE.PCFShadowMap;
 		renderer.toneMapping = THREE.AgXToneMapping;
+		renderer.localClippingEnabled = true;
 		renderer.toneMappingExposure = 1.08;
 
 		const scene = new THREE.Scene();
@@ -635,13 +654,27 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			color: 0xffffff,
 			map: deckTex.map,
 			roughnessMap: deckTex.roughnessMap,
-			roughness: 0.68,
-			metalness: 0.28,
+			roughness: 0.64,
+			metalness: 0.3,
+			transparent: true,
+			opacity: 0.86,
 		});
 		const floorMesh = new THREE.Mesh(floorGeo, floorMat);
 		floorMesh.position.y = -0.15;
 		floorMesh.receiveShadow = true;
 		world.add(floorMesh);
+
+		// Subtle low-res planar reflection beneath semi-translucent dark slate deck
+		let reflectorGeo = new THREE.PlaneGeometry(PLATE_SPAN - 0.16, PLATE_SPAN - 0.16);
+		const tableReflector = new Reflector(reflectorGeo, {
+			clipBias: 0.004,
+			textureWidth: 512,
+			textureHeight: 512,
+			color: 0x26324a,
+		});
+		tableReflector.rotation.x = -Math.PI / 2;
+		tableReflector.position.y = -0.012;
+		world.add(tableReflector);
 
 		// Reusable radial contact-AO shadow texture grounding plinths firmly onto the slate deck
 		const buildAoTexture = () => {
@@ -1014,7 +1047,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			conn: GraphEdge;
 			curve: THREE.CurvePath<THREE.Vector3>;
 			tube: THREE.Mesh;
-			tubeMat: THREE.MeshStandardMaterial;
+			tubeMat: THREE.ShaderMaterial;
+			emissiveColor: THREE.Color;
 			ambientPacket: THREE.Mesh;
 			ambientT: number;
 			speed: number;
@@ -1054,6 +1088,11 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			floorGeo = new THREE.BoxGeometry(PLATE_SPAN, 0.28, PLATE_SPAN);
 			floorMesh.geometry = floorGeo;
 			oldFloor.dispose();
+
+			const oldReflector = reflectorGeo;
+			reflectorGeo = new THREE.PlaneGeometry(PLATE_SPAN - 0.16, PLATE_SPAN - 0.16);
+			tableReflector.geometry = reflectorGeo;
+			oldReflector.dispose();
 
 			const oldPedestal = pedestalGeo;
 			pedestalGeo = new THREE.BoxGeometry(
@@ -1348,16 +1387,54 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						const model = mountModelIntoHolder(node, holder, true);
 						if (hasInitialSynced && !reducedMotion) {
 							spawnMatCageAt(gx, gz, node.isGhost ? "#38BDF8" : accentColor);
+							// Vertical clipping-plane scanline materialization (prints node upward!)
+							const topY = Math.max(1.8, (model.extent.y1 ?? 1.8) + 0.35);
+							const clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0.05);
+							const mats: THREE.Material[] = [];
+							model.root.traverse((obj) => {
+								if (obj instanceof THREE.Mesh) {
+									const arr = Array.isArray(obj.material) ? obj.material : [obj.material];
+									for (const m of arr) {
+										if (!mats.includes(m)) {
+											m.clippingPlanes = [clipPlane];
+											mats.push(m);
+										}
+									}
+								}
+							});
+							const laserGeo = new THREE.PlaneGeometry(PLINTH_HALF * 2.15, PLINTH_HALF * 2.15);
+							const laserMat = new THREE.MeshBasicMaterial({
+								color: new THREE.Color(node.isGhost ? "#38BDF8" : accentColor),
+								transparent: true,
+								opacity: 0.42,
+								side: THREE.DoubleSide,
+								blending: THREE.AdditiveBlending,
+								depthWrite: false,
+							});
+							const laserMesh = new THREE.Mesh(laserGeo, laserMat);
+							laserMesh.rotation.x = -Math.PI / 2;
+							laserMesh.position.y = 0.05;
+							holder.add(laserMesh);
+							const scanState = { y: 0.05 };
+							gsap.to(scanState, {
+								y: topY,
+								duration: 0.68,
+								ease: "power2.out",
+								onUpdate: () => {
+									clipPlane.constant = scanState.y;
+									laserMesh.position.y = scanState.y;
+								},
+								onComplete: () => {
+									for (const m of mats) m.clippingPlanes = null;
+									holder.remove(laserMesh);
+									laserGeo.dispose();
+									laserMat.dispose();
+								},
+							});
 							gsap.fromTo(
 								model.root.scale,
-								{ x: 0.12, y: 0.12, z: 0.12 },
-								{
-									x: 1,
-									y: 1,
-									z: 1,
-									duration: 0.62,
-									ease: "back.out(1.45)",
-								},
+								{ x: 0.92, y: 0.92, z: 0.92 },
+								{ x: 1, y: 1, z: 1, duration: 0.62, ease: "power2.out" },
 							);
 						}
 						const holoScreen =
@@ -1808,20 +1885,80 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 								? "#FFC845"
 								: fromRig.model.palette.accent;
 
-					const tubeMat = new THREE.MeshStandardMaterial({
-						color: baseColor,
-						emissive: emissiveColor,
-						emissiveIntensity: conn.isGhost ? 0.72 : isGeo ? 0.36 : 0.18,
-						roughness: 0.36,
-						metalness: 0.25,
-						transparent: Boolean(conn.isGhost),
-						opacity: conn.isGhost ? 0.55 : 1,
+					// Distinct optical pulse personality per port contract
+					const isLlm = conn.contract === "llm_provider";
+					const isMcp = conn.contract === "tool_mcp";
+					const opticalSpeed = isControl
+						? 1.9
+						: isLlm
+							? 1.65
+							: isGeo
+								? 1.4
+								: isMcp
+									? 1.15
+									: 0.85;
+					// Smoked-glass optical fiber ShaderMaterial with traveling light pulses
+					const emCol = new THREE.Color(emissiveColor);
+					const bCol = new THREE.Color(baseColor).multiplyScalar(0.32);
+					const tubeMat = new THREE.ShaderMaterial({
+						transparent: true,
+						depthWrite: !conn.isGhost,
+						uniforms: {
+							uTime: { value: 0 },
+							uSpeed: { value: opticalSpeed },
+							uPulseIntensity: { value: conn.isGhost ? 0.85 : isGeo || isLlm ? 0.78 : 0.52 },
+							uColor: { value: emCol },
+							uBaseColor: { value: bCol },
+							uAlpha: { value: conn.isGhost ? 0.58 : 0.95 },
+						},
+						vertexShader: `
+							varying vec2 vUv;
+							void main() {
+								vUv = uv;
+								gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+							}
+						`,
+						fragmentShader: `
+							uniform float uTime;
+							uniform float uSpeed;
+							uniform float uPulseIntensity;
+							uniform vec3 uColor;
+							uniform vec3 uBaseColor;
+							uniform float uAlpha;
+							varying vec2 vUv;
+							void main() {
+								float waveA = pow(0.5 + 0.5 * sin((vUv.x * 16.0 - uTime * uSpeed * 4.5)), 5.0);
+								float waveB = pow(0.5 + 0.5 * sin((vUv.x * 6.0 - uTime * uSpeed * 2.2) + 1.4), 3.0);
+								float rim = smoothstep(0.0, 0.25, sin(vUv.y * 3.14159));
+								vec3 col = uBaseColor + uColor * (0.28 * rim + (waveA * 0.95 + waveB * 0.45) * uPulseIntensity);
+								gl_FragColor = vec4(col, uAlpha);
+							}
+						`,
 					});
 					const tube = new THREE.Mesh(tubeGeo, tubeMat);
 					tube.castShadow = !conn.isGhost;
 					tube.receiveShadow = !conn.isGhost;
 					tube.userData.connectionId = conn.id;
 					conduitsGroup.add(tube);
+
+					// Progressive setDrawRange cable self-tracing on newly wired conduits
+					if (hasInitialSynced && !reducedMotion && tubeGeo.index) {
+						const totalIdx = tubeGeo.index.count;
+						const trace = { p: 0 };
+						tubeGeo.setDrawRange(0, 0);
+						gsap.to(trace, {
+							p: 1,
+							duration: 0.48,
+							ease: "power2.out",
+							onUpdate: () => {
+								const count = Math.floor(totalIdx * trace.p / 3) * 3;
+								tubeGeo.setDrawRange(0, count);
+							},
+							onComplete: () => {
+								tubeGeo.setDrawRange(0, totalIdx);
+							},
+						});
+					}
 
 					const ambientMat = new THREE.MeshStandardMaterial({
 						color: emissiveColor,
@@ -1841,6 +1978,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						curve: routed.curve,
 						tube,
 						tubeMat,
+						emissiveColor: emCol,
 						ambientPacket,
 						ambientT: (idx * 0.29) % 1,
 						speed,
@@ -1905,13 +2043,19 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				if (!c.conn.isGhost) {
 					const flowCount = props.edgeCountsById?.[c.conn.id] ?? 0;
 					const flowGlow =
-						flowCount > 0 ? Math.min(0.78, 0.3 + flowCount / 40) : 0;
-					c.tubeMat.emissiveIntensity = linked
-						? 1.0
+						flowCount > 0 ? Math.min(1.45, 0.65 + flowCount / 32) : 0;
+					c.tubeMat.uniforms.uPulseIntensity.value = linked
+						? 1.65
 						: Math.max(
 								flowGlow,
-								c.conn.contract === "geo_stream" ? 0.36 : 0.18,
+								c.conn.contract === "geo_stream" ? 0.78 : 0.52,
 							);
+					c.tubeMat.uniforms.uSpeed.value =
+						flowCount > 0
+							? Math.min(3.0, 1.0 + flowCount / 25)
+							: c.conn.contract === "geo_stream"
+								? 1.4
+								: 0.85;
 				}
 				if (linked) {
 					highlightPort(c.outPort, true);
@@ -2014,7 +2158,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			for (let i = 0; i < count; i++) {
 				const mat = new THREE.MeshStandardMaterial({
 					color: "#FFFFFF",
-					emissive: conduit.tubeMat.emissive,
+					emissive: conduit.emissiveColor,
 					emissiveIntensity: 2.0,
 					roughness: 0.15,
 				});
@@ -2270,6 +2414,30 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				rig.holder.position.z,
 			);
 			flyTo(center.clone().add(new THREE.Vector3(5.6, 4.5, 6.6)), center, 0.85, undefined, 29);
+		};
+
+		triggerRewindFn = () => {
+			chromaPulse = 0.0058;
+		};
+
+		triggerGalleryFn = () => {
+			const readerRig = [...rigs.values()].find(
+				(r) => !r.isGhost && r.specialKind === "intel-reader-display",
+			);
+			if (!readerRig) return;
+			userCameraOverrideUntil = performance.now() + 10_000;
+			const center = new THREE.Vector3(
+				readerRig.holder.position.x,
+				1.75,
+				readerRig.holder.position.z,
+			);
+			const forward = new THREE.Vector3(0, 0, 1).applyAxisAngle(
+				new THREE.Vector3(0, 1, 0),
+				readerRig.holder.rotation.y,
+			);
+			const shotPos = center.clone().addScaledVector(forward, 5.1);
+			shotPos.y = 1.9;
+			flyTo(shotPos, center, 0.95, undefined, 32);
 		};
 
 		let width = 1;
@@ -3437,7 +3605,32 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					delegationTargets,
 					pixelRatio: renderer.getPixelRatio(),
 				});
-				extensionRuntime.tickAll(t, dt, { mood: headMood });
+				const forgeRig = [...rigs.values()].find(
+					(r) => !r.isGhost && r.specialKind === "coding-agent",
+				);
+				extensionRuntime.tickAll(t, dt, {
+					mood: headMood,
+					dreamActive: Boolean(props.dreamActive),
+					forgeWorldPos: forgeRig
+						? {
+								x: forgeRig.holder.position.x,
+								y: forgeRig.holder.position.y,
+								z: forgeRig.holder.position.z,
+							}
+						: undefined,
+					forgeMission: props.forgeMission ?? undefined,
+				});
+
+				// Hold-Alt Tactical X-Ray Mode: smoked translucent wireframe on node housings
+				const xray = Boolean(props.xrayActive);
+				for (const rig of rigs.values()) {
+					if (rig.isGhost) continue;
+					rig.model.root.traverse((obj) => {
+						if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
+							obj.material.wireframe = xray;
+						}
+					});
+				}
 
 				// Voice-coupled downward spotlight + atmospheric horizon breathing
 				voiceSpot.intensity = 0.65 + lips.rms * 2.8 + (headListening ? 0.55 : 0);
@@ -3465,6 +3658,9 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				cinemaPass.uniforms.uTime.value = t;
 				cinemaPass.uniforms.uChroma.value = chromaPulse;
 				chromaPulse = Math.max(0, chromaPulse * 0.9 - 0.00004);
+				for (const c of conduitRigs) {
+					c.tubeMat.uniforms.uTime.value = t;
+				}
 
 				// Project floating holographic Master OS HUD tag above the head
 				masterHead.getHudAnchorWorld(headHudAnchor).project(camera);
@@ -3586,6 +3782,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			contactAoTex.dispose();
 			contactAoGeo.dispose();
 			contactAoMat.dispose();
+			reflectorGeo.dispose();
+			tableReflector.dispose();
 			composer.dispose();
 			composerTarget.dispose();
 			matCageGeo.dispose();

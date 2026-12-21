@@ -362,6 +362,11 @@ function ObservatoryHome() {
 	const [headerMenuOpen, setHeaderMenuOpen] = createSignal(false);
 	const [ambientBedEnabled, setAmbientBedEnabled] = createSignal(false);
 	const [cinemaQuiet, setCinemaQuiet] = createSignal(false);
+	const [xrayActive, setXrayActive] = createSignal(false);
+	const [morningReelActive, setMorningReelActive] = createSignal(false);
+	const [rewindSeq, setRewindSeq] = createSignal(0);
+	const [galleryTriggerSeq, setGalleryTriggerSeq] = createSignal(0);
+	const passedForgeStages = new Set<string>();
 	let canaryBootErrors = 0;
 	const [voiceSidecarMode, setVoiceSidecarMode] =
 		createSignal<SidecarMode>("disconnected");
@@ -2118,6 +2123,11 @@ function ObservatoryHome() {
 			onSpeakingChange: (sp) => {
 				setDuplexSpeaking(sp);
 			},
+			onSpeechStart: () => {
+				// 40ms zero-latency conversational breath cue!
+				setListening(true);
+				soundEngine.playMicStart();
+			},
 			onBargeIn: () => {
 				setInterimTranscript("");
 				reflectG2Hud("VOX", "LISTENING", 4000);
@@ -2248,6 +2258,15 @@ function ObservatoryHome() {
 			},
 			onMissionUpdate: (m) => {
 				setCodingMissions((prev) => [m, ...prev.filter((x) => x.id !== m.id)].slice(0, 40));
+				// Play resonant mechanical lock clunk as each Forge Verification Iris locks emerald
+				const stageOrder = ["static", "tests", "shadow", "canary"];
+				stageOrder.forEach((st, idx) => {
+					const k = `${m.id}:${st}`;
+					if (m.stages?.[st] === "passed" && !passedForgeStages.has(k)) {
+						passedForgeStages.add(k);
+						soundEngine.playGateLock(idx);
+					}
+				});
 				const forgeNode = nodes().find((n) => n.specialKind === "coding-agent");
 				if (forgeNode) {
 					const status =
@@ -2368,7 +2387,8 @@ function ObservatoryHome() {
 			},
 			onSelfEvolutionRolledBack: (ev) => {
 				logWhisper(`↩ Auto-rolled back to ${ev.ref} (${ev.reason})`);
-				soundEngine.playAlert();
+				soundEngine.playRewind();
+				setRewindSeq((n) => n + 1);
 				void refreshForgeState();
 				voiceBridge.sendOsEvent({
 					kind: "self_heal",
@@ -2511,6 +2531,16 @@ function ObservatoryHome() {
 		};
 
 		window.addEventListener("keydown", onGlobalKey);
+		const onXrayDown = (e: KeyboardEvent) => {
+			if (e.key === "Alt") setXrayActive(true);
+		};
+		const onXrayUp = (e: KeyboardEvent) => {
+			if (e.key === "Alt") setXrayActive(false);
+		};
+		const onXrayBlur = () => setXrayActive(false);
+		window.addEventListener("keydown", onXrayDown);
+		window.addEventListener("keyup", onXrayUp);
+		window.addEventListener("blur", onXrayBlur);
 		// Cinema Auto-Quiet: fade peripheral 2D chrome to 0.32 after 6s of pointer stillness
 		let quietTimer = window.setTimeout(() => setCinemaQuiet(true), 6000);
 		const wakeChrome = () => {
@@ -2521,6 +2551,9 @@ function ObservatoryHome() {
 		window.addEventListener("pointermove", wakeChrome, { passive: true });
 		window.addEventListener("keydown", wakeChrome, { passive: true });
 		onCleanup(() => {
+			window.removeEventListener("keydown", onXrayDown);
+			window.removeEventListener("keyup", onXrayUp);
+			window.removeEventListener("blur", onXrayBlur);
 			window.clearTimeout(quietTimer);
 			window.removeEventListener("pointermove", wakeChrome);
 			window.removeEventListener("keydown", wakeChrome);
@@ -3288,6 +3321,36 @@ function ObservatoryHome() {
 				{whisper()}
 			</div>
 
+			{/* Cinema Letterbox Bars (glide in softly during Morning Briefing Reel) */}
+			<Show when={morningReelActive()}>
+				<div
+					aria-hidden="true"
+					style={{
+						position: "fixed",
+						top: 0,
+						left: 0,
+						right: 0,
+						height: "28px",
+						background: "rgba(3, 5, 10, 0.96)",
+						"z-index": "90",
+						"pointer-events": "none",
+					}}
+				/>
+				<div
+					aria-hidden="true"
+					style={{
+						position: "fixed",
+						bottom: 0,
+						left: 0,
+						right: 0,
+						height: "28px",
+						background: "rgba(3, 5, 10, 0.96)",
+						"z-index": "90",
+						"pointer-events": "none",
+					}}
+				/>
+			</Show>
+
 			{/* Minimal Cinema Corner Pills (Zero Clutter, Auto-Quiet after 6s stillness) */}
 			<Page.Header>
 				<div
@@ -3517,6 +3580,15 @@ function ObservatoryHome() {
 									: "Tasks"}
 						</span>
 					</Control.Button>
+					<Show when={nodes().some((n) => !n.isGhost && n.specialKind === "intel-reader-display")}>
+						<Control.Button
+							variant="ghost"
+							onClick={() => setGalleryTriggerSeq((n) => n + 1)}
+							title="Eye-level Briefing Wall shot facing the 3D Holo Display"
+						>
+							▦ Gallery
+						</Control.Button>
+					</Show>
 					<Control.Button
 						variant="primary"
 						onClick={() => {
@@ -3559,6 +3631,11 @@ function ObservatoryHome() {
 					voiceListening={listening()}
 					voiceSpeaking={anyVoiceSpeaking()}
 					autoOsActive={autoOsActive()}
+					dreamActive={Boolean(dreamStatus()?.config.enabled)}
+					forgeMission={codingMissions()[0] ?? null}
+					rewindSeq={rewindSeq()}
+					xrayActive={xrayActive()}
+					galleryTriggerSeq={galleryTriggerSeq()}
 					getLipSyncMetrics={() => audioMixer.getLipSyncMetrics()}
 					onSpeakToggle={(txt) => {
 						const sb = speechBubble();
@@ -4052,6 +4129,56 @@ function ObservatoryHome() {
 										: `Dream cycle blocked: ${r.error}`,
 								);
 							});
+						}}
+						onPlayMorningReel={() => {
+							setTaskDeckOpen(false);
+							setMorningReelActive(true);
+							const promoted = dreamJournal().filter((j) => j.status === "promoted");
+							const summary =
+								promoted.length > 0
+									? `Morning briefing. Overnight I promoted ${promoted.length} evolution${promoted.length === 1 ? "" : "s"}, including ${promoted.slice(-2).map((j) => j.title).join(" and ")}.`
+									: "Morning briefing. Overnight Dream Mode ran cleanly with no promoted changes yet.";
+							logWhisper(`▶ ${summary}`);
+							if (voiceReplyEnabled() && !audioMixer.isAlertSpeaking) {
+								void audioMixer.playAlertAudio({
+									text: summary,
+									role: "os",
+									rate: voiceSettings().rate ?? 1.04,
+								});
+							}
+							// Orchestrated multi-stop cinematic fly-through using spherical orbital camera
+							const tourIds = [
+								nodes().find((n) => n.specialKind === "coding-agent")?.id,
+								nodes().find((n) => n.specialKind === "os-architect")?.id,
+								nodes().find((n) => n.specialKind === "world-globe")?.id,
+							].filter((x): x is string => Boolean(x));
+							tourIds.forEach((nid, idx) => {
+								window.setTimeout(() => {
+									const n = nodes().find((x) => x.id === nid);
+									if (!n) return;
+									setSelectedId(nid);
+									setDirectorBeat({
+										kind: idx === 0 ? "external_uplink" : "thinking",
+										agentId: nid,
+										agentLabel: n.label,
+										turn: idx + 1,
+										headline: n.label,
+									});
+								}, idx * 2400);
+							});
+							window.setTimeout(() => {
+								const arch = nodes().find((n) => n.specialKind === "os-architect");
+								if (arch) {
+									setDirectorBeat({
+										kind: "complete",
+										agentId: arch.id,
+										agentLabel: arch.label,
+										turn: tourIds.length + 1,
+										headline: "Morning Reel Complete",
+									});
+								}
+								setMorningReelActive(false);
+							}, tourIds.length * 2400 + 800);
 						}}
 						onClose={() => setTaskDeckOpen(false)}
 					/>

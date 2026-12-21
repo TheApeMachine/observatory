@@ -219,6 +219,19 @@ export class ObservatorySoundEngine {
 		this.tone(680, 440, 0.12, 0.045, "sine", 0, 0);
 	}
 
+	/** Resonant mechanical lock-in clunk when a Forge Verification Iris passes */
+	playGateLock(gateIndex = 0) {
+		const pitch = 220 + gateIndex * 85;
+		this.tone(pitch * 1.4, pitch * 0.6, 0.12, 0.065, "triangle", 0, 0);
+		this.tone(pitch * 2.0, pitch * 2.0, 0.16, 0.032, "sine", 0.04, 0);
+	}
+
+	/** Downward tape-stop sweep + low sub release for Chrono-Rewind git rollbacks */
+	playRewind() {
+		this.tone(620, 92, 0.58, 0.09, "sawtooth", 0, -0.15);
+		this.tone(310, 48, 0.65, 0.085, "triangle", 0.05, 0.15);
+	}
+
 	dispose() {
 		try {
 			this.ambientOscA?.stop();

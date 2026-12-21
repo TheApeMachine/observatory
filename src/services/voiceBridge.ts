@@ -118,6 +118,7 @@ export interface VoiceBridgeCallbacks {
 	onAssistantToken?: (token: string, turnId?: number) => void;
 	onAssistantDone?: (text: string, turnId?: number) => void;
 	onUserTranscript?: (ev: UserTranscriptEvent) => void;
+	onSpeechStart?: (source: VoiceInputSource) => void;
 	onSpeakingChange?: (speaking: boolean) => void;
 	onBargeIn?: (turnId?: number, heardRatio?: number) => void;
 	onOsAction?: (ev: VoiceOsActionEvent) => void;
@@ -331,6 +332,10 @@ export class VoiceBridge {
 				this.mode,
 				typeof msg.detail === "string" ? msg.detail : undefined,
 			);
+			return;
+		}
+		if (type === "speech_start") {
+			this.cb.onSpeechStart?.(msg.source === "glasses" ? "glasses" : "mac");
 			return;
 		}
 		if (type === "tts_start") {
