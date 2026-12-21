@@ -317,6 +317,7 @@ class KokoroTtsEngine:
             merged = np.concatenate(chunks)
             if sr != SAMPLE_RATE:
                 merged = resample_linear(merged, sr, SAMPLE_RATE)
+            self.error = ""
             return merged
 
     def _synthesize_wav_sync(

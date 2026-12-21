@@ -306,8 +306,33 @@ function safePointAt(
 	u: number,
 ): THREE.Vector3 | null {
 	if (!Number.isFinite(u)) return null;
+	if (curve instanceof THREE.CurvePath && curve.curves.length === 0) {
+		return null;
+	}
 	const clamped = Math.max(0, Math.min(1, u));
-	return curve.getPointAt(clamped) ?? curve.getPoint(clamped) ?? null;
+	try {
+		return curve.getPointAt(clamped) ?? curve.getPoint(clamped) ?? null;
+	} catch {
+		return null;
+	}
+}
+
+function safeTangentAt(
+	curve: THREE.Curve<THREE.Vector3>,
+	u: number,
+): THREE.Vector3 | null {
+	if (!Number.isFinite(u)) return null;
+	if (curve instanceof THREE.CurvePath && curve.curves.length === 0) {
+		return null;
+	}
+	const clamped = Math.max(0, Math.min(1, u));
+	const eps = 1e-3;
+	const p1 = safePointAt(curve, Math.max(0, clamped - eps));
+	const p2 = safePointAt(curve, Math.min(1, clamped + eps));
+	if (!p1 || !p2) return null;
+	const tan = p2.clone().sub(p1);
+	if (tan.lengthSq() <= 1e-8) return null;
+	return tan.normalize();
 }
 
 function buildFreeDragCurve(
@@ -3829,8 +3854,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						const pt = safePointAt(c.curve, c.ambientT);
 						if (pt) {
 							c.ambientPacket.position.copy(pt);
-							const tan = c.curve.getTangentAt(c.ambientT);
-							if (tan && tan.lengthSq() > 0.0001) {
+							const tan = safeTangentAt(c.curve, c.ambientT);
+							if (tan) {
 								tangentTarget.copy(pt).add(tan);
 								c.ambientPacket.lookAt(tangentTarget);
 							}
@@ -3881,8 +3906,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						const pt = safePointAt(bp.conduit.curve, bp.t);
 						if (pt) {
 							bp.mesh.position.copy(pt);
-							const tan = bp.conduit.curve.getTangentAt(bp.t);
-							if (tan && tan.lengthSq() > 0.0001) {
+							const tan = safeTangentAt(bp.conduit.curve, bp.t);
+							if (tan) {
 								tangentTarget.copy(pt).add(tan);
 								bp.mesh.lookAt(tangentTarget);
 							}

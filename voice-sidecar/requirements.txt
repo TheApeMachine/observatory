@@ -5,6 +5,13 @@
 
 mlx>=0.26.0
 mlx-audio>=0.6.0
+# Kokoro English G2P dependencies (avoid misaki[en] which pulls spacy-curated-transformers incompatible with torch without torch.jit.script)
+misaki>=0.9.4
+espeakng-loader>=0.2.4
+num2words>=0.5.14
+phonemizer-fork>=3.3.2
+spacy>=3.8.0
+en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
 parakeet-mlx>=0.3.0
 mlx-whisper>=0.4.0
 onnxruntime>=1.19.0

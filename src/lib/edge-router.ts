@@ -408,22 +408,39 @@ export function buildFilletedCurvePath(
 	radius: number,
 ): THREE.CurvePath<THREE.Vector3> {
 	const path = new THREE.CurvePath<THREE.Vector3>();
-	if (pts.length < 2) return path;
+	// Strip consecutive duplicate/non-finite waypoints so lengths & tangents stay well-defined
+	const cleanPts: THREE.Vector3[] = [];
+	for (const p of pts) {
+		if (
+			!Number.isFinite(p.x) ||
+			!Number.isFinite(p.y) ||
+			!Number.isFinite(p.z)
+		) {
+			continue;
+		}
+		const prev = cleanPts[cleanPts.length - 1];
+		if (!prev || prev.distanceTo(p) > 1e-3) {
+			cleanPts.push(p);
+		}
+	}
+	if (cleanPts.length < 2) return path;
 
-	if (pts.length === 2) {
-		path.add(new THREE.LineCurve3(pts[0], pts[1]));
+	if (cleanPts.length === 2) {
+		path.add(new THREE.LineCurve3(cleanPts[0], cleanPts[1]));
+		path.updateArcLengths();
 		return path;
 	}
 
-	let cursor = pts[0].clone();
+	let cursor = cleanPts[0].clone();
 
-	for (let i = 1; i < pts.length - 1; i++) {
-		const prev = pts[i - 1];
-		const corner = pts[i];
-		const next = pts[i + 1];
+	for (let i = 1; i < cleanPts.length - 1; i++) {
+		const prev = cleanPts[i - 1];
+		const corner = cleanPts[i];
+		const next = cleanPts[i + 1];
 
 		const lenIn = corner.distanceTo(prev);
 		const lenOut = next.distanceTo(corner);
+		if (lenIn < 1e-3 || lenOut < 1e-3) continue;
 		const r = Math.min(radius, lenIn * 0.42, lenOut * 0.42);
 
 		const dirIn = corner.clone().sub(prev).normalize();
@@ -443,17 +460,18 @@ export function buildFilletedCurvePath(
 		cursor = arcEnd;
 	}
 
-	const last = pts[pts.length - 1];
+	const last = cleanPts[cleanPts.length - 1];
 	if (cursor.distanceTo(last) > 0.01) {
 		path.add(new THREE.LineCurve3(cursor, last.clone()));
 	}
 	if (path.curves.length === 0) {
 		const fallbackEnd = last.clone();
-		if (pts[0].distanceTo(fallbackEnd) < 1e-4) {
+		if (cleanPts[0].distanceTo(fallbackEnd) < 1e-4) {
 			fallbackEnd.x += 0.01;
 		}
-		path.add(new THREE.LineCurve3(pts[0].clone(), fallbackEnd));
+		path.add(new THREE.LineCurve3(cleanPts[0].clone(), fallbackEnd));
 	}
 
+	path.updateArcLengths();
 	return path;
 }
