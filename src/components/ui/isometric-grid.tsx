@@ -180,6 +180,11 @@ interface IsometricGridProps {
 	pinArcSeq?: number;
 	pinArcFromId?: string | null;
 	tourFlowSeq?: number;
+	letterboxActive?: boolean;
+	orbitalStandby?: boolean;
+	memories?: Array<{ id: string; category: string; key: string }>;
+	artifacts?: Array<{ id: string; title: string }>;
+	onSpeakingNodePan?: (pan: number) => void;
 }
 
 interface ProjectedLabel {
@@ -929,6 +934,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				uGrain: { value: 0.015 },
 				uVignette: { value: 0.26 },
 				uChroma: { value: 0.0 },
+				uLetterbox: { value: 0.0 },
+				uFocusRack: { value: 0.0 },
 				uShadowTint: { value: new THREE.Color(0x0b1628) },
 				uHighlightTint: { value: new THREE.Color(0xffffff) },
 				uGradeMix: { value: 0.14 },
@@ -946,6 +953,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				uniform float uGrain;
 				uniform float uVignette;
 				uniform float uChroma;
+				uniform float uLetterbox;
+				uniform float uFocusRack;
 				uniform vec3 uShadowTint;
 				uniform vec3 uHighlightTint;
 				uniform float uGradeMix;
@@ -954,9 +963,13 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					return fract(sin(dot(co, vec2(12.9898, 78.233))) * 43758.5453);
 				}
 				void main() {
+					if (vUv.y < uLetterbox || vUv.y > (1.0 - uLetterbox)) {
+						gl_FragColor = vec4(0.01, 0.015, 0.025, 1.0);
+						return;
+					}
 					vec2 centered = vUv - 0.5;
 					float dist = length(centered);
-					vec2 ca = centered * uChroma * dist * 2.0;
+					vec2 ca = centered * (uChroma + uFocusRack * 0.0025) * dist * 2.0;
 					float r = texture2D(tDiffuse, vUv + ca).r;
 					vec4 base = texture2D(tDiffuse, vUv);
 					float b = texture2D(tDiffuse, vUv - ca).b;
@@ -964,7 +977,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
 					vec3 graded = mix(col + uShadowTint * (1.0 - luma) * 0.24, col * uHighlightTint, smoothstep(0.35, 1.0, luma));
 					col = mix(col, graded, uGradeMix);
-					float vig = 1.0 - smoothstep(0.42, 0.96, dist) * uVignette;
+					float vig = 1.0 - smoothstep(0.42, 0.96, dist) * (uVignette + uFocusRack * 0.28);
 					col *= vig;
 					float grain = (rand(vUv * 400.0 + fract(uTime)) - 0.5) * uGrain;
 					col += grain;
@@ -973,6 +986,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			`,
 		});
 		let chromaPulse = 0;
+		let focusRackPulse = 0;
 		const outputPass = new OutputPass();
 		composer.addPass(renderPass);
 		composer.addPass(bloomPass);
@@ -2315,6 +2329,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		};
 		const yieldCameraToUser = () => {
 			cancelFlight();
+			focusRackPulse = Math.max(focusRackPulse, 0.75);
 			userCameraOverrideUntil = performance.now() + 12_000;
 		};
 		controls.addEventListener("start", yieldCameraToUser);
@@ -2327,6 +2342,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			targetFov?: number,
 		) => {
 			cancelFlight();
+			focusRackPulse = Math.max(focusRackPulse, 0.75);
 			if (reducedMotion) {
 				camera.position.copy(pos);
 				controls.target.copy(target);
@@ -2561,6 +2577,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			const p = new THREE.Vector3();
 			const ahead = new THREE.Vector3();
 			cancelFlight();
+			focusRackPulse = Math.max(focusRackPulse, 0.75);
 			camTween = gsap.timeline({
 				onComplete: () => {
 					flyTo(
@@ -3892,6 +3909,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					minZ: number;
 					maxZ: number;
 					color: string;
+					count: number;
 				}> = [];
 				for (const r of rigs.values()) {
 					if (r.isGhost || visitedSec.has(r.node.id)) continue;
@@ -3928,6 +3946,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 							minZ,
 							maxZ,
 							color: sectors.length % 2 === 0 ? "#38BDF8" : "#A78BFA",
+							count: comp.length,
 						});
 					}
 				}
@@ -3952,6 +3971,48 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 							r.node.runtimeState.status === "tool_calling",
 					}));
 
+				// Live camera-projected stereo panning for speaking Kokoro sub-agent voices
+				if (props.speakingNodeId && props.onSpeakingNodePan) {
+					const sRig = rigs.get(props.speakingNodeId);
+					if (sRig) {
+						const proj = sRig.holder.position.clone().project(camera);
+						props.onSpeakingNodePan(Math.max(-1, Math.min(1, proj.x)));
+					}
+				}
+
+				// Smooth in-shader CinemaScope 2.39:1 letterbox + optical focus-rack breath
+				const wantLb = props.letterboxActive || props.orbitalStandby ? 0.088 : 0.0;
+				cinemaPass.uniforms.uLetterbox.value +=
+					(wantLb - cinemaPass.uniforms.uLetterbox.value) * 0.08;
+				cinemaPass.uniforms.uFocusRack.value = focusRackPulse;
+				focusRackPulse = Math.max(0, focusRackPulse * 0.91 - 0.002);
+
+				// Orbital Standby: hypnotic 60s slow orbit beneath the Glass Cathedral Dome
+				if (props.orbitalStandby && !reducedMotion && !camTween) {
+					const r = 24;
+					const ang = t * 0.1;
+					camera.position.set(Math.cos(ang) * r, 12.8 + Math.sin(t * 0.18) * 1.4, Math.sin(ang) * r);
+					controls.target.set(0, 1.1, 0);
+					camera.lookAt(0, 1.1, 0);
+				}
+
+				// Ghost Rehearsal links behind Warden's Hex-Shield
+				const ghostLinks: Array<{
+					from: { x: number; y: number; z: number };
+					to: { x: number; y: number; z: number };
+				}> = [];
+				for (const e of props.connections) {
+					if (!e.isGhost) continue;
+					const fr = rigs.get(e.fromNode);
+					const tr = rigs.get(e.toNode);
+					if (fr && tr) {
+						ghostLinks.push({
+							from: { x: fr.holder.position.x, y: fr.holder.position.y, z: fr.holder.position.z },
+							to: { x: tr.holder.position.x, y: tr.holder.position.y, z: tr.holder.position.z },
+						});
+					}
+				}
+
 				extensionRuntime.tickAll(t, dt, {
 					mood: headMood,
 					filmStock: stock,
@@ -3963,6 +4024,9 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					sectors,
 					heroNodes,
 					pinArcEvent: lastPinArcEvent ?? undefined,
+					memories: props.memories ?? [],
+					artifacts: props.artifacts ?? [],
+					ghostLinks,
 					masterWorldPos: {
 						x: masterHead.root.position.x,
 						z: masterHead.root.position.z,
@@ -4138,6 +4202,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 
 		onCleanup(() => {
 			cancelFlight();
+			focusRackPulse = Math.max(focusRackPulse, 0.75);
 			cancelAnimationFrame(rafId);
 			ro.disconnect();
 			controls.removeEventListener("start", yieldCameraToUser);

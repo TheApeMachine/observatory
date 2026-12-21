@@ -14,6 +14,7 @@ interface SectorInfo {
 	minZ: number;
 	maxZ: number;
 	color: string;
+	count?: number;
 }
 
 const plugin: ObservatoryPlugin = {
@@ -77,12 +78,41 @@ const plugin: ObservatoryPlugin = {
 						fill.position.set(cx, 0.006, cz);
 						group.add(fill, outline);
 
+						// Stenciled corner callsign decal (`SEC-01 · 4 NODES`)
+						const decCanvas = document.createElement("canvas");
+						decCanvas.width = 256;
+						decCanvas.height = 48;
+						const dctx = decCanvas.getContext("2d");
+						if (dctx) {
+							dctx.font = "700 22px ui-monospace, SFMono-Regular, Menlo, monospace";
+							dctx.fillStyle = s.color || "#38BDF8";
+							dctx.globalAlpha = 0.62;
+							const idxNum = String(sectors.indexOf(s) + 1).padStart(2, "0");
+							const label = `SEC-${idxNum}${s.count ? ` · ${s.count}N` : ""}`;
+							dctx.fillText(label, 8, 32);
+						}
+						const decTex = new THREE.CanvasTexture(decCanvas);
+						decTex.colorSpace = THREE.SRGBColorSpace;
+						const decGeo = new THREE.PlaneGeometry(2.6, 0.48);
+						const decMat = new THREE.MeshBasicMaterial({
+							map: decTex,
+							transparent: true,
+							depthWrite: false,
+						});
+						const decal = new THREE.Mesh(decGeo, decMat);
+						decal.rotation.x = -Math.PI / 2;
+						decal.position.set(cx - w / 2 + 1.45, 0.011, cz + d / 2 - 0.34);
+						group.add(decal);
+
 						activeObjs.push({
 							dispose: () => {
 								planeGeo.dispose();
 								edgeGeo.dispose();
 								lineMat.dispose();
 								fillMat.dispose();
+								decTex.dispose();
+								decGeo.dispose();
+								decMat.dispose();
 							},
 						});
 					}

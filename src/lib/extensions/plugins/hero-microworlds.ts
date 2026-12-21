@@ -41,6 +41,16 @@ const plugin: ObservatoryPlugin = {
 				opacity: 0.24,
 				depthWrite: false,
 			});
+			// Real-time UTC solar terminator night-hemisphere shell with warm-amber city dots
+			const termGeo = new THREE.SphereGeometry(1.13, 24, 16, 0, Math.PI);
+			const termMat = new THREE.MeshBasicMaterial({
+				color: 0x050a18,
+				transparent: true,
+				opacity: 0.46,
+				depthWrite: false,
+			});
+			const cityGeo = new THREE.SphereGeometry(0.025, 6, 6);
+			const cityMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
 
 			const waferGeo = new THREE.CylinderGeometry(0.68, 0.72, 0.055, 6);
 			const waferMat = new THREE.MeshBasicMaterial({
@@ -94,7 +104,23 @@ const plugin: ObservatoryPlugin = {
 								orbA.rotation.set(0.45, 0.3, 0);
 								const satA = new THREE.Mesh(satGeo, satMat);
 								const satB = new THREE.Mesh(satGeo, satMat);
-								root.add(orbA, satA, satB);
+								const nightShell = new THREE.Mesh(termGeo, termMat);
+								// Scatter subtle warm-amber city-light clusters on night hemisphere
+								for (let ci = 0; ci < 9; ci++) {
+									const la = (ci / 9) * Math.PI * 0.7 - 0.5;
+									const lo = 0.4 + (ci * 0.9) % 2.2;
+									const dot = new THREE.Mesh(cityGeo, cityMat);
+									dot.position.set(
+										Math.cos(la) * Math.sin(lo) * 1.14,
+										Math.sin(la) * 1.14,
+										Math.cos(la) * Math.cos(lo) * 1.14,
+									);
+									nightShell.add(dot);
+								}
+								const nowUtc = new Date();
+								const utcHours = nowUtc.getUTCHours() + nowUtc.getUTCMinutes() / 60;
+								nightShell.rotation.y = ((utcHours - 12) / 24) * Math.PI * 2;
+								root.add(orbA, satA, satB, nightShell);
 								rig = { kind: "globe", root, satA, satB };
 							} else if (h.specialKind === "data-store") {
 								const wafers: InstanceType<typeof THREE.Mesh>[] = [];
@@ -155,6 +181,10 @@ const plugin: ObservatoryPlugin = {
 					satMat.dispose();
 					orbitGeo.dispose();
 					orbitMat.dispose();
+					termGeo.dispose();
+					termMat.dispose();
+					cityGeo.dispose();
+					cityMat.dispose();
 					waferGeo.dispose();
 					waferMat.dispose();
 					coreRingGeo.dispose();

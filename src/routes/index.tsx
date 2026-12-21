@@ -381,6 +381,14 @@ function ObservatoryHome() {
 	const [pinArcFromId, setPinArcFromId] = createSignal<string | null>(null);
 	const [tourFlowSeq, setTourFlowSeq] = createSignal(0);
 	const [capturingReel, setCapturingReel] = createSignal(false);
+	const [orbitalStandby, setOrbitalStandby] = createSignal(false);
+	const [camSlateText, setCamSlateText] = createSignal("");
+	let slateTimer: number | undefined;
+	const flashCamSlate = (label: string) => {
+		setCamSlateText(label);
+		if (slateTimer) window.clearTimeout(slateTimer);
+		slateTimer = window.setTimeout(() => setCamSlateText(""), 1450);
+	};
 	const [historyFrames, setHistoryFrames] = createSignal<
 		Array<{ at: number; label: string; nodes: Array<{ id: string; grid: [number, number] }> }>
 	>([]);
@@ -2585,12 +2593,16 @@ function ObservatoryHome() {
 		window.addEventListener("keydown", onXrayDown);
 		window.addEventListener("keyup", onXrayUp);
 		window.addEventListener("blur", onXrayBlur);
-		// Cinema Auto-Quiet: fade peripheral 2D chrome to 0.32 after 6s of pointer stillness
+		// Cinema Auto-Quiet (6s) + Orbital Standby living art mode (3 min stillness)
 		let quietTimer = window.setTimeout(() => setCinemaQuiet(true), 6000);
+		let standbyTimer = window.setTimeout(() => setOrbitalStandby(true), 180_000);
 		const wakeChrome = () => {
 			setCinemaQuiet(false);
+			setOrbitalStandby(false);
 			window.clearTimeout(quietTimer);
+			window.clearTimeout(standbyTimer);
 			quietTimer = window.setTimeout(() => setCinemaQuiet(true), 6000);
+			standbyTimer = window.setTimeout(() => setOrbitalStandby(true), 180_000);
 		};
 		window.addEventListener("pointermove", wakeChrome, { passive: true });
 		window.addEventListener("keydown", wakeChrome, { passive: true });
@@ -2599,6 +2611,7 @@ function ObservatoryHome() {
 			window.removeEventListener("keyup", onXrayUp);
 			window.removeEventListener("blur", onXrayBlur);
 			window.clearTimeout(quietTimer);
+			window.clearTimeout(standbyTimer);
 			window.removeEventListener("pointermove", wakeChrome);
 			window.removeEventListener("keydown", wakeChrome);
 			window.clearTimeout(persistTimer);
@@ -3373,6 +3386,30 @@ function ObservatoryHome() {
 				{whisper()}
 			</div>
 
+			{/* Transient Monospaced Viewfinder Camera Slate (1.4s on shot/stock switches) */}
+			<Show when={camSlateText()}>
+				<div
+					aria-hidden="true"
+					style={{
+						position: "fixed",
+						bottom: "76px",
+						left: "24px",
+						"z-index": "92",
+						"pointer-events": "none",
+						"font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
+						"font-size": "11px",
+						"letter-spacing": "0.16em",
+						color: "rgba(226, 232, 240, 0.88)",
+						background: "rgba(8, 12, 22, 0.72)",
+						border: "1px solid rgba(56, 189, 248, 0.35)",
+						padding: "5px 10px",
+						"border-radius": "6px",
+					}}
+				>
+					{camSlateText()}
+				</div>
+			</Show>
+
 			{/* Atmospheric Limb Flash cross-dissolve during Board <-> MapLibre Globe warp */}
 			<Show when={globeWarpFlash()}>
 				<div
@@ -3646,6 +3683,13 @@ function ObservatoryHome() {
 										pressed={filmStock() === st}
 										onClick={() => {
 											setFilmStock(st);
+											flashCamSlate(
+												st === "observatory"
+													? "CAM 01 · 38MM · OBSERVATORY · 24FPS"
+													: st === "andor"
+														? "CAM 02 · 28MM · FOUNDRY · 24FPS"
+														: "CAM 03 · 35MM · DAYLIGHT · 24FPS",
+											);
 											if (ambientBedEnabled()) {
 												soundEngine.setAmbientBed(
 													true,
@@ -3876,7 +3920,8 @@ function ObservatoryHome() {
 					onFocusReaderGlobe={(readerId) => {
 						setPinArcFromId(readerId);
 						setPinArcSeq((n) => n + 1);
-						handleFocusReaderGlobe(readerId);
+						// Let the 550ms ballistic teal projectile visibly strike the tabletop globe first!
+						window.setTimeout(() => handleFocusReaderGlobe(readerId), 620);
 					}}
 					constructionBeams={constructionBeams()}
 					uplinkBeams={uplinkBeams()}
@@ -3905,6 +3950,17 @@ function ObservatoryHome() {
 					pinArcSeq={pinArcSeq()}
 					pinArcFromId={pinArcFromId()}
 					tourFlowSeq={tourFlowSeq()}
+					letterboxActive={morningReelActive()}
+					orbitalStandby={orbitalStandby()}
+					memories={memories().slice(-24).map((m) => ({
+						id: m.id,
+						category: m.category,
+						key: m.key,
+					}))}
+					artifacts={codingMissions()
+						.filter((m) => m.tier === "artifact" && m.phase === "completed")
+						.map((m) => ({ id: m.id, title: m.title }))}
+					onSpeakingNodePan={(pan) => audioMixer.setAlertPan(pan)}
 					getLipSyncMetrics={() => audioMixer.getLipSyncMetrics()}
 					onSpeakToggle={(txt) => {
 						const sb = speechBubble();
