@@ -855,6 +855,7 @@ function buildResponsesToolSet(
 								"ais-marine-stream",
 								"local-agent-bridge",
 								"os-architect",
+								"coding-agent",
 							],
 						},
 						url: {
@@ -1138,6 +1139,53 @@ function buildResponsesToolSet(
 						edgeId: { type: "string" },
 						sourceNodeId: { type: "string" },
 						targetNodeId: { type: "string" },
+					},
+				},
+			},
+			{
+				type: "function",
+				name: "os_deploy_coding_agent",
+				description:
+					"Deploy Forge · Coding Agent (100% local MTPLX Qwen 4) on one of three tiers: 'artifact' (standalone scripts/dashboards/utilities), 'mcp_tool' (builds, tests, launches & hot-mounts a brand-new JSON-RPC 2.0 MCP tool server onto the 3D board), or 'self_evolution' (edits Observatory's own codebase inside an isolated git worktree with 4-stage verification, autonomous merge, and 15s canary auto-rollback). Use pipelines for data/feeds; use Forge for real software, new MCP tools, or Observatory code upgrades.",
+				parameters: {
+					type: "object",
+					properties: {
+						tier: {
+							type: "string",
+							enum: ["artifact", "mcp_tool", "self_evolution"],
+						},
+						title: { type: "string" },
+						specification: { type: "string" },
+						targetFiles: {
+							type: "array",
+							items: { type: "string" },
+						},
+						autoConnectToNodeId: { type: "string" },
+					},
+					required: ["tier", "title", "specification"],
+				},
+			},
+			{
+				type: "function",
+				name: "os_inspect_coding_missions",
+				description:
+					"Inspect active/recent Forge coding missions, diff stats, verification gates, and running self-built Tier 2 MCP tool servers.",
+				parameters: {
+					type: "object",
+					properties: {
+						missionId: { type: "string" },
+					},
+				},
+			},
+			{
+				type: "function",
+				name: "os_rollback_self_evolution",
+				description:
+					"Roll back Observatory's codebase to a known-good git snapshot via coding-sidecar.",
+				parameters: {
+					type: "object",
+					properties: {
+						ref: { type: "string" },
 					},
 				},
 			},
@@ -2821,7 +2869,7 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 			data.systemPrompt ??
 				"You are an autonomous AI agent running inside Observatory, a general-purpose 3D Spatial Agentic OS.",
 			`You are node "${data.agentLabel}" (id: "${data.agentNodeId}").`,
-			'CORE ENGINEERING & SELF-HEALING PRINCIPLE: Observatory is a general-purpose programmable 3D node-graph OS. Whatever domain the user asks about (world news, companies, startups, SEC filings, GitHub repos, scientific papers, earthquakes, weather, finance, etc.)—or when exploring autonomously during idle time—engineer a REAL LIVE PIPELINE from generic composable 3D nodes AND actively monitor/fix errors:\n1. DISCOVER & VERIFY: Use ext_web_search (DuckDuckGo), ext_browse_page (find RSS feeds / API docs / links), and ext_http_fetch (probe the live endpoint and inspect its JSON/RSS schema!). Never guess an unverified URL when you can probe it first.\n2. BUILD & TEST THE PIPELINE: Spawn generic 3D nodes with os_spawn_node:\n   - \'cron-trigger\' (Schedule Trigger: fires periodic pulses every intervalSec to force-poll http-source, trigger sinks, or queue payloadText on wired agents).\n   - \'http-source\' (HTTP / Feed Poller) configured with the verified url, parseAs (\'auto\'|\'json\'|\'rss\'), and pollIntervalMs.\n   - \'data-transform\' (Data Wrangler) configured with extractPath (dot-path to array, e.g. \'items\', \'features\', \'hits\', \'data.children\'), fieldMapJson (e.g. \'{"title":"title","summary":"description","url":"url","source":"HN","category":"tech","lat":"lat","lng":"lng"}\'), optional filterExpr, or pure JS transformCode (items, raw) => items.map(...) (never use while/do loops).\n   - Optional \'llm-transform\' (AI Wrangler: promptTemplate runs records through the wired/primary LLM to summarize, classify, score, or extract lat/lng as a JSON array).\n   - Optional \'condition-router\' (Branch/Router: matchExpr routes matching records to port 0 Matched and remaining records to port 1 Else).\n   - Optional \'data-store\' (Dataset Store) to accumulate and deduplicate records over time.\n   - Generic OUTPUT sinks: \'intel-reader-display\' (3D Holo Display screen), \'audio-output\' (Audio / Voice Sink that speaks live records aloud with speakTemplate \'{title}. {summary}\' and chime), \'http-sink\' (outbound POST/PUT/PATCH webhook/action sink with webhookUrl + bodyTemplate), and/or \'world-globe\' (3D World Globe plotting any lat/lng records).\n3. WIRE, DIAGNOSE & SELF-HEAL: Connect nodes with os_connect_nodes (http-source out 0 -> data-transform in 0; data-transform out 0 -> data-store in 0, intel-reader-display in 0, audio-output in 0, or http-sink in 0; data-transform out 1 -> world-globe in 0). Use os_get_diagnostics, os_inspect_node_output, and os_test_transform to dry-run wrangler rules and fix any error (HTTP 4xx/5xx, malformed fieldMapJson, disallowed loops, 0-record extraction, missing lat/lng, or broken wiring) via os_update_node_config (or os_remove_node + rebuild). Whenever the OS Kernel reports a fault after your mutation, FIX IT before concluding. Keep replies crisp and conversational (2-3 sentences).',
+			'CORE ENGINEERING & SELF-HEALING PRINCIPLE: Observatory is a general-purpose programmable 3D node-graph OS. Whatever domain the user asks about (world news, companies, startups, SEC filings, GitHub repos, scientific papers, earthquakes, weather, finance, etc.)—or when exploring autonomously during idle time—engineer a REAL LIVE PIPELINE from generic composable 3D nodes AND actively monitor/fix errors:\n1. DISCOVER & VERIFY: Use ext_web_search (DuckDuckGo), ext_browse_page (find RSS feeds / API docs / links), and ext_http_fetch (probe the live endpoint and inspect its JSON/RSS schema!). Never guess an unverified URL when you can probe it first.\n2. BUILD & TEST THE PIPELINE: Spawn generic 3D nodes with os_spawn_node:\n   - \'cron-trigger\' (Schedule Trigger: fires periodic pulses every intervalSec to force-poll http-source, trigger sinks, or queue payloadText on wired agents).\n   - \'http-source\' (HTTP / Feed Poller) configured with the verified url, parseAs (\'auto\'|\'json\'|\'rss\'), and pollIntervalMs.\n   - \'data-transform\' (Data Wrangler) configured with extractPath (dot-path to array, e.g. \'items\', \'features\', \'hits\', \'data.children\'), fieldMapJson (e.g. \'{"title":"title","summary":"description","url":"url","source":"HN","category":"tech","lat":"lat","lng":"lng"}\'), optional filterExpr, or pure JS transformCode (items, raw) => items.map(...) (never use while/do loops).\n   - Optional \'llm-transform\' (AI Wrangler: promptTemplate runs records through the wired/primary LLM to summarize, classify, score, or extract lat/lng as a JSON array).\n   - Optional \'condition-router\' (Branch/Router: matchExpr routes matching records to port 0 Matched and remaining records to port 1 Else).\n   - Optional \'data-store\' (Dataset Store) to accumulate and deduplicate records over time.\n   - Generic OUTPUT sinks: \'intel-reader-display\' (3D Holo Display screen), \'audio-output\' (Audio / Voice Sink that speaks live records aloud with speakTemplate \'{title}. {summary}\' and chime), \'http-sink\' (outbound POST/PUT/PATCH webhook/action sink with webhookUrl + bodyTemplate), and/or \'world-globe\' (3D World Globe plotting any lat/lng records).\n   - \'coding-agent\' (Forge · Coding Agent): use os_deploy_coding_agent for real software artifacts (tier: \'artifact\'), new hot-mounted JSON-RPC 2.0 MCP tool servers (tier: \'mcp_tool\'), or isolated git-worktree Observatory codebase upgrades with 15s canary rollback (tier: \'self_evolution\').\n3. WIRE, DIAGNOSE & SELF-HEAL: Connect nodes with os_connect_nodes (http-source out 0 -> data-transform in 0; data-transform out 0 -> data-store in 0, intel-reader-display in 0, audio-output in 0, or http-sink in 0; data-transform out 1 -> world-globe in 0). Use os_get_diagnostics, os_inspect_node_output, and os_test_transform to dry-run wrangler rules and fix any error (HTTP 4xx/5xx, malformed fieldMapJson, disallowed loops, 0-record extraction, missing lat/lng, or broken wiring) via os_update_node_config (or os_remove_node + rebuild). Whenever the OS Kernel reports a fault after your mutation, FIX IT before concluding. Keep replies crisp and conversational (2-3 sentences).',
 			openIncidents.length > 0
 				? `ACTIVE OS KERNEL FAULTS (${openIncidents.length}):\n${openIncidents
 						.slice(0, 8)
@@ -3928,6 +3976,155 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 					ok: removed > 0,
 					result: { ok: removed > 0, removed },
 				};
+			}
+
+			if (name === "os_deploy_coding_agent") {
+				const tier = String(cleanArgs.tier ?? "artifact");
+				const title = String(cleanArgs.title ?? "").trim();
+				const specification = String(cleanArgs.specification ?? "").trim();
+				const codingBase =
+					process.env.OBSERVATORY_CODING_URL ?? "http://127.0.0.1:8766";
+				if (!title || !specification) {
+					return {
+						category: "os_graph",
+						ok: false,
+						result: { ok: false, error: "title and specification are required" },
+					};
+				}
+				try {
+					// Ensure a Forge (`coding-agent`) 3D node exists on the board
+					const existingForge = virtualNodes.find(
+						(n) => n.specialKind === "coding-agent",
+					);
+					if (!existingForge) {
+						accumulatedMutations.push({
+							name: "os_spawn_node",
+							args: {
+								id: "forge-coder",
+								label: "Forge · Coding Agent",
+								specialKind: "coding-agent",
+								componentId: "agent-orchestrator",
+							},
+						});
+						const llmN = virtualNodes.find(
+							(n) =>
+								n.specialKind === "local-llm-provider" ||
+								n.componentId === "llm-inference-server",
+						);
+						if (llmN) {
+							accumulatedMutations.push({
+								name: "os_connect_nodes",
+								args: {
+									fromNodeId: llmN.id,
+									fromPort: 0,
+									toNodeId: "forge-coder",
+									toPort: 1,
+								},
+							});
+						}
+					}
+					const resp = await fetchWithTimeout(
+						`${codingBase}/api/missions`,
+						{
+							method: "POST",
+							headers: { "Content-Type": "application/json" },
+							body: JSON.stringify({
+								tier,
+								title,
+								specification,
+								targetFiles: cleanArgs.targetFiles,
+								autoConnectToNodeId: cleanArgs.autoConnectToNodeId,
+								userInitiated: true,
+							}),
+						},
+						6000,
+					);
+					const data = (await resp.json()) as Record<string, unknown>;
+					return {
+						category: "os_graph",
+						ok: resp.ok,
+						result: data,
+					};
+				} catch (err) {
+					return {
+						category: "os_graph",
+						ok: false,
+						result: {
+							ok: false,
+							error:
+								err instanceof Error
+									? `coding-sidecar unreachable: ${err.message}`
+									: "coding-sidecar unreachable",
+						},
+					};
+				}
+			}
+
+			if (name === "os_inspect_coding_missions") {
+				const codingBase =
+					process.env.OBSERVATORY_CODING_URL ?? "http://127.0.0.1:8766";
+				const mid = cleanArgs.missionId ? String(cleanArgs.missionId) : "";
+				try {
+					const [mRes, tRes] = await Promise.all([
+						fetchWithTimeout(
+							mid
+								? `${codingBase}/api/missions/${encodeURIComponent(mid)}`
+								: `${codingBase}/api/missions`,
+							{ method: "GET" },
+							4000,
+						),
+						fetchWithTimeout(`${codingBase}/api/tools`, { method: "GET" }, 4000),
+					]);
+					const missions = await mRes.json().catch(() => ({}));
+					const tools = await tRes.json().catch(() => ({}));
+					return {
+						category: "os_graph",
+						ok: mRes.ok,
+						result: { missions, tools },
+					};
+				} catch (err) {
+					return {
+						category: "os_graph",
+						ok: false,
+						result: {
+							ok: false,
+							error: err instanceof Error ? err.message : "coding-sidecar offline",
+						},
+					};
+				}
+			}
+
+			if (name === "os_rollback_self_evolution") {
+				const codingBase =
+					process.env.OBSERVATORY_CODING_URL ?? "http://127.0.0.1:8766";
+				try {
+					const resp = await fetchWithTimeout(
+						`${codingBase}/api/rollback`,
+						{
+							method: "POST",
+							headers: { "Content-Type": "application/json" },
+							body: JSON.stringify(
+								cleanArgs.ref ? { ref: String(cleanArgs.ref) } : {},
+							),
+						},
+						10_000,
+					);
+					const data = (await resp.json()) as Record<string, unknown>;
+					return {
+						category: "os_graph",
+						ok: resp.ok,
+						result: data,
+					};
+				} catch (err) {
+					return {
+						category: "os_graph",
+						ok: false,
+						result: {
+							ok: false,
+							error: err instanceof Error ? err.message : "rollback failed",
+						},
+					};
+				}
 			}
 
 			return {

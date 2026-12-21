@@ -3,6 +3,7 @@ import { FEATURED_AGENT_PRESETS } from "../../lib/agent-builder";
 import {
 	type AgentChatMessage,
 	type ApiSchemaKind,
+	type CodingMissionSummary,
 	type GeoEntity,
 	type GraphEdge,
 	type GraphNode,
@@ -71,6 +72,8 @@ interface SpatialPopoverProps {
 	} | null;
 	activeIncident?: OsIncident | null;
 	onRepairIncident?: (inc: OsIncident) => void;
+	codingMissions?: CodingMissionSummary[];
+	onCancelCodingMission?: (id: string) => void;
 	onClose: () => void;
 }
 
@@ -553,6 +556,95 @@ export const SpatialPopover = (props: SpatialPopoverProps) => {
 												)}
 											</For>
 										</div>
+									</Show>
+								</div>
+							</Show>
+
+							{/* Forge Coding Agent Live Mission Panel */}
+							<Show when={props.node.specialKind === "coding-agent"}>
+								<div class="spatial-field">
+									<Typography.Eyebrow>Forge · Active Missions</Typography.Eyebrow>
+									<Show
+										when={(props.codingMissions ?? []).length > 0}
+										fallback={
+											<Typography.Paragraph>
+												Idle and ready. Delegate Tier 1 artifacts, Tier 2 MCP
+												tools, or Tier 3 self-evolution upgrades via voice or
+												Biscuit.
+											</Typography.Paragraph>
+										}
+									>
+										<For each={(props.codingMissions ?? []).slice(0, 3)}>
+											{(m) => (
+												<div class="os-deck-card">
+													<div class="spatial-field__row">
+														<Status.Badge
+															level={
+																m.phase === "completed"
+																	? "ok"
+																	: m.phase === "failed" ||
+																		  m.phase === "rolled_back"
+																		? "crit"
+																		: "busy"
+															}
+														>
+															{m.tier} · {m.phase.replaceAll("_", " ").toUpperCase()}
+														</Status.Badge>
+														<Show
+															when={
+																m.phase === "coding" ||
+																m.phase === "verifying" ||
+																m.phase === "queued"
+															}
+														>
+															<Control.Button
+																variant="ghost"
+																onClick={() =>
+																	props.onCancelCodingMission?.(m.id)
+																}
+															>
+																Cancel
+															</Control.Button>
+														</Show>
+													</div>
+													<div class="os-task-row__title">{m.title}</div>
+													<div class="os-task-row__sub">
+														<span>
+															+{m.diffStats?.added ?? 0} / -
+															{m.diffStats?.removed ?? 0}
+														</span>
+														<span>{m.files.length} file(s)</span>
+													</div>
+													<Show when={m.stages && Object.keys(m.stages).length > 0}>
+														<div class="choice-row">
+															{(["static", "tests", "shadow", "canary"] as const).map(
+																(st) => (
+																	<Status.Badge
+																		level={
+																			m.stages?.[st] === "passed"
+																				? "ok"
+																				: m.stages?.[st] === "failed" ||
+																					  m.stages?.[st] === "rolled_back"
+																					? "crit"
+																					: m.stages?.[st] === "running"
+																						? "busy"
+																						: "off"
+																		}
+																	>
+																		{st}
+																	</Status.Badge>
+																),
+															)}
+														</div>
+													</Show>
+													<Show when={m.logs.length > 0}>
+														<pre class="spatial-code-preview">
+															{m.logs.slice(-5).join("\n")}
+														</pre>
+													</Show>
+												</div>
+											)}
+										</For>
 									</Show>
 								</div>
 							</Show>

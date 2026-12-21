@@ -38,7 +38,8 @@ export type SpecialNodeKind =
 	| "adsb-aviation-stream"
 	| "ais-marine-stream"
 	| "local-agent-bridge"
-	| "os-architect";
+	| "os-architect"
+	| "coding-agent";
 
 export function isPipelinePrimitiveKind(
 	kind?: SpecialNodeKind,
@@ -286,6 +287,67 @@ export type OsTaskStatus =
 	| "completed"
 	| "failed"
 	| "paused";
+
+export type CodingMissionTier = "artifact" | "mcp_tool" | "self_evolution";
+
+export type CodingMissionPhase =
+	| "queued"
+	| "coding"
+	| "verifying"
+	| "awaiting_clean_tree"
+	| "awaiting_canary"
+	| "completed"
+	| "failed"
+	| "cancelled"
+	| "rolled_back";
+
+export interface CodingMissionSummary {
+	id: string;
+	tier: CodingMissionTier;
+	title: string;
+	specification: string;
+	phase: CodingMissionPhase;
+	turn: number;
+	files: string[];
+	logs: string[];
+	diffStats?: { added: number; removed: number; files: string[] };
+	stages?: Record<string, string>;
+	branch?: string;
+	commitHash?: string;
+	preMergeRef?: string;
+	artifactDir?: string;
+	previewUrl?: string;
+	mcpUrl?: string;
+	summary?: string;
+	error?: string;
+	createdAt: number;
+	updatedAt: number;
+}
+
+export interface ManagedMcpToolInfo {
+	id: string;
+	slug: string;
+	label: string;
+	dir: string;
+	port: number;
+	mcpUrl: string;
+	status: string;
+	tools: Array<{
+		name: string;
+		description?: string;
+		inputSchema?: Record<string, unknown>;
+	}>;
+	createdAt: number;
+}
+
+export interface GitRollbackPoint {
+	ref: string;
+	commitHash: string;
+	createdAt: string;
+	title: string;
+	status?: string;
+	missionId?: string;
+}
 
 export interface OsTask {
 	id: string;
@@ -1150,6 +1212,52 @@ export const SPECIAL_NODES: Record<SpecialNodeKind, SpecialNodeSpec> = {
 			enabled: true,
 			triggerLabel: "Scheduled Pulse",
 			payloadText: "",
+		},
+	},
+	"coding-agent": {
+		id: "coding-agent",
+		name: "Forge · Coding Agent",
+		category: "3D Robot Agents",
+		summary:
+			"100% local 3-tier coding agent powered by MTPLX. Tier 1 builds standalone software artifacts, Tier 2 forges & hot-mounts live JSON-RPC 2.0 MCP tool servers, and Tier 3 evolves Observatory inside an isolated git worktree with a 15-second canary auto-rollback watchdog.",
+		fallbackComponentId: "agent-orchestrator",
+		swatch: "#F43F5E",
+		accent: "#FDA4AF",
+		inputs: [
+			{
+				id: "mission_in",
+				name: "Coding Mission",
+				note: "Accepts Tier 1/2/3 coding directives from Master Core or Biscuit.",
+				contract: "prompt_in",
+				via: ["mcp", "sse", "https"],
+			},
+			{
+				id: "llm_in",
+				name: "LLM Provider",
+				note: "Wired to the local MTPLX Qwen 4 35B-A3B model provider.",
+				contract: "llm_provider",
+				via: ["openai", "https"],
+			},
+		],
+		outputs: [
+			{
+				id: "tool_out",
+				name: "Built Tool / Artifact",
+				note: "Exposes newly forged MCP tools or local artifact endpoints.",
+				contract: "tool_mcp",
+				via: ["mcp", "https"],
+			},
+			{
+				id: "telemetry_out",
+				name: "Build Telemetry",
+				note: "Emits diff stats, verification gates, and canary heartbeat status.",
+				contract: "data_stream",
+				via: ["sse", "https"],
+			},
+		],
+		defaultConfig: {
+			canMutateGraph: false,
+			allowExternalTools: false,
 		},
 	},
 };

@@ -86,7 +86,12 @@ function makeSpecialOption(kind: SpecialNodeKind): RingNodeOption {
 			kind: "special",
 			specialKind: kind,
 			componentId: spec.fallbackComponentId,
-			agentPresetId: kind === "os-architect" ? "biscuit" : undefined,
+			agentPresetId:
+				kind === "os-architect"
+					? "biscuit"
+					: kind === "coding-agent"
+						? "sparky"
+						: undefined,
 			label: spec.name,
 		},
 		name: spec.name,
@@ -95,7 +100,12 @@ function makeSpecialOption(kind: SpecialNodeKind): RingNodeOption {
 		catId: "ai",
 		componentId: spec.fallbackComponentId,
 		specialKind: kind,
-		agentPresetId: kind === "os-architect" ? "biscuit" : undefined,
+		agentPresetId:
+			kind === "os-architect"
+				? "biscuit"
+				: kind === "coding-agent"
+					? "sparky"
+					: undefined,
 		inCount: spec.inputs.length,
 		outCount: spec.outputs.length,
 		protocolNames: [...protoSet]
@@ -136,6 +146,7 @@ function buildCatalogTiers(): RingCategoryTier[] {
 			makeSpecialOption("local-llm-provider"),
 			makeSpecialOption("local-agent-bridge"),
 			makeSpecialOption("os-architect"),
+			makeSpecialOption("coding-agent"),
 		],
 	};
 

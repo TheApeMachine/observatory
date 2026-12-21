@@ -45,6 +45,7 @@ process.on("SIGINT", () => shutdown(0));
 process.on("SIGTERM", () => shutdown(0));
 
 const startVoice = process.env.OBSERVATORY_NO_VOICE !== "1";
+const startCoding = process.env.OBSERVATORY_NO_CODING !== "1";
 const startRelay = process.env.OBSERVATORY_NO_RELAY !== "1";
 
 if (startVoice) {
@@ -52,6 +53,15 @@ if (startVoice) {
 	if (existsSync(sidecar)) {
 		startProc("voice-sidecar", "bash", [sidecar], {
 			VOICE_PORT: process.env.VOICE_PORT ?? "8765",
+		});
+	}
+}
+
+if (startCoding) {
+	const codingSidecar = join(ROOT, "coding-sidecar", "start.sh");
+	if (existsSync(codingSidecar)) {
+		startProc("coding-sidecar", "bash", [codingSidecar], {
+			CODING_PORT: process.env.CODING_PORT ?? "8766",
 		});
 	}
 }

@@ -6,6 +6,7 @@
     "dev": "node scripts/dev-all.mjs",
     "dev:web": "vite dev --port 3000",
     "dev:voice": "bash voice-sidecar/start.sh",
+    "dev:coding": "bash coding-sidecar/start.sh",
     "dev:relay": "node glasses/relay/server.mjs",
     "generate-routes": "vite build",
     "build": "vite build",

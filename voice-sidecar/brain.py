@@ -320,8 +320,11 @@ def parse_and_gate_observer_json(
         rationale = str(act.get("rationale", "")).strip()
         if not title or not goal:
             continue
-        # Never auto-delete or send external webhooks implicitly
+        # Never auto-delete or send external webhooks implicitly;
+        # implicit Tier-3 self_evolution defaults to propose_naturally!
         if re.search(r"\b(delete|remove|drop|destroy|wipe|webhook|post to)\b", goal.lower()):
+            autonomy = "propose_naturally"
+        if kind == "self_evolution":
             autonomy = "propose_naturally"
         sig = f"{kind}:{title}"
         if deduper.is_duplicate(sig, now) or deduper.is_duplicate(goal[:80], now):
@@ -434,6 +437,20 @@ class CollaborativeBrain:
             )
         if ctx.get("governanceMode"):
             lines.append(f"Governance: {ctx['governanceMode']}")
+        forge = ctx.get("forgeMissions") or []
+        if forge:
+            lines.append(
+                "Forge missions: "
+                + "; ".join(f"{m.get('title')} [{m.get('tier')}/{m.get('phase')}]" for m in forge[:4])
+            )
+        mtools = ctx.get("managedTools") or []
+        if mtools:
+            lines.append(
+                "Self-built MCP tools: "
+                + "; ".join(f"{t.get('slug')} ({t.get('status')})" for t in mtools[:6])
+            )
+        if ctx.get("lastRollbackPoint"):
+            lines.append(f"Last known-good git tag: {ctx['lastRollbackPoint']}")
         if ctx.get("selectedNode"):
             lines.append(f"Selected: {ctx['selectedNode']}")
         if self.recent_events:

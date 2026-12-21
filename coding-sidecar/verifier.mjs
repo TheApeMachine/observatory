@@ -1,0 +1,517 @@
+import { existsSync, readFileSync, symlinkSync, unlinkSync } from "node:fs";
+import path from "node:path";
+import {
+	killProcessGroup,
+	runCommandBounded,
+	spawnManaged,
+} from "./guard.mjs";
+
+export function slugify(text, max = 28) {
+	return (
+		String(text || "mission")
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, "-")
+			.replace(/^-+|-+$/g, "")
+			.slice(0, max) || "mission"
+	);
+}
+
+async function waitForHttpOk(url, timeoutMs = 12_000) {
+	const deadline = Date.now() + timeoutMs;
+	let lastErr = "";
+	while (Date.now() < deadline) {
+		try {
+			const res = await fetch(url, { signal: AbortSignal.timeout(1500) });
+			if (res.status >= 200 && res.status < 300) {
+				const text = await res.text().catch(() => "");
+				return { ok: true, status: res.status, body: text };
+			}
+			lastErr = `HTTP ${res.status}`;
+		} catch (err) {
+			lastErr = err instanceof Error ? err.message : String(err);
+		}
+		await new Promise((r) => setTimeout(r, 250));
+	}
+	return { ok: false, error: lastErr || "Timed out waiting for HTTP 200" };
+}
+
+export async function probeMcpTools(mcpUrl, smokeToolName, smokeToolArgs) {
+	const listRes = await fetch(mcpUrl, {
+		method: "POST",
+		headers: {
+			"Content-Type": "application/json",
+			Accept: "application/json, text/event-stream",
+		},
+		body: JSON.stringify({
+			jsonrpc: "2.0",
+			id: 1,
+			method: "tools/list",
+			params: {},
+		}),
+		signal: AbortSignal.timeout(5000),
+	});
+	if (!listRes.ok) {
+		return { ok: false, error: `MCP tools/list HTTP ${listRes.status}` };
+	}
+	const listJson = await listRes.json();
+	const tools = listJson?.result?.tools;
+	if (!Array.isArray(tools) || tools.length === 0) {
+		return { ok: false, error: "MCP server returned 0 tools from tools/list" };
+	}
+	for (const t of tools) {
+		if (
+			!t ||
+			typeof t.name !== "string" ||
+			!t.name.trim() ||
+			typeof t.description !== "string" ||
+			!t.inputSchema ||
+			typeof t.inputSchema !== "object"
+		) {
+			return {
+				ok: false,
+				error: `Invalid MCP tool schema: ${JSON.stringify(t).slice(0, 180)}`,
+			};
+		}
+	}
+	if (smokeToolName) {
+		const callRes = await fetch(mcpUrl, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 2,
+				method: "tools/call",
+				params: { name: smokeToolName, arguments: smokeToolArgs ?? {} },
+			}),
+			signal: AbortSignal.timeout(5000),
+		});
+		if (!callRes.ok) {
+			return { ok: false, error: `Smoke tools/call HTTP ${callRes.status}` };
+		}
+		const callJson = await callRes.json();
+		if (callJson?.error || callJson?.result?.isError) {
+			return {
+				ok: false,
+				error: `Smoke tools/call failed: ${JSON.stringify(callJson).slice(0, 220)}`,
+			};
+		}
+	}
+	return { ok: true, tools };
+}
+
+export async function verifyTier1Artifact({
+	rootDir,
+	args,
+	portAllocator,
+	signal,
+	onLog,
+}) {
+	if (args.testCommand) {
+		onLog?.(`Tier1 test: ${args.testCommand}`);
+		const t = await runCommandBounded(args.testCommand, {
+			cwd: rootDir,
+			timeoutMs: 60_000,
+			signal,
+		});
+		if (t.exitCode !== 0) {
+			return {
+				ok: false,
+				error: `Artifact test failed (exit ${t.exitCode}):\n${t.stdout}\n${t.stderr}`.trim(),
+			};
+		}
+	}
+	if (args.startCommand) {
+		const port = await portAllocator.allocate(3300, 3399);
+		const proc = spawnManaged("bash", ["-lc", args.startCommand], {
+			cwd: rootDir,
+			env: { PORT: String(port) },
+		});
+		const healthUrl = String(args.healthUrl || `http://127.0.0.1:${port}/`).replace(
+			/\$PORT|\$\{PORT\}/g,
+			String(port),
+		);
+		onLog?.(`Tier1 preview probe: ${healthUrl}`);
+		const probe = await waitForHttpOk(healthUrl, 10_000);
+		if (!probe.ok) {
+			await killProcessGroup(proc, 1000);
+			portAllocator.release(port);
+			return { ok: false, error: `Artifact health probe failed: ${probe.error}` };
+		}
+		return {
+			ok: true,
+			previewUrl: `http://127.0.0.1:${port}/`,
+			port,
+			proc,
+			stages: { test: true, preview: true },
+		};
+	}
+	return { ok: true, stages: { test: Boolean(args.testCommand) } };
+}
+
+export async function verifyTier2McpTool({
+	rootDir,
+	args,
+	portAllocator,
+	signal,
+	onLog,
+}) {
+	if (args.testCommand) {
+		onLog?.(`Tier2 test: ${args.testCommand}`);
+		const t = await runCommandBounded(args.testCommand, {
+			cwd: rootDir,
+			timeoutMs: 60_000,
+			signal,
+		});
+		if (t.exitCode !== 0) {
+			return {
+				ok: false,
+				error: `MCP unit test failed (exit ${t.exitCode}):\n${t.stdout}\n${t.stderr}`.trim(),
+			};
+		}
+	}
+	const startCmd = String(args.startCommand || "node server.mjs");
+	const port = await portAllocator.allocate(3200, 3299);
+	const proc = spawnManaged("bash", ["-lc", startCmd], {
+		cwd: rootDir,
+		env: { PORT: String(port) },
+	});
+	const healthUrl = `http://127.0.0.1:${port}/health`;
+	const mcpUrl = `http://127.0.0.1:${port}/mcp`;
+	onLog?.(`Tier2 launching MCP on :${port}`);
+
+	// Wait for port to answer either /health or /mcp
+	const h = await waitForHttpOk(healthUrl, 8000);
+	if (!h.ok) {
+		await new Promise((r) => setTimeout(r, 400));
+	}
+	let probe;
+	try {
+		probe = await probeMcpTools(mcpUrl, args.smokeToolName, args.smokeToolArgs);
+	} catch (err) {
+		probe = { ok: false, error: err instanceof Error ? err.message : String(err) };
+	}
+	if (!probe.ok) {
+		await killProcessGroup(proc, 1000);
+		portAllocator.release(port);
+		return { ok: false, error: `MCP verification failed: ${probe.error}` };
+	}
+	return {
+		ok: true,
+		port,
+		mcpUrl,
+		startCommand: startCmd,
+		tools: probe.tools,
+		proc,
+		stages: { test: true, mcpList: true },
+	};
+}
+
+export async function isMainCheckoutClean(repoRoot) {
+	const res = await runCommandBounded("git status --porcelain", {
+		cwd: repoRoot,
+		timeoutMs: 10_000,
+	});
+	const dirtyLines = String(res.stdout || "")
+		.split("\n")
+		.map((l) => l.trim())
+		.filter(Boolean)
+		.filter((line) => {
+			const filePart = line.slice(3).trim();
+			return (
+				!filePart.startsWith(".observatory-worktrees") &&
+				!filePart.startsWith("workspace/") &&
+				filePart !== "workspace" &&
+				filePart !== ".observatory-coding-state.json" &&
+				!filePart.startsWith(".observatory/")
+			);
+		});
+	return { clean: dirtyLines.length === 0, dirtyLines };
+}
+
+export async function createSelfEvolutionWorktree(repoRoot, missionId, title) {
+	const slug = slugify(title, 22);
+	const branch = `evo/${missionId}-${slug}`;
+	const wtRel = path.join(".observatory-worktrees", `evo-${missionId}`);
+	const wtDir = path.join(repoRoot, wtRel);
+
+	const res = await runCommandBounded(
+		`git worktree add "${wtDir}" -b "${branch}" HEAD`,
+		{ cwd: repoRoot, timeoutMs: 20_000 },
+	);
+	if (res.exitCode !== 0) {
+		throw new Error(`git worktree add failed: ${res.stderr || res.stdout}`);
+	}
+
+	// Symlink heavy deps for instant tsc/vite/python checks
+	for (const dep of ["node_modules", path.join("voice-sidecar", ".venv")]) {
+		const src = path.join(repoRoot, dep);
+		const dst = path.join(wtDir, dep);
+		if (existsSync(src) && !existsSync(dst)) {
+			try {
+				symlinkSync(src, dst, "dir");
+			} catch {
+				// ignore if parent missing
+			}
+		}
+	}
+	return { wtDir, branch };
+}
+
+export async function removeWorktreeCleanly(repoRoot, wtDir) {
+	if (!wtDir || !existsSync(wtDir)) return;
+	for (const dep of ["node_modules", path.join("voice-sidecar", ".venv")]) {
+		const dst = path.join(wtDir, dep);
+		try {
+			if (existsSync(dst)) unlinkSync(dst);
+		} catch {
+			// ignore non-symlink or already removed
+		}
+	}
+	await runCommandBounded(`git worktree remove --force "${wtDir}"`, {
+		cwd: repoRoot,
+		timeoutMs: 20_000,
+	});
+}
+
+export async function rollbackGitToRef(repoRoot, preMergeRef, failedMissionId) {
+	if (failedMissionId) {
+		await runCommandBounded(`git tag -f "obs-failed-${failedMissionId}" HEAD`, {
+			cwd: repoRoot,
+			timeoutMs: 10_000,
+		});
+	}
+	const reset = await runCommandBounded(`git reset --hard "${preMergeRef}"`, {
+		cwd: repoRoot,
+		timeoutMs: 15_000,
+	});
+	// Clean ONLY newly created untracked files inside safe source roots
+	await runCommandBounded(
+		"git clean -fd -- src glasses public voice-sidecar",
+		{ cwd: repoRoot, timeoutMs: 10_000 },
+	);
+	return { ok: reset.exitCode === 0, error: reset.stderr || reset.stdout };
+}
+
+export async function listGitRollbackPoints(repoRoot) {
+	const res = await runCommandBounded(
+		'git for-each-ref --sort=-creatordate --format="%(refname:short)|%(objectname:short)|%(creatordate:iso-strict)|%(contents:subject)" refs/tags/obs-good-*',
+		{ cwd: repoRoot, timeoutMs: 10_000 },
+	);
+	if (res.exitCode !== 0 || !res.stdout) return [];
+	return res.stdout
+		.split("\n")
+		.filter(Boolean)
+		.map((line) => {
+			const [ref, commitHash, createdAt, subject] = line.split("|");
+			return { ref, commitHash, createdAt, title: subject || ref };
+		});
+}
+
+export async function verifyAndPromoteTier3({
+	repoRoot,
+	wtDir,
+	branch,
+	mission,
+	args,
+	portAllocator,
+	signal,
+	onStage,
+	onLog,
+	customGates,
+}) {
+	const stages = {
+		static: "pending",
+		tests: "pending",
+		shadow: "pending",
+		canary: "pending",
+	};
+
+	// Stage 1: Static Integrity (tsc + optional lint + build)
+	onStage?.("static", "running");
+	if (customGates?.staticCheck) {
+		const r = await customGates.staticCheck(wtDir);
+		if (!r.ok) {
+			stages.static = "failed";
+			return { ok: false, stages, error: `Stage 1 (Static) failed:\n${r.error}` };
+		}
+	} else {
+		const hasPkg = existsSync(path.join(wtDir, "package.json"));
+		if (hasPkg) {
+			onLog?.("Stage 1/4: Static integrity (tsc --noEmit + build)");
+			const tsc = await runCommandBounded("npx tsc --noEmit", {
+				cwd: wtDir,
+				timeoutMs: 90_000,
+				signal,
+			});
+			if (tsc.exitCode !== 0) {
+				stages.static = "failed";
+				return {
+					ok: false,
+					stages,
+					error: `Stage 1 (TypeScript) failed:\n${tsc.stdout}\n${tsc.stderr}`.trim(),
+				};
+			}
+			const pkg = JSON.parse(readFileSync(path.join(wtDir, "package.json"), "utf8"));
+			if (pkg?.scripts?.build) {
+				const bld = await runCommandBounded("npm run build", {
+					cwd: wtDir,
+					timeoutMs: 120_000,
+					signal,
+				});
+				if (bld.exitCode !== 0) {
+					stages.static = "failed";
+					return {
+						ok: false,
+						stages,
+						error: `Stage 1 (Build) failed:\n${bld.stdout}\n${bld.stderr}`.trim(),
+					};
+				}
+			}
+		}
+	}
+	stages.static = "passed";
+	onStage?.("static", "passed");
+
+	// Stage 2: Automated Tests
+	onStage?.("tests", "running");
+	if (customGates?.testCheck) {
+		const r = await customGates.testCheck(wtDir);
+		if (!r.ok) {
+			stages.tests = "failed";
+			return { ok: false, stages, error: `Stage 2 (Tests) failed:\n${r.error}` };
+		}
+	} else if (args.testCommand) {
+		onLog?.(`Stage 2/4: Tests (${args.testCommand})`);
+		const t = await runCommandBounded(args.testCommand, {
+			cwd: wtDir,
+			timeoutMs: 90_000,
+			signal,
+		});
+		if (t.exitCode !== 0) {
+			stages.tests = "failed";
+			return {
+				ok: false,
+				stages,
+				error: `Stage 2 (Tests) failed:\n${t.stdout}\n${t.stderr}`.trim(),
+			};
+		}
+	}
+	stages.tests = "passed";
+	onStage?.("tests", "passed");
+
+	// Stage 3: Shadow Runtime Boot & Health Probe
+	onStage?.("shadow", "running");
+	if (customGates?.shadowCheck) {
+		const r = await customGates.shadowCheck(wtDir);
+		if (!r.ok) {
+			stages.shadow = "failed";
+			return { ok: false, stages, error: `Stage 3 (Shadow) failed:\n${r.error}` };
+		}
+	} else if (existsSync(path.join(wtDir, ".output", "server", "index.mjs"))) {
+		const port = await portAllocator.allocate(4173, 4189);
+		onLog?.(`Stage 3/4: Shadow boot on :${port}`);
+		const proc = spawnManaged("node", [".output/server/index.mjs"], {
+			cwd: wtDir,
+			env: { PORT: String(port), HOST: "127.0.0.1" },
+		});
+		const probe = await waitForHttpOk(`http://127.0.0.1:${port}/`, 10_000);
+		await killProcessGroup(proc, 1200);
+		portAllocator.release(port);
+		if (!probe.ok || !String(probe.body || "").includes("<")) {
+			stages.shadow = "failed";
+			return {
+				ok: false,
+				stages,
+				error: `Stage 3 (Shadow Boot) failed: ${probe.error || "Invalid HTML response"}`,
+			};
+		}
+	}
+	stages.shadow = "passed";
+	onStage?.("shadow", "passed");
+
+	// Commit verified changes on isolated branch
+	await runCommandBounded("git add -A -- . ':!node_modules' ':!voice-sidecar/.venv'", {
+		cwd: wtDir,
+		timeoutMs: 15_000,
+	});
+	const diffCheck = await runCommandBounded("git diff --cached --stat", {
+		cwd: wtDir,
+		timeoutMs: 10_000,
+	});
+	if (!diffCheck.stdout) {
+		return { ok: false, stages, error: "No changes produced inside worktree." };
+	}
+	const commitRes = await runCommandBounded(
+		`git commit -m "[forge-evo] ${mission.title.replace(/"/g, "'")}"`,
+		{ cwd: wtDir, timeoutMs: 15_000 },
+	);
+	if (commitRes.exitCode !== 0) {
+		return {
+			ok: false,
+			stages,
+			error: `Worktree commit failed: ${commitRes.stderr || commitRes.stdout}`,
+		};
+	}
+
+	// Stage 4: Clean-tree guard + Rollback tag + Autonomous merge
+	const cleanliness = await isMainCheckoutClean(repoRoot);
+	if (!cleanliness.clean) {
+		onLog?.(
+			`Main checkout has uncommitted edits (${cleanliness.dirtyLines.length} files); keeping branch ${branch} intact.`,
+		);
+		return {
+			ok: false,
+			terminal: true,
+			awaitingCleanTree: true,
+			branch,
+			stages,
+			error: `Main checkout is dirty (${cleanliness.dirtyLines.slice(0, 3).join(", ")}). Verified branch '${branch}' preserved.`,
+		};
+	}
+
+	const headRes = await runCommandBounded("git rev-parse --short HEAD", {
+		cwd: repoRoot,
+		timeoutMs: 8000,
+	});
+	const preMergeHash = headRes.stdout.trim();
+	const ts = new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
+	const preMergeRef = `obs-good-${ts}-${preMergeHash}`;
+
+	await runCommandBounded(`git tag "${preMergeRef}" HEAD`, {
+		cwd: repoRoot,
+		timeoutMs: 8000,
+	});
+	await runCommandBounded(
+		`git update-ref refs/observatory/last-known-good HEAD`,
+		{ cwd: repoRoot, timeoutMs: 8000 },
+	);
+
+	const mergeRes = await runCommandBounded(
+		`git merge --no-ff "${branch}" -m "[forge-evo] ${mission.title.replace(/"/g, "'")}"`,
+		{ cwd: repoRoot, timeoutMs: 20_000 },
+	);
+	if (mergeRes.exitCode !== 0) {
+		await runCommandBounded("git merge --abort", { cwd: repoRoot, timeoutMs: 8000 });
+		return {
+			ok: false,
+			stages,
+			error: `Merge conflict into main checkout:\n${mergeRes.stderr || mergeRes.stdout}`,
+		};
+	}
+
+	const mergedHashRes = await runCommandBounded("git rev-parse --short HEAD", {
+		cwd: repoRoot,
+		timeoutMs: 8000,
+	});
+	const commitHash = mergedHashRes.stdout.trim();
+	await removeWorktreeCleanly(repoRoot, wtDir);
+	stages.canary = "pending";
+	return {
+		ok: true,
+		stages,
+		commitHash,
+		preMergeRef,
+		preMergeHash,
+		branch,
+	};
+}

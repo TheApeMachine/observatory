@@ -114,6 +114,13 @@ import {
 	type PublisherHudStatus,
 	startGlassesPublisher,
 } from "../../glasses/relay/publisher";
+import {
+	type CodingMissionSummary,
+	type GitRollbackPoint,
+	type ManagedMcpToolInfo,
+	type McpToolDescriptor,
+} from "../lib/graph-ir";
+import { CodingBridge } from "../services/codingBridge";
 import { type SidecarMode, VoiceBridge } from "../services/voiceBridge";
 import {
 	type DiscoveredProvider,
@@ -343,6 +350,10 @@ function ObservatoryHome() {
 	});
 	const [speakingNodeId, setSpeakingNodeId] = createSignal<string | null>(null);
 	const [duplexSpeaking, setDuplexSpeaking] = createSignal(false);
+	const [codingMissions, setCodingMissions] = createSignal<CodingMissionSummary[]>([]);
+	const [managedMcpTools, setManagedMcpTools] = createSignal<ManagedMcpToolInfo[]>([]);
+	const [rollbackPoints, setRollbackPoints] = createSignal<GitRollbackPoint[]>([]);
+	let canaryBootErrors = 0;
 	const [voiceSidecarMode, setVoiceSidecarMode] =
 		createSignal<SidecarMode>("disconnected");
 	const [g2HudStatus, setG2HudStatus] = createSignal<PublisherHudStatus | null>(
@@ -418,6 +429,7 @@ function ObservatoryHome() {
 	const voiceEngine = new ObservatoryVoiceEngine();
 	const audioMixer = new ObservatoryAudioMixer();
 	const voiceBridge = new VoiceBridge(audioMixer);
+	const codingBridge = new CodingBridge();
 	const soundEngine = new ObservatorySoundEngine();
 
 	const reflectG2Hud = (tag: "VOX" | "ARCH", text: string, ttlMs = 6000) => {
@@ -1684,6 +1696,13 @@ function ObservatoryHome() {
 			providerKind: llm.config.providerKind,
 			apiSchema: llm.config.apiSchema,
 		});
+		void codingBridge.syncLlmConfig({
+			baseUrl,
+			model,
+			apiKey: llm.config.apiKey,
+			providerKind: llm.config.providerKind,
+			apiSchema: llm.config.apiSchema,
+		});
 	});
 
 	// Debounced (~800ms) sanitized workspace context push to Master Core voice brain (never secrets)
@@ -1730,6 +1749,18 @@ function ObservatoryHome() {
 					value: m.value,
 					category: m.category,
 				})),
+				forgeMissions: codingMissions().slice(0, 4).map((m) => ({
+					id: m.id,
+					tier: m.tier,
+					title: m.title,
+					phase: m.phase,
+				})),
+				managedTools: managedMcpTools().map((t) => ({
+					slug: t.slug,
+					mcpUrl: t.mcpUrl,
+					status: t.status,
+				})),
+				lastRollbackPoint: rollbackPoints()[0]?.ref ?? null,
 				selectedNode: sel,
 				governanceMode: gov,
 			});
@@ -2129,6 +2160,192 @@ function ObservatoryHome() {
 			},
 		});
 		voiceBridge.connect();
+
+		// Canary heartbeat check (runs on BOTH fresh page onMount AND SSE self_evolution_merged!)
+		const runCanaryHeartbeatCheck = async (explicit?: {
+			commitHash: string;
+		}) => {
+			const pending = explicit ?? (await codingBridge.getPendingCanary());
+			if (!pending) return;
+			const startErrs = canaryBootErrors;
+			window.setTimeout(() => {
+				const canvas = document.querySelector("canvas");
+				const hasErr = canaryBootErrors > startErrs;
+				const ok = Boolean(canvas) && !hasErr;
+				const errMsg = !canvas
+					? "WebGL canvas missing after reload"
+					: hasErr
+						? "Uncaught runtime error detected during canary window"
+						: undefined;
+				void codingBridge.sendCanaryHeartbeat(pending.commitHash, ok, errMsg);
+			}, 2000);
+		};
+
+		const findOpenGrid = (): [number, number] => {
+			const used = new Set(nodes().map((n) => `${n.grid[0]},${n.grid[1]}`));
+			for (let r = 1; r <= 8; r++) {
+				for (let x = -r; x <= r; x++) {
+					for (let z = -r; z <= r; z++) {
+						if (!used.has(`${x},${z}`)) return [x, z];
+					}
+				}
+			}
+			return [0, 3];
+		};
+
+		const refreshForgeState = async () => {
+			const [ms, ts, rps] = await Promise.all([
+				codingBridge.listMissions(),
+				codingBridge.listManagedTools(),
+				codingBridge.listRollbackPoints(),
+			]);
+			if (ms.length > 0) setCodingMissions(ms);
+			if (ts.length > 0) setManagedMcpTools(ts);
+			if (rps.length > 0) setRollbackPoints(rps);
+		};
+
+		codingBridge.setCallbacks({
+			onConnectionChange: (connected) => {
+				if (connected) {
+					void refreshForgeState();
+					void runCanaryHeartbeatCheck();
+				}
+			},
+			onMissionUpdate: (m) => {
+				setCodingMissions((prev) => [m, ...prev.filter((x) => x.id !== m.id)].slice(0, 40));
+				const forgeNode = nodes().find((n) => n.specialKind === "coding-agent");
+				if (forgeNode) {
+					const status =
+						m.phase === "coding"
+							? "thinking"
+							: m.phase === "verifying" || m.phase === "awaiting_canary"
+								? "tool_calling"
+								: m.phase === "failed" || m.phase === "rolled_back"
+									? "error"
+									: "idle";
+					const ds = m.diffStats
+						? ` · +${m.diffStats.added} -${m.diffStats.removed}`
+						: "";
+					setNodeStatus(
+						forgeNode.id,
+						status,
+						`${m.phase.replaceAll("_", " ").toUpperCase()}${ds} · ${m.title.slice(0, 26)}`,
+					);
+				}
+			},
+			onMissionLog: (missionId, line) => {
+				setCodingMissions((prev) =>
+					prev.map((m) =>
+						m.id === missionId
+							? { ...m, logs: [...m.logs.slice(-60), line] }
+							: m,
+					),
+				);
+			},
+			onMcpToolReady: (ev) => {
+				void refreshForgeState();
+				const existing = nodes().find((n) => n.config.mcpUrl === ev.mcpUrl);
+				if (!existing) {
+					const nodeId = `mcp-${ev.slug}`;
+					const grid = findOpenGrid();
+					const schemas: McpToolDescriptor[] = (ev.tools ?? []).map((t) => ({
+						name: t.name,
+						description: t.description,
+						inputSchemaJson: t.inputSchema
+							? JSON.stringify(t.inputSchema)
+							: undefined,
+					}));
+					const bridgeNode: GraphNode = {
+						id: nodeId,
+						componentId: "tool-server",
+						specialKind: "local-agent-bridge",
+						label: ev.label,
+						category: "Local AI & OS Control",
+						grid,
+						turn: 0,
+						typeIndex: 0,
+						stateIndex: 0,
+						region: { label: "Local", lng: 0, lat: 0 },
+						config: {
+							...SPECIAL_NODES["local-agent-bridge"].defaultConfig,
+							mcpUrl: ev.mcpUrl,
+							discoveredTools: schemas.map((s) => s.name),
+							discoveredToolSchemas: schemas,
+						},
+						runtimeState: {
+							status: "streaming",
+							metrics: { entityCount: schemas.length },
+							lastEvent: `${schemas.length} MCP tool(s) live`,
+							lastUpdatedAt: Date.now(),
+						},
+					};
+					setNodes((prev) => [...prev, bridgeNode]);
+					const biscuit = nodes().find((n) => n.specialKind === "os-architect");
+					const newEdges: GraphEdge[] = [];
+					if (biscuit) {
+						newEdges.push({
+							id: `edge-${nodeId}-${biscuit.id}`,
+							fromNode: nodeId,
+							fromPort: 0,
+							toNode: biscuit.id,
+							toPort: 2,
+							protocol: "mcp",
+							contract: "tool_mcp",
+						});
+					}
+					if (ev.autoConnectToNodeId && ev.autoConnectToNodeId !== biscuit?.id) {
+						newEdges.push({
+							id: `edge-${nodeId}-${ev.autoConnectToNodeId}`,
+							fromNode: nodeId,
+							fromPort: 0,
+							toNode: ev.autoConnectToNodeId,
+							toPort: 0,
+							protocol: "mcp",
+							contract: "tool_mcp",
+						});
+					}
+					if (newEdges.length > 0) {
+						setEdges((prev) => [...prev, ...newEdges]);
+					}
+					soundEngine.playSpawn();
+					soundEngine.playConnect();
+					logWhisper(`⚒ Hot-mounted MCP tool "${ev.label}" (${ev.mcpUrl})`);
+					upsertMemories([
+						{
+							id: `mem-mcp-${Date.now()}`,
+							key: `mcp_tool_${ev.slug}`,
+							value: `${ev.label} live at ${ev.mcpUrl} (${schemas.map((s) => s.name).join(", ")})`,
+							category: "fact",
+							sourceAgent: "Forge",
+							updatedAt: Date.now(),
+						},
+					]);
+					voiceBridge.sendOsEvent({
+						kind: "task_complete",
+						summary: `Forge mounted new MCP tool ${ev.label}`,
+						nodeId,
+					});
+				}
+			},
+			onSelfEvolutionMerged: (ev) => {
+				logWhisper(`🧬 Self-evolution merged (${ev.commitHash}): ${ev.title} — canary active`);
+				void runCanaryHeartbeatCheck({ commitHash: ev.commitHash });
+			},
+			onSelfEvolutionRolledBack: (ev) => {
+				logWhisper(`↩ Auto-rolled back to ${ev.ref} (${ev.reason})`);
+				soundEngine.playAlert();
+				void refreshForgeState();
+				voiceBridge.sendOsEvent({
+					kind: "self_heal",
+					summary: `Rolled back self-edit to ${ev.ref} because ${ev.reason}`,
+				});
+			},
+			onAwaitingCleanTree: (ev) => {
+				logWhisper(`⏸ Tier 3 paused on dirty tree — branch ${ev.branch} preserved`);
+			},
+		});
+		codingBridge.connect();
+		void runCanaryHeartbeatCheck();
 		const timer = window.setInterval(() => void tickStreams(), 1300);
 		const ambientTicker = window.setInterval(() => {
 			if (intelFeed().length > 1) {
@@ -2139,6 +2356,7 @@ function ObservatoryHome() {
 		// Capture uncaught browser runtime exceptions & rejected promises into OS Kernel Diagnostics
 		const onWinError = (ev: ErrorEvent) => {
 			if (!ev.message) return;
+			canaryBootErrors++;
 			recordRuntimeError({
 				id: `rt-err-${Date.now()}`,
 				source: "runtime",
@@ -2151,6 +2369,7 @@ function ObservatoryHome() {
 			syncDiagnosticsNow();
 		};
 		const onUnhandledRejection = (ev: PromiseRejectionEvent) => {
+			canaryBootErrors++;
 			const msg =
 				ev.reason instanceof Error
 					? ev.reason.message
@@ -2257,6 +2476,7 @@ function ObservatoryHome() {
 			window.removeEventListener("error", onWinError);
 			window.removeEventListener("unhandledrejection", onUnhandledRejection);
 			voiceBridge.dispose();
+			codingBridge.dispose();
 			audioMixer.dispose();
 			voiceEngine.dispose();
 			soundEngine.dispose();
@@ -3391,6 +3611,8 @@ function ObservatoryHome() {
 								setPopover(null);
 								enqueueSelfHealIncident(inc, true);
 							}}
+							codingMissions={codingMissions()}
+							onCancelCodingMission={(id) => void codingBridge.cancelMission(id)}
 							onClose={() => setPopover(null)}
 						/>
 					)}
@@ -3647,6 +3869,30 @@ function ObservatoryHome() {
 						onExportBlueprint={handleExportBlueprint}
 						onImportBlueprint={handleImportBlueprint}
 						onApplyBlueprintPattern={handleApplyBlueprintPattern}
+						codingMissions={codingMissions()}
+						managedTools={managedMcpTools()}
+						rollbackPoints={rollbackPoints()}
+						onDeployForgeFix={(inc) => {
+							void codingBridge.deployMission({
+								tier: "self_evolution",
+								title: `Fix ${inc.title}`,
+								specification: `${inc.message}\nHint: ${inc.hint}`,
+								userInitiated: true,
+							});
+							logWhisper(`⚒ Deployed Forge Tier 3 fix for "${inc.title}"`);
+						}}
+						onCancelCodingMission={(id) => void codingBridge.cancelMission(id)}
+						onRestartMcpTool={(id) => void codingBridge.restartTool(id)}
+						onStopMcpTool={(id) => void codingBridge.stopTool(id)}
+						onRollbackGit={(ref) => {
+							void codingBridge.rollback(ref).then((r) => {
+								logWhisper(
+									r.ok
+										? `↩ Rolled back git to ${r.ref}`
+										: `Rollback failed: ${r.error}`,
+								);
+							});
+						}}
 						onClose={() => setTaskDeckOpen(false)}
 					/>
 				</Show>

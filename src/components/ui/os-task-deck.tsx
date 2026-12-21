@@ -1,6 +1,9 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { KOKORO_ROLE_PRESETS } from "../../lib/audio-mixer";
 import type {
+	CodingMissionSummary,
+	GitRollbackPoint,
+	ManagedMcpToolInfo,
 	OsIncident,
 	OsMemoryEntry,
 	OsTask,
@@ -54,6 +57,14 @@ interface OsTaskDeckProps {
 	onExportBlueprint: () => void;
 	onImportBlueprint: (rawJson: string) => void;
 	onApplyBlueprintPattern: (patternId: string) => void;
+	codingMissions?: CodingMissionSummary[];
+	managedTools?: ManagedMcpToolInfo[];
+	rollbackPoints?: GitRollbackPoint[];
+	onDeployForgeFix?: (inc: OsIncident) => void;
+	onCancelCodingMission?: (id: string) => void;
+	onRestartMcpTool?: (id: string) => void;
+	onStopMcpTool?: (id: string) => void;
+	onRollbackGit?: (ref?: string) => void;
 	onClose: () => void;
 }
 
@@ -261,6 +272,17 @@ export const OsTaskDeck = (props: OsTaskDeckProps) => {
 												>
 													🔧 Diagnose & Fix
 												</Control.Button>
+												<Show
+													when={
+														inc.source === "runtime" && props.onDeployForgeFix
+													}
+												>
+													<Control.Button
+														onClick={() => props.onDeployForgeFix?.(inc)}
+													>
+														⚡ Forge Code Fix
+													</Control.Button>
+												</Show>
 												<Show when={inc.nodeId}>
 													{(nid) => (
 														<Control.Button
@@ -317,6 +339,119 @@ export const OsTaskDeck = (props: OsTaskDeckProps) => {
 							</ul>
 						</div>
 					</Show>
+
+					{/* Forge Coding Missions, Hot-Mounted MCP Tools & Git Rollback Points */}
+					<div class="os-deck-section">
+						<Typography.Eyebrow>
+							Forge Missions ({(props.codingMissions ?? []).length}) · Self-Built Tools ({(props.managedTools ?? []).length})
+						</Typography.Eyebrow>
+						<Show when={(props.codingMissions ?? []).length > 0}>
+							<ul class="os-task-list">
+								<For each={(props.codingMissions ?? []).slice(0, 6)}>
+									{(m) => (
+										<li class="os-task-row">
+											<div class="os-task-row__head">
+												<Status.Dot
+													level={
+														m.phase === "completed"
+															? "ok"
+															: m.phase === "failed" ||
+																  m.phase === "rolled_back"
+																? "crit"
+																: "busy"
+													}
+												/>
+												<span class="os-task-row__title">{m.title}</span>
+												<span class="os-task-row__tag">
+													{m.tier.toUpperCase()} · {m.phase.toUpperCase()}
+												</span>
+											</div>
+											<Show when={m.summary || m.error}>
+												<p class="os-task-row__summary">
+													{m.error ?? m.summary}
+												</p>
+											</Show>
+											<Show
+												when={
+													(m.phase === "coding" || m.phase === "verifying") &&
+													props.onCancelCodingMission
+												}
+											>
+												<div class="os-intel-card__actions">
+													<Control.Button
+														variant="ghost"
+														onClick={() =>
+															props.onCancelCodingMission?.(m.id)
+														}
+													>
+														Cancel
+													</Control.Button>
+												</div>
+											</Show>
+										</li>
+									)}
+								</For>
+							</ul>
+						</Show>
+
+						<Show when={(props.managedTools ?? []).length > 0}>
+							<ul class="os-task-list">
+								<For each={props.managedTools ?? []}>
+									{(tool) => (
+										<li class="os-task-row">
+											<div class="os-task-row__head">
+												<Status.Dot
+													level={tool.status === "running" ? "ok" : "warn"}
+												/>
+												<span class="os-task-row__title">{tool.label}</span>
+												<span class="os-task-row__tag">
+													MCP :{tool.port}
+												</span>
+											</div>
+											<div class="os-intel-card__actions">
+												<Control.Button
+													variant="ghost"
+													onClick={() => props.onRestartMcpTool?.(tool.id)}
+												>
+													Restart
+												</Control.Button>
+												<Control.Button
+													variant="ghost"
+													onClick={() => props.onStopMcpTool?.(tool.id)}
+												>
+													Stop
+												</Control.Button>
+											</div>
+										</li>
+									)}
+								</For>
+							</ul>
+						</Show>
+
+						<Show when={(props.rollbackPoints ?? []).length > 0}>
+							<ul class="os-task-list">
+								<For each={(props.rollbackPoints ?? []).slice(0, 5)}>
+									{(rp) => (
+										<li class="os-task-row">
+											<div class="os-task-row__head">
+												<Status.Dot level="ok" />
+												<span class="os-task-row__title">{rp.title}</span>
+												<span class="os-task-row__tag">{rp.commitHash}</span>
+											</div>
+											<div class="os-intel-card__actions">
+												<Control.Button
+													variant="ghost"
+													onClick={() => props.onRollbackGit?.(rp.ref)}
+												>
+													↩ Rollback
+												</Control.Button>
+											</div>
+										</li>
+									)}
+								</For>
+							</ul>
+						</Show>
+					</div>
 				</Show>
 
 				<Show when={tab() === "intel"}>

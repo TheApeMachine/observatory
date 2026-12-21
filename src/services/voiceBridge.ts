@@ -65,6 +65,14 @@ export interface ObservatoryOsContext {
 	incidents: Array<{ id: string; title: string; severity?: string }>;
 	headlines: Array<{ title: string; source?: string }>;
 	memories: Array<{ key: string; value: string; category?: string }>;
+	forgeMissions?: Array<{
+		id: string;
+		tier: string;
+		title: string;
+		phase: string;
+	}>;
+	managedTools?: Array<{ slug: string; mcpUrl: string; status: string }>;
+	lastRollbackPoint?: string | null;
 	selectedNode?: string | null;
 	governanceMode: "autonomous" | "approval";
 }
