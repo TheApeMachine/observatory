@@ -170,7 +170,14 @@ const makeMaterials = (palette) => ({
   }),
   trim: standard(config.palette.graphite, { roughness: 0.4, metalness: 0.35 }),
   paper: standard(config.palette.paper, { roughness: 0.6 }),
-  plinth: standard(config.palette.plinth, { roughness: 0.7 }),
+  plinth: new THREE.MeshPhysicalMaterial({
+    color: config.palette.plinth,
+    roughness: 0.38,
+    metalness: 0.44,
+    clearcoat: 0.42,
+    clearcoatRoughness: 0.22,
+    side: THREE.DoubleSide
+  }),
   band: standard(palette.deep, { roughness: 0.45 }),
   light: standard(config.palette.levels.ok, {
     roughness: 0.3,

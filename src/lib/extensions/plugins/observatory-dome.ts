@@ -81,11 +81,20 @@ const plugin: ObservatoryPlugin = {
 			group.add(ray);
 
 			let lastCheck = -1;
+			let dawnProgress = 1;
 			return {
-				tick(t, _dt, state) {
+				tick(t, dt, state) {
 					const isDream = Boolean(state?.dreamActive);
+					const dawnActive = Boolean(state?.dawnActive);
+					const density = String(state?.visualDensity ?? "balanced");
 					const stock = state?.filmStock;
-					if (t - lastCheck > 8) {
+					if (dawnActive) {
+						dawnProgress = Math.min(1, dawnProgress + dt * 0.22);
+						if (dawnProgress >= 1) dawnProgress = 0.01;
+					} else {
+						dawnProgress = 1;
+					}
+					if (t - lastCheck > 8 && !dawnActive) {
 						lastCheck = t;
 						const now = new Date();
 						const h = now.getHours() + now.getMinutes() / 60;
@@ -93,22 +102,31 @@ const plugin: ObservatoryPlugin = {
 						ray.position.set(Math.cos(ang) * 7, 15, Math.sin(ang) * 5 - 3);
 						ray.rotation.z = Math.cos(ang) * 0.34;
 					}
-					if (stock === "andor") {
+					if (dawnActive) {
+						// Circadian morning god-ray sweeps gracefully across the dome
+						ray.position.set(-14 + dawnProgress * 28, 15, -3);
+						ray.rotation.z = 0.42 - dawnProgress * 0.84;
+						rayMat.color.setHex(0xffe0a3);
+						rayMat.opacity = density === "minimal" ? 0 : 0.055 * Math.sin(dawnProgress * Math.PI);
+						domeMat.color.setHex(0x526b91);
+						tickMat.color.setHex(0x93c5fd);
+					} else if (stock === "andor") {
 						rayMat.color.setHex(0xffb454);
 						domeMat.color.setHex(0x6e553b);
 						tickMat.color.setHex(0xf59e0b);
-						rayMat.opacity = isDream ? 0.01 : 0.028;
+						rayMat.opacity = isDream ? 0.01 : density === "cinema" ? 0.04 : 0.022;
 					} else if (stock === "oblivion") {
 						rayMat.color.setHex(0xdceeff);
 						domeMat.color.setHex(0x9cb2cc);
 						tickMat.color.setHex(0x3b82f6);
-						rayMat.opacity = 0.032;
+						rayMat.opacity = density === "cinema" ? 0.044 : 0.026;
 					} else {
 						rayMat.color.setHex(0x7db7ff);
 						domeMat.color.setHex(0x3b4d70);
 						tickMat.color.setHex(0x67a7d8);
-						rayMat.opacity = isDream ? 0.008 : 0.022;
+						rayMat.opacity = isDream ? 0.008 : density === "cinema" ? 0.036 : 0.018;
 					}
+					ray.visible = density !== "balanced" ? density === "cinema" || dawnActive : dawnActive || !isDream;
 				},
 				dispose() {
 					world.remove(group);

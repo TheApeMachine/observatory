@@ -15,11 +15,19 @@ export class ObservatorySoundEngine {
 	private ambientOscA: OscillatorNode | null = null;
 	private ambientOscB: OscillatorNode | null = null;
 	private ambientGain: GainNode | null = null;
+	private foleyGain: GainNode | null = null;
+	private foleyOscA: OscillatorNode | null = null;
+	private foleyOscB: OscillatorNode | null = null;
+	private foleyFilter: BiquadFilterNode | null = null;
+	private lastEscapementTick = 0;
 
 	setEnabled(on: boolean) {
 		this.enabled = on;
 		if (!on && this.ambientGain && this.ctx) {
 			this.ambientGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.25);
+		}
+		if (!on && this.foleyGain && this.ctx) {
+			this.foleyGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.15);
 		}
 	}
 
@@ -259,16 +267,127 @@ export class ObservatorySoundEngine {
 		this.tone(310, 48, 0.65, 0.085, "triangle", 0.05, 0.15);
 	}
 
+	/** Whisper-crisp 35ms mechanical Leica shutter click for Hard Director's Cuts */
+	playShutter() {
+		const ctx = this.ensureCtx();
+		if (!ctx || !this.dryBus) return;
+		const now = ctx.currentTime;
+		const len = Math.max(1, Math.floor(ctx.sampleRate * 0.035));
+		const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+		const data = buf.getChannelData(0);
+		for (let i = 0; i < len; i++) {
+			const u = i / len;
+			// Crisp dual-curtain mechanical transient
+			const env = Math.exp(-u * 14) + (u > 0.38 ? 0.55 * Math.exp(-(u - 0.38) * 18) : 0);
+			data[i] = (Math.random() * 2 - 1) * env * 0.32;
+		}
+		const src = ctx.createBufferSource();
+		src.buffer = buf;
+		const bp = ctx.createBiquadFilter();
+		bp.type = "bandpass";
+		bp.frequency.value = 2600;
+		bp.Q.value = 1.6;
+		const g = ctx.createGain();
+		g.gain.value = 0.22;
+		src.connect(bp).connect(g).connect(this.dryBus);
+		src.start(now);
+	}
+
+	/** Single warm distant sonar ping for DMX Incident Red Alert cues */
+	playSonarAlert() {
+		this.tone(246.94, 240, 1.35, 0.055, "sine", 0, 0);
+		this.tone(493.88, 488, 0.9, 0.02, "triangle", 0.02, 0.12);
+	}
+
+	/** Soft resolving major-9th chord when Auto-Heal clears an alert */
+	playResolveChord() {
+		this.tone(261.63, 261.63, 0.95, 0.036, "sine", 0, -0.2);
+		this.tone(329.63, 329.63, 0.95, 0.03, "sine", 0.06, -0.05);
+		this.tone(392.0, 392.0, 1.05, 0.03, "sine", 0.12, 0.1);
+		this.tone(493.88, 493.88, 1.25, 0.024, "triangle", 0.18, 0.22);
+		this.tone(587.33, 587.33, 1.35, 0.018, "sine", 0.24, 0.0);
+	}
+
+	/**
+	 * Distance-gated close-up macro hardware foley (audible only when camDist < 7.5).
+	 * Call gently from the render loop; dissolves cleanly to silence as camera pulls back.
+	 */
+	updateMacroFoley(active: boolean, kind: string | null, proximity: number) {
+		const level = active && this.enabled ? Math.max(0, Math.min(1, proximity)) : 0;
+		if (level <= 0.01) {
+			if (this.foleyGain && this.ctx) {
+				this.foleyGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.18);
+			}
+			return;
+		}
+		if (!this.ctx || !this.wetSend || this.ctx.state !== "running") return;
+		const ctx = this.ctx;
+		if (!this.foleyOscA || !this.foleyOscB || !this.foleyGain || !this.foleyFilter) {
+			const oscA = ctx.createOscillator();
+			const oscB = ctx.createOscillator();
+			const filter = ctx.createBiquadFilter();
+			const gain = ctx.createGain();
+			oscA.type = "sine";
+			oscB.type = "triangle";
+			filter.type = "bandpass";
+			filter.frequency.value = 1100;
+			filter.Q.value = 3.2;
+			gain.gain.value = 0.0001;
+			oscA.connect(filter);
+			oscB.connect(filter);
+			filter.connect(gain);
+			gain.connect(this.wetSend);
+			oscA.start();
+			oscB.start();
+			this.foleyOscA = oscA;
+			this.foleyOscB = oscB;
+			this.foleyFilter = filter;
+			this.foleyGain = gain;
+		}
+		const now = ctx.currentTime;
+		if (kind === "cron-trigger") {
+			// Delicate watch-escapement ticks (~4 Hz) when zoomed intimately close
+			this.foleyGain.gain.setTargetAtTime(0.0001, now, 0.12);
+			if (now - this.lastEscapementTick > 0.25) {
+				this.lastEscapementTick = now;
+				this.tone(2400, 1400, 0.018, 0.016 * level, "triangle", 0, 0);
+			}
+			return;
+		}
+		if (kind === "local-llm-provider") {
+			this.foleyOscA.frequency.setTargetAtTime(392, now, 0.25);
+			this.foleyOscB.frequency.setTargetAtTime(587.33, now, 0.25);
+			this.foleyFilter.frequency.setTargetAtTime(1450, now, 0.25);
+			this.foleyGain.gain.setTargetAtTime(0.009 * level, now, 0.2);
+		} else if (kind === "world-globe") {
+			this.foleyOscA.frequency.setTargetAtTime(523.25, now, 0.3);
+			this.foleyOscB.frequency.setTargetAtTime(783.99, now, 0.3);
+			this.foleyFilter.frequency.setTargetAtTime(1850, now, 0.3);
+			this.foleyGain.gain.setTargetAtTime(0.007 * level, now, 0.22);
+		} else {
+			this.foleyOscA.frequency.setTargetAtTime(164.8, now, 0.3);
+			this.foleyOscB.frequency.setTargetAtTime(246.9, now, 0.3);
+			this.foleyFilter.frequency.setTargetAtTime(620, now, 0.3);
+			this.foleyGain.gain.setTargetAtTime(0.005 * level, now, 0.22);
+		}
+	}
+
 	dispose() {
 		try {
 			this.ambientOscA?.stop();
 			this.ambientOscB?.stop();
+			this.foleyOscA?.stop();
+			this.foleyOscB?.stop();
 		} catch {
 			// ignore
 		}
 		this.ambientOscA = null;
 		this.ambientOscB = null;
 		this.ambientGain = null;
+		this.foleyOscA = null;
+		this.foleyOscB = null;
+		this.foleyFilter = null;
+		this.foleyGain = null;
 		this.dryBus = null;
 		this.wetSend = null;
 		if (this.ctx) {

@@ -92,7 +92,8 @@ const plugin: ObservatoryPlugin = {
 						}
 					}
 
-					const isDream = Boolean(state?.dreamActive);
+					const isDream = Boolean(state?.dreamActive) && !Boolean(state?.dawnActive);
+					const density = String(state?.visualDensity ?? "balanced");
 					const forgePos = state?.forgeWorldPos as
 						| { x: number; y: number; z: number }
 						| undefined;
@@ -103,12 +104,13 @@ const plugin: ObservatoryPlugin = {
 						lampSpot.intensity += (3.6 - lampSpot.intensity) * 0.06;
 						coneMat.opacity += (0.085 - coneMat.opacity) * 0.06;
 					} else {
-						lampSpot.intensity *= 0.92;
-						coneMat.opacity *= 0.9;
+						lampSpot.intensity *= 0.9;
+						coneMat.opacity *= 0.88;
 					}
 
-					// Master Core acoustic ripples across the reflective deck
-					const lipsRms = Number(state?.lipsRms ?? 0);
+					// Master Core acoustic ripples across the reflective deck (suppressed in minimal mode)
+					const allowRipples = density === "cinema";
+					const lipsRms = allowRipples ? Number(state?.lipsRms ?? 0) : 0;
 					const mPos = state?.masterWorldPos as { x: number; z: number } | undefined;
 					if (mPos && lipsRms > 0.1 && t - lastRippleSpawn > 0.42) {
 						const slot = ripples.find((r) => !r.active);

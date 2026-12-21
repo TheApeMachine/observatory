@@ -65,6 +65,7 @@ export interface AgentBuiltModel extends BuiltModel {
 		mood?: AgentMotionMood,
 		moodAge?: number,
 		facingOffsetY?: number,
+		speakingRms?: number,
 	) => void;
 }
 
@@ -659,6 +660,7 @@ export function buildAgentModel(
 		mood: AgentMotionMood = "idle",
 		moodAge = 0,
 		facingOffsetY = 0,
+		speakingRms = 0,
 	) => {
 		const clampedDt = Math.min(0.05, Math.max(0, dt));
 
@@ -720,21 +722,25 @@ export function buildAgentModel(
 				n.rotateY(Math.sin(t * 2.4) * 0.12);
 			}
 		} else if (mood === "speaking") {
-			// Conversational expressive nods, gentle gesturing, lively antenna
-			signal.drive = 0.16;
-			robotGroup.position.y = restY + Math.sin(t * 4.4) * 0.018 * scale;
+			// Syllable-locked conversational nods, gestures, and visor glow driven by Kokoro RMS
+			const rms = Math.max(0, Math.min(1, speakingRms));
+			const amp = 0.28 + rms * 1.45;
+			signal.drive = 0.14 + rms * 0.52;
+			signal.boost = rms * 0.95;
+			robotGroup.position.y =
+				restY + (Math.sin(t * 4.4) * 0.012 + rms * 0.032) * scale;
 			for (const n of neckJoints) {
-				n.rotateX(Math.sin(t * 6.5) * 0.12 - 0.04);
-				n.rotateY(Math.sin(t * 2.3) * 0.16);
-				n.rotateZ(Math.sin(t * 3.1) * 0.07);
+				n.rotateX(Math.sin(t * 6.5) * 0.08 * amp - 0.03 - rms * 0.14);
+				n.rotateY(Math.sin(t * 2.3) * 0.14 * (0.7 + rms * 0.5));
+				n.rotateZ(Math.sin(t * 3.1) * 0.06 * amp);
 			}
 			for (const sh of shoulderJoints) {
 				const phase = sh.side > 0 ? 0 : Math.PI * 0.7;
-				sh.node.rotateX(-0.42 + Math.sin(t * 4.6 + phase) * 0.18);
-				sh.node.rotateZ(0.16 + Math.sin(t * 3.4 + phase) * 0.1);
+				sh.node.rotateX(-0.36 + Math.sin(t * 4.6 + phase) * 0.14 * amp - rms * 0.12);
+				sh.node.rotateZ(0.14 + Math.sin(t * 3.4 + phase) * 0.09 * amp);
 			}
 			for (const el of elbowJoints) {
-				el.node.rotateX(-0.35 + Math.sin(t * 5.2) * 0.14);
+				el.node.rotateX(-0.28 + Math.sin(t * 5.2) * 0.12 * amp - rms * 0.16);
 			}
 		} else if (mood === "celebrating") {
 			// Authentic friendly Wave from mockup/agent/data.js!

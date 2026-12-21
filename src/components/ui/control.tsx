@@ -4,7 +4,7 @@ export const Control = () => null;
 
 interface ButtonProps {
 	children?: JSX.Element;
-	onClick?: () => void;
+	onClick?: (ev: MouseEvent) => void;
 	variant?: "default" | "primary" | "ghost";
 	pressed?: boolean;
 	disabled?: boolean;
@@ -23,7 +23,7 @@ Control.Button = (props: ButtonProps) => {
 			disabled={props.disabled}
 			title={props.title}
 			aria-label={props["aria-label"]}
-			onClick={() => props.onClick?.()}
+			onClick={(ev) => props.onClick?.(ev)}
 		>
 			{props.children}
 		</button>

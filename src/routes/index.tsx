@@ -382,13 +382,73 @@ function ObservatoryHome() {
 	const [tourFlowSeq, setTourFlowSeq] = createSignal(0);
 	const [capturingReel, setCapturingReel] = createSignal(false);
 	const [orbitalStandby, setOrbitalStandby] = createSignal(false);
+	const [visualDensity, setVisualDensityState] = createSignal<
+		"minimal" | "balanced" | "cinema"
+	>("balanced");
+	const setVisualDensity = (d: "minimal" | "balanced" | "cinema") => {
+		setVisualDensityState(d);
+		try {
+			window.localStorage.setItem("observatory.visualDensity.v1", d);
+		} catch {
+			// ignore storage errors
+		}
+	};
+	const [skyViewActive, setSkyViewActive] = createSignal(false);
+	const [memoryRecall, setMemoryRecall] = createSignal<{
+		seq: number;
+		memoryId?: string;
+		key?: string;
+	} | null>(null);
+	let memoryRecallSeq = 0;
+	const triggerMemoryRecall = (memoryId?: string, key?: string) => {
+		memoryRecallSeq++;
+		setMemoryRecall({ seq: memoryRecallSeq, memoryId, key });
+	};
+	const [eurekaCueSeq, setEurekaCueSeq] = createSignal(0);
+	const triggerEurekaCue = () => setEurekaCueSeq((n) => n + 1);
+	const [dawnActive, setDawnActive] = createSignal(false);
+	const [dawnReelOffer, setDawnReelOffer] = createSignal(false);
+	let dreamRanThisSession = false;
+	let dawnTimer: number | undefined;
+	const [camCommand, setCamCommand] = createSignal<{
+		seq: number;
+		slot: 1 | 2 | 3 | 4;
+		hardCut: boolean;
+		save?: boolean;
+	} | null>(null);
+	let camCmdSeq = 0;
+	const triggerCamSlot = (slot: 1 | 2 | 3 | 4, hardCut = false, save = false) => {
+		camCmdSeq++;
+		setCamCommand({ seq: camCmdSeq, slot, hardCut, save });
+	};
 	const [camSlateText, setCamSlateText] = createSignal("");
+	const [camSlateFlash, setCamSlateFlash] = createSignal(false);
 	let slateTimer: number | undefined;
-	const flashCamSlate = (label: string) => {
+	const flashCamSlate = (label: string, hardCut = false) => {
 		setCamSlateText(label);
+		if (hardCut) {
+			soundEngine.playShutter();
+			setCamSlateFlash(true);
+			window.setTimeout(() => setCamSlateFlash(false), 120);
+		}
 		if (slateTimer) window.clearTimeout(slateTimer);
 		slateTimer = window.setTimeout(() => setCamSlateText(""), 1450);
 	};
+	const errorAlertActive = createMemo(
+		() =>
+			openErrorIncidents().length > 0 ||
+			nodes().some((n) => !n.isGhost && n.runtimeState.status === "error"),
+	);
+	let prevErrorAlertState = false;
+	createEffect(() => {
+		const active = errorAlertActive();
+		if (active && !prevErrorAlertState) {
+			soundEngine.playSonarAlert();
+		} else if (!active && prevErrorAlertState) {
+			soundEngine.playResolveChord();
+		}
+		prevErrorAlertState = active;
+	});
 	const [historyFrames, setHistoryFrames] = createSignal<
 		Array<{ at: number; label: string; nodes: Array<{ id: string; grid: [number, number] }> }>
 	>([]);
@@ -2415,6 +2475,7 @@ function ObservatoryHome() {
 					}
 					soundEngine.playSpawn();
 					soundEngine.playConnect();
+					triggerEurekaCue();
 					logWhisper(`⚒ Hot-mounted MCP tool "${ev.label}" (${ev.mcpUrl})`);
 					upsertMemories([
 						{
@@ -2452,8 +2513,10 @@ function ObservatoryHome() {
 			},
 			onDreamStatus: (ds) => {
 				setDreamStatus(ds);
+				if (ds.config.enabled) dreamRanThisSession = true;
 			},
 			onDreamCycleComplete: (entry) => {
+				dreamRanThisSession = true;
 				setDreamJournal((prev) => [...prev.slice(-29), entry]);
 				if (!dreamStatus()?.quietVoiceActive) {
 					logWhisper(`☾ Dream cycle: ${entry.title} (${entry.status})`);
@@ -2593,12 +2656,28 @@ function ObservatoryHome() {
 		window.addEventListener("keydown", onXrayDown);
 		window.addEventListener("keyup", onXrayUp);
 		window.addEventListener("blur", onXrayBlur);
+		// Restore saved Visual Density preference
+		try {
+			const savedDensity = window.localStorage.getItem("observatory.visualDensity.v1");
+			if (savedDensity === "minimal" || savedDensity === "balanced" || savedDensity === "cinema") {
+				setVisualDensityState(savedDensity);
+			}
+		} catch {
+			// ignore storage errors
+		}
 		// Cinema Auto-Quiet (6s) + Orbital Standby living art mode (3 min stillness)
 		let quietTimer = window.setTimeout(() => setCinemaQuiet(true), 6000);
 		let standbyTimer = window.setTimeout(() => setOrbitalStandby(true), 180_000);
 		const wakeChrome = () => {
 			setCinemaQuiet(false);
 			setOrbitalStandby(false);
+			if (dreamRanThisSession && !dawnActive()) {
+				dreamRanThisSession = false;
+				setDawnActive(true);
+				setDawnReelOffer(true);
+				if (dawnTimer) window.clearTimeout(dawnTimer);
+				dawnTimer = window.setTimeout(() => setDawnActive(false), 6500);
+			}
 			window.clearTimeout(quietTimer);
 			window.clearTimeout(standbyTimer);
 			quietTimer = window.setTimeout(() => setCinemaQuiet(true), 6000);
@@ -2612,6 +2691,7 @@ function ObservatoryHome() {
 			window.removeEventListener("blur", onXrayBlur);
 			window.clearTimeout(quietTimer);
 			window.clearTimeout(standbyTimer);
+			if (dawnTimer) window.clearTimeout(dawnTimer);
 			window.removeEventListener("pointermove", wakeChrome);
 			window.removeEventListener("keydown", wakeChrome);
 			window.clearTimeout(persistTimer);
@@ -2705,7 +2785,10 @@ function ObservatoryHome() {
 					const additions = newEdges
 						.filter((e) => !seen.has(e.id))
 						.map((e) => ({ ...e, isGhost: false }));
-					if (additions.length > 0) soundEngine.playConnect();
+					if (additions.length > 0) {
+						soundEngine.playConnect();
+						triggerEurekaCue();
+					}
 					return [...prev, ...additions];
 				});
 				for (const e of newEdges) {
@@ -2778,6 +2861,7 @@ function ObservatoryHome() {
 			},
 			onSaveMemories: (entries) => {
 				upsertMemories(entries);
+				if (entries[0]) triggerMemoryRecall(entries[0].id, entries[0].key);
 				logWhisper(
 					`Agent stored ${entries.length} persistent OS memor${entries.length === 1 ? "y" : "ies"}.`,
 				);
@@ -2837,6 +2921,7 @@ function ObservatoryHome() {
 			},
 			onCelebrate: (id) => {
 				soundEngine.playComplete();
+				triggerEurekaCue();
 				setCelebratingNodeId(id);
 				window.setTimeout(() => {
 					setCelebratingNodeId((cur) => (cur === id ? null : cur));
@@ -3013,6 +3098,60 @@ function ObservatoryHome() {
 	) => {
 		const clean = prompt.trim();
 		if (!clean) return;
+		const low = clean.toLowerCase();
+
+		// Local Director voice/text shortcuts (zero-latency spatial camera & atmosphere control)
+		if (/\b(minimal\s+mode|minimal\s+view|dieter\s+rams)\b/i.test(low)) {
+			setVisualDensity("minimal");
+			flashCamSlate("ATMOSPHERE · MINIMAL · DIETER RAMS FOCUS");
+			logWhisper("Director's Dial → Minimal (clean satin slate, zero dome/motes/ripples).");
+			return;
+		}
+		if (/\b(balanced\s+mode|balanced\s+view|normal\s+mode)\b/i.test(low)) {
+			setVisualDensity("balanced");
+			flashCamSlate("ATMOSPHERE · BALANCED · PRESTIGE CINEMA");
+			logWhisper("Director's Dial → Balanced.");
+			return;
+		}
+		if (/\b(full\s+cinema|cinema\s+mode|blade\s+runner)\b/i.test(low)) {
+			setVisualDensity("cinema");
+			flashCamSlate("ATMOSPHERE · CINEMA · ALL 15 PLUGINS");
+			logWhisper("Director's Dial → Cinema (all 15 plugins, full bloom & god-rays).");
+			return;
+		}
+		if (/\b(show\s+me\s+my\s+memories|sky\s+view|look\s+up\s+at\s+the\s+sky|memory\s+sky)\b/i.test(low)) {
+			setSkyViewActive(true);
+			triggerMemoryRecall(memories().at(-1)?.id, memories().at(-1)?.key);
+			logWhisper("Tilting +24° into the Glass Cathedral Dome — Memory Sky.");
+			return;
+		}
+		const camMatch = low.match(/\b(cut\s+to|cam(?:era)?\s*0?)\s*(1|2|3|4|command|overview|forge|intel(?:\s+wall)?|orbital)\b/i);
+		if (camMatch) {
+			const hard = /cut\s+to/i.test(camMatch[1]);
+			const tok = camMatch[2].toLowerCase();
+			const slot: 1 | 2 | 3 | 4 =
+				tok === "2" || tok === "forge"
+					? 2
+					: tok === "3" || tok.startsWith("intel")
+						? 3
+						: tok === "4" || tok === "orbital"
+							? 4
+							: 1;
+			triggerCamSlot(slot, hard);
+			return;
+		}
+
+		// Layer-2 Memory Sky starlight recall filament when prompt overlaps a stored memory
+		const recalledMem = memories().find(
+			(m) =>
+				m.key.length >= 3 &&
+				(low.includes(m.key.toLowerCase()) ||
+					low.includes(m.key.replace(/_/g, " ").toLowerCase())),
+		);
+		if (recalledMem) {
+			triggerMemoryRecall(recalledMem.id, recalledMem.key);
+		}
+
 		if (!opts?.keepDuplexAlive) {
 			stopVoiceSpeaking();
 		}
@@ -3386,6 +3525,53 @@ function ObservatoryHome() {
 				{whisper()}
 			</div>
 
+			{/* Quiet Floating Dawn After Dream Mode Pill */}
+			<Show when={dawnReelOffer() && !morningReelActive()}>
+				<div
+					style={{
+						position: "fixed",
+						top: "68px",
+						left: "50%",
+						transform: "translateX(-50%)",
+						"z-index": "91",
+						display: "flex",
+						"align-items": "center",
+						gap: "8px",
+						padding: "6px 12px",
+						"border-radius": "999px",
+						background: "rgba(12, 18, 30, 0.82)",
+						border: "1px solid rgba(255, 224, 163, 0.38)",
+						"backdrop-filter": "blur(14px)",
+					}}
+				>
+					<Control.Button
+						variant="ghost"
+						onClick={() => {
+							setDawnReelOffer(false);
+							setDawnActive(true);
+							setTourFlowSeq((n) => n + 1);
+							setMorningReelActive(true);
+							setReelCaption(
+								`OVERNIGHT DREAM REEL · ${dreamJournal().length} CYCLES`,
+							);
+							window.setTimeout(() => {
+								setMorningReelActive(false);
+								setDawnActive(false);
+							}, 5800);
+						}}
+					>
+						▶ Play Overnight Reel
+					</Control.Button>
+					<Control.Button
+						variant="ghost"
+						aria-label="Dismiss overnight reel pill"
+						onClick={() => setDawnReelOffer(false)}
+					>
+						✕
+					</Control.Button>
+				</div>
+			</Show>
+
 			{/* Transient Monospaced Viewfinder Camera Slate (1.4s on shot/stock switches) */}
 			<Show when={camSlateText()}>
 				<div
@@ -3399,11 +3585,18 @@ function ObservatoryHome() {
 						"font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
 						"font-size": "11px",
 						"letter-spacing": "0.16em",
-						color: "rgba(226, 232, 240, 0.88)",
-						background: "rgba(8, 12, 22, 0.72)",
-						border: "1px solid rgba(56, 189, 248, 0.35)",
+						color: camSlateFlash()
+							? "rgba(255, 255, 255, 0.98)"
+							: "rgba(226, 232, 240, 0.88)",
+						background: camSlateFlash()
+							? "rgba(56, 189, 248, 0.28)"
+							: "rgba(8, 12, 22, 0.72)",
+						border: camSlateFlash()
+							? "1px solid rgba(186, 230, 253, 0.92)"
+							: "1px solid rgba(56, 189, 248, 0.35)",
 						padding: "5px 10px",
 						"border-radius": "6px",
+						transition: "background 0.1s ease, border-color 0.1s ease",
 					}}
 				>
 					{camSlateText()}
@@ -3483,41 +3676,28 @@ function ObservatoryHome() {
 				</div>
 			</Show>
 
-			{/* Cinema Letterbox Bars + Tracked Film-Credit Lower-Third (Morning Briefing Reel) */}
+			{/* Floating Tracked Film-Credit Lower-Third (sits cleanly inside shader uLetterbox matte) */}
 			<Show when={morningReelActive()}>
 				<div
 					aria-hidden="true"
 					style={{
 						position: "fixed",
-						top: 0,
-						left: 0,
-						right: 0,
-						height: "32px",
-						background: "rgba(3, 5, 10, 0.96)",
-						"z-index": "90",
-						"pointer-events": "none",
-						transition: "opacity 0.45s ease",
-					}}
-				/>
-				<div
-					aria-hidden="true"
-					style={{
-						position: "fixed",
-						bottom: 0,
-						left: 0,
-						right: 0,
-						height: "32px",
-						background: "rgba(3, 5, 10, 0.96)",
+						bottom: "0",
+						left: "0",
+						right: "0",
+						height: "min(8.8vh, 64px)",
+						background: "transparent",
 						"z-index": "90",
 						"pointer-events": "none",
 						display: "flex",
 						"align-items": "center",
 						"justify-content": "center",
-						color: "rgba(186, 230, 253, 0.85)",
+						color: "rgba(186, 230, 253, 0.88)",
 						"font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
 						"font-size": "11px",
 						"letter-spacing": "0.18em",
 						"text-transform": "uppercase",
+						"text-shadow": "0 1px 12px rgba(2, 6, 23, 0.9)",
 					}}
 				>
 					{reelCaption() || "OVERNIGHT DREAM REEL"}
@@ -3676,6 +3856,59 @@ function ObservatoryHome() {
 								◷ 4D Timeline
 							</Control.Button>
 							<Theme.Switcher />
+							<div class="choice-row" aria-label="Visual Density Director Dial">
+								{(["minimal", "balanced", "cinema"] as const).map((d) => (
+									<Control.Button
+										variant="ghost"
+										pressed={visualDensity() === d}
+										onClick={() => {
+											setVisualDensity(d);
+											flashCamSlate(
+												d === "minimal"
+													? "ATMOSPHERE · MINIMAL · DIETER RAMS FOCUS"
+													: d === "cinema"
+														? "ATMOSPHERE · CINEMA · ALL 15 PLUGINS"
+														: "ATMOSPHERE · BALANCED · PRESTIGE CINEMA",
+											);
+										}}
+										title={
+											d === "minimal"
+												? "Pure satin slate, crisp cables, zero dome/motes/ripples"
+												: d === "cinema"
+													? "All 15 plugins, god-rays, ripples, hero microworlds, full bloom"
+													: "Dome horizon, floor sectors, Memory Sky, voice ribbon, drydock"
+										}
+									>
+										{d === "minimal" ? "Minimal" : d === "balanced" ? "Balanced" : "Cinema"}
+									</Control.Button>
+								))}
+							</div>
+							<div class="choice-row" aria-label="Director Camera Switcher CAM 01-04">
+								{([1, 2, 3, 4] as const).map((slot) => (
+									<Control.Button
+										variant="ghost"
+										onClick={(ev) => {
+											setHeaderMenuOpen(false);
+											triggerCamSlot(
+												slot,
+												ev.shiftKey,
+												ev.altKey && ev.shiftKey,
+											);
+										}}
+										title={`CAM 0${slot} (${
+											slot === 1
+												? "COMMAND"
+												: slot === 2
+													? "FORGE"
+													: slot === 3
+														? "INTEL WALL"
+														: "ORBITAL"
+										}) — Click: Crane Glide · Shift+Click: Hard Cut · Alt+Shift+Click: Save`}
+									>
+										C0{slot}
+									</Control.Button>
+								))}
+							</div>
 							<div class="choice-row" aria-label="Film stock lighting profile">
 								{(["observatory", "andor", "oblivion"] as const).map((st) => (
 									<Control.Button
@@ -3960,6 +4193,18 @@ function ObservatoryHome() {
 					artifacts={codingMissions()
 						.filter((m) => m.tier === "artifact" && m.phase === "completed")
 						.map((m) => ({ id: m.id, title: m.title }))}
+					visualDensity={visualDensity()}
+					skyViewActive={skyViewActive()}
+					onToggleSkyView={() => setSkyViewActive((v) => !v)}
+					memoryRecall={memoryRecall()}
+					eurekaCueSeq={eurekaCueSeq()}
+					errorAlertActive={errorAlertActive()}
+					dawnActive={dawnActive()}
+					camCommand={camCommand()}
+					onCamSlate={(label, hardCut) => flashCamSlate(label, hardCut)}
+					onMacroFoley={(active, kind, proximity) =>
+						soundEngine.updateMacroFoley(active, kind, proximity)
+					}
 					onSpeakingNodePan={(pan) => audioMixer.setAlertPan(pan)}
 					getLipSyncMetrics={() => audioMixer.getLipSyncMetrics()}
 					onSpeakToggle={(txt) => {

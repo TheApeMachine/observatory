@@ -41,15 +41,15 @@ const plugin: ObservatoryPlugin = {
 				opacity: 0.24,
 				depthWrite: false,
 			});
-			// Real-time UTC solar terminator night-hemisphere shell with warm-amber city dots
-			const termGeo = new THREE.SphereGeometry(1.13, 24, 16, 0, Math.PI);
+			// Real-time UTC solar terminator night-hemisphere shell hugging Earth (GLOBE_RADIUS = 0.86)
+			const termGeo = new THREE.SphereGeometry(0.878, 24, 16, 0, Math.PI);
 			const termMat = new THREE.MeshBasicMaterial({
 				color: 0x050a18,
 				transparent: true,
 				opacity: 0.46,
 				depthWrite: false,
 			});
-			const cityGeo = new THREE.SphereGeometry(0.025, 6, 6);
+			const cityGeo = new THREE.SphereGeometry(0.022, 6, 6);
 			const cityMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
 
 			const waferGeo = new THREE.CylinderGeometry(0.68, 0.72, 0.055, 6);
@@ -105,15 +105,17 @@ const plugin: ObservatoryPlugin = {
 								const satA = new THREE.Mesh(satGeo, satMat);
 								const satB = new THREE.Mesh(satGeo, satMat);
 								const nightShell = new THREE.Mesh(termGeo, termMat);
-								// Scatter subtle warm-amber city-light clusters on night hemisphere
+								// Align tightly to globe-node-builder GLOBE_CENTER_Y (1.24) vs rig.root (1.55)
+								nightShell.position.y = -0.31;
+								// Scatter subtle warm-amber city-light clusters on night hemisphere surface
 								for (let ci = 0; ci < 9; ci++) {
 									const la = (ci / 9) * Math.PI * 0.7 - 0.5;
 									const lo = 0.4 + (ci * 0.9) % 2.2;
 									const dot = new THREE.Mesh(cityGeo, cityMat);
 									dot.position.set(
-										Math.cos(la) * Math.sin(lo) * 1.14,
-										Math.sin(la) * 1.14,
-										Math.cos(la) * Math.cos(lo) * 1.14,
+										Math.cos(la) * Math.sin(lo) * 0.886,
+										Math.sin(la) * 0.886,
+										Math.cos(la) * Math.cos(lo) * 0.886,
 									);
 									nightShell.add(dot);
 								}

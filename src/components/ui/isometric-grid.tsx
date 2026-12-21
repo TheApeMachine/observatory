@@ -185,6 +185,30 @@ interface IsometricGridProps {
 	memories?: Array<{ id: string; category: string; key: string }>;
 	artifacts?: Array<{ id: string; title: string }>;
 	onSpeakingNodePan?: (pan: number) => void;
+	visualDensity?: "minimal" | "balanced" | "cinema";
+	skyViewActive?: boolean;
+	onToggleSkyView?: () => void;
+	memoryRecall?: { seq: number; memoryId?: string; key?: string } | null;
+	eurekaCueSeq?: number;
+	errorAlertActive?: boolean;
+	dawnActive?: boolean;
+	camCommand?: {
+		seq: number;
+		slot: 1 | 2 | 3 | 4;
+		hardCut: boolean;
+		save?: boolean;
+	} | null;
+	onCamSlate?: (label: string, hardCut: boolean) => void;
+	onMacroFoley?: (active: boolean, kind: string | null, proximity: number) => void;
+}
+
+interface ProjectedMemoryTag {
+	id: string;
+	key: string;
+	category: string;
+	x: number;
+	y: number;
+	visible: boolean;
 }
 
 interface ProjectedLabel {
@@ -275,8 +299,9 @@ function buildFreeDragCurve(
 export const IsometricGrid = (props: IsometricGridProps) => {
 	const { mode, contrast } = useTheme();
 	const [cameraMode, setCameraMode] = createSignal<
-		"overview" | "focus" | "top" | "low"
+		"overview" | "focus" | "top" | "low" | "sky"
 	>("overview");
+	const [memoryTags, setMemoryTags] = createSignal<ProjectedMemoryTag[]>([]);
 	const [labels, setLabels] = createSignal<ProjectedLabel[]>([]);
 	const [hoveredConduit, setHoveredConduit] =
 		createSignal<ProjectedConduitMid | null>(null);
@@ -316,6 +341,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 	let triggerGalleryFn: (() => void) | undefined;
 	let triggerPinArcFn: (() => void) | undefined;
 	let triggerTourFlowFn: (() => void) | undefined;
+	let triggerEurekaFn: (() => void) | undefined;
+	let handleCamCommandFn:
+		| ((cmd: { slot: 1 | 2 | 3 | 4; hardCut: boolean; save?: boolean }) => void)
+		| undefined;
 	let pinArcSeqLocal = 0;
 	let lastPinArcEvent: {
 		seq: number;
@@ -334,15 +363,20 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		| ((port: PortRef, clientX: number, clientY: number) => void)
 		| undefined;
 	let flyPresetFn:
-		| ((preset: "overview" | "focus" | "top" | "low", nodeId?: string) => void)
+		| ((preset: "overview" | "focus" | "top" | "low" | "sky", nodeId?: string) => void)
 		| undefined;
 	let diveIntoGlobeFn: ((nodeId: string) => void) | undefined;
 
 	const goToPreset = (
-		preset: "overview" | "focus" | "top" | "low",
+		preset: "overview" | "focus" | "top" | "low" | "sky",
 		nodeId?: string,
 	) => {
 		setCameraMode(preset);
+		if (preset === "sky") {
+			if (!props.skyViewActive) props.onToggleSkyView?.();
+		} else if (props.skyViewActive) {
+			props.onToggleSkyView?.();
+		}
 		flyPresetFn?.(preset, nodeId);
 	};
 
@@ -507,6 +541,33 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 	});
 
 	createEffect(() => {
+		const seq = props.eurekaCueSeq;
+		if (seq && seq > 0) triggerEurekaFn?.();
+	});
+
+	createEffect(() => {
+		const sky = Boolean(props.skyViewActive);
+		if (sky) {
+			setCameraMode("sky");
+			flyPresetFn?.("sky");
+		} else if (cameraMode() === "sky") {
+			setCameraMode("overview");
+			flyPresetFn?.("overview");
+		}
+	});
+
+	createEffect(() => {
+		const cmd = props.camCommand;
+		if (cmd && cmd.seq > 0) {
+			handleCamCommandFn?.({
+				slot: cmd.slot,
+				hardCut: cmd.hardCut,
+				save: cmd.save,
+			});
+		}
+	});
+
+	createEffect(() => {
 		mode();
 		contrast();
 		syncPaletteFn?.();
@@ -593,6 +654,37 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		voiceSpot.target.position.set(0, 0, -2.5);
 		scene.add(voiceSpot, voiceSpot.target);
 		scene.add(hemi, sun, rim, moodLight);
+
+		// Emissive Spill Pools: 3 tiny shadowless tabletop bounce PointLights tracking hottest live nodes
+		const bounceLights = [0, 1, 2].map(() => {
+			const pl = new THREE.PointLight(0x38bdf8, 0, 5.5, 2.0);
+			pl.position.set(0, 0.85, 0);
+			world.add(pl);
+			return pl;
+		});
+		const bounceTargetCol = new THREE.Color();
+		const bounceTargetPos = new THREE.Vector3();
+		const rimBaseColor = new THREE.Color(0x9db8ff);
+		const rimGoldColor = new THREE.Color(0xffd07b);
+		const cornerBaseColor = new THREE.Color(0x38bdf8);
+		const cornerCrimson = new THREE.Color(0xef4444);
+		const cornerAmber = new THREE.Color(0xf59e0b);
+		let eurekaAge = 99;
+		const EUREKA_DURATION = 1.8;
+		const baseFloorOpacity = 0.78;
+		const cursorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.5);
+		const cursorWorld = new THREE.Vector3();
+		let cursorWorldValid = false;
+		let lastCursorMoveAt = 0;
+		let latestMemoryStars: Array<{
+			id: string;
+			key: string;
+			category: string;
+			x: number;
+			y: number;
+			z: number;
+		}> = [];
+		let lastMemoryTagsSig = "";
 
 		// Exponential depth fog + subtle breathing gradient skydome
 		scene.fog = new THREE.FogExp2(0x0a0f1c, 0.011);
@@ -1116,6 +1208,13 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			desiredFacingOffset: number;
 			currentFacingOffset: number;
 			facingHoldUntil: number;
+			liftY: number;
+			liftVelY: number;
+			tiltX: number;
+			tiltZ: number;
+			visOffsetX: number;
+			visOffsetZ: number;
+			wasMoving: boolean;
 		}
 
 		const rigs = new Map<string, NodeRig>();
@@ -1541,6 +1640,13 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 							desiredFacingOffset: 0,
 							currentFacingOffset: 0,
 							facingHoldUntil: 0,
+							liftY: 0,
+							liftVelY: 0,
+							tiltX: 0,
+							tiltZ: 0,
+							visOffsetX: 0,
+							visOffsetZ: 0,
+							wasMoving: false,
 						});
 					} else {
 						existing.node = node;
@@ -2329,7 +2435,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		};
 		const yieldCameraToUser = () => {
 			cancelFlight();
-			focusRackPulse = Math.max(focusRackPulse, 0.75);
 			userCameraOverrideUntil = performance.now() + 12_000;
 		};
 		controls.addEventListener("start", yieldCameraToUser);
@@ -2485,8 +2590,139 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			}
 		};
 
+		const CAM_STORAGE_KEY = "observatory.camRigs.v1";
+		const CAM_LABELS: Record<1 | 2 | 3 | 4, string> = {
+			1: "COMMAND",
+			2: "FORGE",
+			3: "INTEL WALL",
+			4: "ORBITAL",
+		};
+		interface SavedCamRig {
+			pos: [number, number, number];
+			target: [number, number, number];
+			fov: number;
+		}
+		const loadSavedCams = (): Partial<Record<1 | 2 | 3 | 4, SavedCamRig>> => {
+			try {
+				const raw = window.localStorage.getItem(CAM_STORAGE_KEY);
+				if (!raw) return {};
+				return JSON.parse(raw) as Partial<Record<1 | 2 | 3 | 4, SavedCamRig>>;
+			} catch {
+				return {};
+			}
+		};
+		const getDefaultCamRig = (slot: 1 | 2 | 3 | 4): SavedCamRig => {
+			if (slot === 2) {
+				const forge = [...rigs.values()].find(
+					(r) => !r.isGhost && r.specialKind === "coding-agent",
+				);
+				if (forge) {
+					return {
+						pos: [
+							forge.holder.position.x + 5.8,
+							4.4,
+							forge.holder.position.z + 6.4,
+						],
+						target: [forge.holder.position.x, 1.35, forge.holder.position.z],
+						fov: 30,
+					};
+				}
+				return { pos: [19.5, 5.8, 17.5], target: [0, 1.3, 0], fov: 32 };
+			}
+			if (slot === 3) {
+				const reader = [...rigs.values()].find(
+					(r) => !r.isGhost && r.specialKind === "intel-reader-display",
+				);
+				if (reader) {
+					const fwd = new THREE.Vector3(0, 0, 1).applyAxisAngle(
+						new THREE.Vector3(0, 1, 0),
+						reader.holder.rotation.y,
+					);
+					return {
+						pos: [
+							reader.holder.position.x + fwd.x * 5.2,
+							2.0,
+							reader.holder.position.z + fwd.z * 5.2,
+						],
+						target: [reader.holder.position.x, 1.7, reader.holder.position.z],
+						fov: 32,
+					};
+				}
+				return { pos: [0.01, 24, 9.5], target: [0, 0.6, 0], fov: 38 };
+			}
+			if (slot === 4) {
+				return { pos: [0.01, 30, 5.2], target: [0, 0.3, 0], fov: 40 };
+			}
+			return { pos: [16.5, 15.2, 19.2], target: [0, 0.6, 0], fov: 38 };
+		};
+
+		const applyCamInstant = (pos: THREE.Vector3, target: THREE.Vector3, fov: number) => {
+			cancelFlight();
+			focusRackPulse = 0;
+			camera.position.copy(pos);
+			controls.target.copy(target);
+			camera.fov = fov;
+			camera.updateProjectionMatrix();
+			controls.update();
+		};
+
+		handleCamCommandFn = ({ slot, hardCut, save }) => {
+			userCameraOverrideUntil = performance.now() + 14_000;
+			if (save) {
+				const all = loadSavedCams();
+				all[slot] = {
+					pos: [camera.position.x, camera.position.y, camera.position.z],
+					target: [controls.target.x, controls.target.y, controls.target.z],
+					fov: camera.fov,
+				};
+				try {
+					window.localStorage.setItem(CAM_STORAGE_KEY, JSON.stringify(all));
+				} catch {
+					// ignore storage quota errors
+				}
+				props.onCamSlate?.(
+					`SAVED CAM 0${slot} · ${CAM_LABELS[slot]} · ${Math.round(camera.fov)}MM`,
+					false,
+				);
+				return;
+			}
+			controls.maxPolarAngle = Math.PI / 2 - 0.06;
+			if (props.skyViewActive) props.onToggleSkyView?.();
+			const rig = loadSavedCams()[slot] ?? getDefaultCamRig(slot);
+			const pos = new THREE.Vector3(...rig.pos);
+			const target = new THREE.Vector3(...rig.target);
+			const mode = hardCut ? "HARD CUT" : "CRANE GLIDE";
+			props.onCamSlate?.(
+				`CAM 0${slot} · ${CAM_LABELS[slot]} · ${mode} · 24FPS`,
+				hardCut,
+			);
+			if (hardCut) {
+				applyCamInstant(pos, target, rig.fov);
+			} else {
+				flyTo(pos, target, 0.9, undefined, rig.fov);
+			}
+		};
+
+		triggerEurekaFn = () => {
+			eurekaAge = 0;
+		};
+
 		flyPresetFn = (preset, nodeId) => {
 			userCameraOverrideUntil = 0;
+			if (preset === "sky") {
+				controls.maxPolarAngle = Math.PI * 0.78;
+				userCameraOverrideUntil = performance.now() + 60_000;
+				props.onCamSlate?.("CAM SKY · DOME PLANETARIUM · +24° · 24FPS", false);
+				flyTo(
+					new THREE.Vector3(0, 2.2, 13.5),
+					new THREE.Vector3(0, 12.6, -7.5),
+					1.25,
+					undefined,
+					52,
+				);
+				return;
+			}
+			controls.maxPolarAngle = Math.PI / 2 - 0.06;
 			if (preset === "overview") {
 				flyTo(
 					new THREE.Vector3(16.5, 15.2, 19.2),
@@ -2911,6 +3147,9 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				activeDrag.isDragging = true;
 			}
 			if (activeDrag.isDragging) {
+				cursorWorld.copy(activeDrag.cursorWorld);
+				cursorWorldValid = true;
+				lastCursorMoveAt = performance.now();
 				updateDragWireVisual(e.clientX, e.clientY);
 			}
 		};
@@ -2999,6 +3238,18 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		};
 
 		const onCanvasPointerMove = (e: PointerEvent) => {
+			if (canvasEl) {
+				const rect = canvasEl.getBoundingClientRect();
+				pointer.set(
+					((e.clientX - rect.left) / rect.width) * 2 - 1,
+					-((e.clientY - rect.top) / rect.height) * 2 + 1,
+				);
+				raycaster.setFromCamera(pointer, camera);
+				if (raycaster.ray.intersectPlane(cursorPlane, cursorWorld)) {
+					cursorWorldValid = true;
+					lastCursorMoveAt = performance.now();
+				}
+			}
 			if (activeDrag) return;
 			const cell = cellFromClient(e.clientX, e.clientY);
 			const prevCell = hoveredCell();
@@ -3186,9 +3437,15 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				}
 				return;
 			}
-			if (e.key === "0" || e.key === "1") goToPreset("overview");
-			if (e.key === "2") goToPreset("top");
-			if (e.key === "3") goToPreset("low");
+			if (e.key === "0") goToPreset("overview");
+			if (e.key === "1" || e.key === "2" || e.key === "3" || e.key === "4") {
+				const slot = Number(e.key) as 1 | 2 | 3 | 4;
+				if (e.altKey && e.shiftKey) {
+					handleCamCommandFn?.({ slot, hardCut: false, save: true });
+				} else {
+					handleCamCommandFn?.({ slot, hardCut: e.shiftKey });
+				}
+			}
 			if (e.key === "f" || e.key === "F") goToPreset("focus");
 		};
 
@@ -3295,10 +3552,51 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						rig.haloMat.opacity += (0 - rig.haloMat.opacity) * 0.16;
 					}
 
+					// Drone-like spring levitation & banking on Move (M), with micro-bounce & shockwave on drop
 					if (rig.isGhost && !reducedMotion) {
 						rig.holder.position.y = 0.14 + Math.sin(t * 3.2) * 0.06;
-					} else {
-						rig.holder.position.y = 0;
+						rig.model.root.rotation.x = 0;
+						rig.model.root.rotation.z = 0;
+					} else if (!rig.isGhost) {
+						const targetLift = isMovingThis ? 0.85 + Math.sin(t * 3.6) * 0.04 : 0;
+						if (rig.wasMoving && !isMovingThis) {
+							// Dropped onto target cell: micro-bounce impulse + floor shockwave
+							rig.liftVelY = -1.8;
+							spawnShockwaveAt(rig.node.grid[0], rig.node.grid[1], "#38BDF8");
+						}
+						rig.wasMoving = isMovingThis;
+						const stiff = isMovingThis ? 42 : 76;
+						const damp = isMovingThis ? 9 : 11;
+						const accY = (targetLift - rig.liftY) * stiff - rig.liftVelY * damp;
+						rig.liftVelY += accY * Math.min(0.04, dt);
+						rig.liftY = Math.max(0, rig.liftY + rig.liftVelY * Math.min(0.04, dt));
+						rig.holder.position.y = rig.liftY;
+
+						// Horizontally glide toward hovered slot while moving, banking softly into turns
+						const wantOffX =
+							isMovingThis && hCell
+								? hCell[0] * GRID_STEP - rig.node.grid[0] * GRID_STEP
+								: 0;
+						const wantOffZ =
+							isMovingThis && hCell
+								? hCell[1] * GRID_STEP - rig.node.grid[1] * GRID_STEP
+								: 0;
+						const prevOX = rig.visOffsetX;
+						const prevOZ = rig.visOffsetZ;
+						const lerpK = Math.min(1, dt * (isMovingThis ? 11 : 14));
+						rig.visOffsetX += (wantOffX - rig.visOffsetX) * lerpK;
+						rig.visOffsetZ += (wantOffZ - rig.visOffsetZ) * lerpK;
+						rig.holder.position.x = rig.node.grid[0] * GRID_STEP + rig.visOffsetX;
+						rig.holder.position.z = rig.node.grid[1] * GRID_STEP + rig.visOffsetZ;
+
+						const vx = (rig.visOffsetX - prevOX) / Math.max(0.008, dt);
+						const vz = (rig.visOffsetZ - prevOZ) / Math.max(0.008, dt);
+						const wantTiltZ = isMovingThis ? Math.max(-0.22, Math.min(0.22, -vx * 0.025)) : 0;
+						const wantTiltX = isMovingThis ? Math.max(-0.22, Math.min(0.22, vz * 0.025)) : 0;
+						rig.tiltX += (wantTiltX - rig.tiltX) * Math.min(1, dt * 10);
+						rig.tiltZ += (wantTiltZ - rig.tiltZ) * Math.min(1, dt * 10);
+						rig.model.root.rotation.x = rig.tiltX;
+						rig.model.root.rotation.z = rig.tiltZ;
 					}
 
 					if (!reducedMotion && rig.model.tickAgent && !rig.isGhost) {
@@ -3327,12 +3625,16 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 							now < rig.facingHoldUntil ? rig.desiredFacingOffset : 0;
 						rig.currentFacingOffset +=
 							(wantOffset - rig.currentFacingOffset) * Math.min(1, dt * 6.5);
+						const speakingRmsNow = isSpeaking
+							? (props.getLipSyncMetrics?.().rms ?? 0)
+							: 0;
 						rig.model.tickAgent(
 							t,
 							dt,
 							mood,
 							Math.max(0, ageSec),
 							rig.currentFacingOffset,
+							speakingRmsNow,
 						);
 					}
 
@@ -3817,37 +4119,184 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					(r) => !r.isGhost && r.specialKind === "coding-agent",
 				);
 				const ghostRig = [...rigs.values()].find((r) => r.isGhost);
-				const stock = props.filmStock ?? "observatory";
-				const dreamDim = props.dreamActive ? 0.34 : 1.0;
+				// True Pixar Micro-Life: 1-2 closest idle robots turn to watch your cursor during placement/moving/wire-drag
+				const watchingInteraction = Boolean(
+					props.placement || props.movingNodeId || activeDrag,
+				);
+				if (watchingInteraction && cursorWorldValid && now - lastCursorMoveAt < 2000) {
+					const idleRobots = [...rigs.values()]
+						.filter(
+							(r) =>
+								!r.isGhost &&
+								Boolean(r.model.tickAgent) &&
+								r.node.id !== props.movingNodeId &&
+								r.node.runtimeState.status === "idle",
+						)
+						.map((r) => ({
+							rig: r,
+							dist: Math.hypot(
+								cursorWorld.x - r.holder.position.x,
+								cursorWorld.z - r.holder.position.z,
+							),
+						}))
+						.sort((a, b) => a.dist - b.dist)
+						.slice(0, 2);
+					for (const { rig } of idleRobots) {
+						aimRobotToward(rig, cursorWorld.x, cursorWorld.z, 2000);
+						rig.desiredFacingOffset = Math.max(
+							-0.95,
+							Math.min(0.95, rig.desiredFacingOffset),
+						);
+					}
+				}
 
-				// 3 Film-Stock Director Lighting Profiles + Dream Mode Night-Shift dimming
+				const stock = props.filmStock ?? "observatory";
+				const density = props.visualDensity ?? "balanced";
+				const skyView = Boolean(props.skyViewActive);
+				const errorAlert = Boolean(props.errorAlertActive) || headMood === "error";
+				const dreamDim = props.dreamActive && !props.dawnActive ? 0.34 : 1.0;
+				const alertDim = errorAlert ? 0.65 : 1.0;
+				const skyDim = skyView ? 0.42 : 1.0;
+
+				// 3 Film-Stock Director Lighting Profiles + Dream / Incident Alert / Sky View dimming
 				const targetSunInt =
-					(stock === "oblivion" ? 2.55 : stock === "andor" ? 1.65 : 2.08) * dreamDim;
+					(stock === "oblivion" ? 2.55 : stock === "andor" ? 1.65 : 2.08) *
+					dreamDim *
+					alertDim *
+					skyDim;
 				const targetHemiInt =
-					(stock === "oblivion" ? 1.45 : stock === "andor" ? 0.72 : 0.96) * dreamDim;
+					(stock === "oblivion" ? 1.45 : stock === "andor" ? 0.72 : 0.96) *
+					dreamDim *
+					alertDim *
+					skyDim;
 				sun.intensity += (targetSunInt - sun.intensity) * 0.06;
 				hemi.intensity += (targetHemiInt - hemi.intensity) * 0.06;
+				floorMat.opacity += ((skyView ? 0.28 : baseFloorOpacity) - floorMat.opacity) * 0.06;
+				const baseBloom = density === "minimal" ? 0.14 : density === "cinema" ? 0.42 : 0.3;
+				bloomPass.strength += (baseBloom - bloomPass.strength) * 0.08;
+				cinemaPass.uniforms.uGrain.value =
+					density === "minimal" ? 0.004 : density === "cinema" ? 0.02 : 0.012;
+
+				// DMX Cue A: 1.8s warm golden rim swell + conduit sweep on Discovery / Eureka beat
+				if (eurekaAge < EUREKA_DURATION) {
+					eurekaAge += dt;
+					const ek = Math.sin(Math.min(1, eurekaAge / EUREKA_DURATION) * Math.PI);
+					rim.color.lerpColors(rimBaseColor, rimGoldColor, ek);
+					rim.intensity = 0.72 + ek * 1.65;
+					masterHead.root.rotation.x = Math.sin(Math.min(1, eurekaAge / 1.1) * Math.PI) * 0.14;
+					for (const c of conduitRigs) {
+						if (c.conn.isGhost) continue;
+						c.tubeMat.uniforms.uColor.value.lerpColors(c.emissiveColor, rimGoldColor, ek * 0.85);
+						c.tubeMat.uniforms.uPulseIntensity.value = 0.65 + ek * 0.9;
+					}
+				} else {
+					masterHead.root.rotation.x *= 0.9;
+					for (const c of conduitRigs) {
+						if (c.conn.isGhost) continue;
+						c.tubeMat.uniforms.uColor.value.lerp(c.emissiveColor, 0.08);
+						c.tubeMat.uniforms.uPulseIntensity.value += (0.58 - c.tubeMat.uniforms.uPulseIntensity.value) * 0.06;
+					}
+					if (stock === "andor") {
+						rim.color.setHex(0xf59e0b);
+					} else if (stock === "oblivion") {
+						rim.color.setHex(0x93c5fd);
+					} else {
+						rim.color.setHex(0x9db8ff);
+					}
+					rim.intensity += (0.72 - rim.intensity) * 0.08;
+				}
+
+				// DMX Cue B: Incident Red Alert corner brackets breathe crimson-amber
+				if (errorAlert) {
+					const pulse = 0.5 + 0.5 * Math.sin(t * 3.8);
+					cornerBracketMat.color.lerpColors(cornerCrimson, cornerAmber, pulse);
+					cornerBracketMat.opacity = 0.52 + pulse * 0.42;
+				} else {
+					cornerBracketMat.color.lerp(cornerBaseColor, 0.05);
+					cornerBracketMat.opacity += (0.62 - cornerBracketMat.opacity) * 0.05;
+				}
+
 				if (stock === "andor") {
 					sun.color.setHex(0xffc98b);
-					rim.color.setHex(0xf59e0b);
 					bloomPass.threshold = 0.42;
 					cinemaPass.uniforms.uShadowTint.value.setHex(0x162126);
 					cinemaPass.uniforms.uHighlightTint.value.setHex(0xffd7a8);
 					cinemaPass.uniforms.uGradeMix.value = 0.28;
 				} else if (stock === "oblivion") {
 					sun.color.setHex(0xffffff);
-					rim.color.setHex(0x93c5fd);
 					bloomPass.threshold = 0.58;
 					cinemaPass.uniforms.uShadowTint.value.setHex(0x1e3a5f);
 					cinemaPass.uniforms.uHighlightTint.value.setHex(0xf8fcff);
 					cinemaPass.uniforms.uGradeMix.value = 0.22;
 				} else {
 					sun.color.setHex(0xfff8f0);
-					rim.color.setHex(0x9db8ff);
 					bloomPass.threshold = 0.46;
 					cinemaPass.uniforms.uShadowTint.value.setHex(0x0b1628);
 					cinemaPass.uniforms.uHighlightTint.value.setHex(0xf0f9ff);
 					cinemaPass.uniforms.uGradeMix.value = 0.14;
+				}
+
+				// Dynamic Emissive Spill Pools (3 low-range tabletop bounce PointLights on hottest active nodes)
+				if (density === "minimal" || skyView) {
+					for (const bl of bounceLights) bl.intensity *= 0.85;
+				} else {
+					const hot = [...rigs.values()]
+						.filter((r) => !r.isGhost)
+						.map((r) => {
+							const st = r.node.runtimeState.status;
+							let score = 0;
+							let hex = 0x38bdf8;
+							if (st === "error") {
+								score = 100;
+								hex = 0xff4a5c;
+							} else if (st === "streaming") {
+								score = 85;
+								hex = 0x2fd38a;
+							} else if (r.specialKind === "local-llm-provider" && st !== "idle") {
+								score = 82;
+								hex = 0xa78bfa;
+							} else if (r.specialKind === "coding-agent" && (st !== "idle" || props.dreamActive)) {
+								score = 78;
+								hex = 0xffb454;
+							} else if (st === "tool_calling" || st === "retrieving") {
+								score = 72;
+								hex = 0x22d3ee;
+							} else if (st === "thinking") {
+								score = 65;
+								hex = 0x38bdf8;
+							} else if (r.specialKind === "intel-reader-display") {
+								score = 35;
+								hex = 0x34d399;
+							} else if (r.specialKind === "world-globe") {
+								score = 30;
+								hex = 0x38bdf8;
+							} else if (r.specialKind === "local-llm-provider") {
+								score = 26;
+								hex = 0xa78bfa;
+							}
+							return { rig: r, score, hex };
+						})
+						.filter((h) => h.score > 0)
+						.sort((a, b) => b.score - a.score)
+						.slice(0, 3);
+					for (let bi = 0; bi < bounceLights.length; bi++) {
+						const bl = bounceLights[bi];
+						const pick = hot[bi];
+						if (!pick) {
+							bl.intensity *= 0.88;
+							continue;
+						}
+						bounceTargetPos.set(
+							pick.rig.holder.position.x,
+							0.85,
+							pick.rig.holder.position.z,
+						);
+						bounceTargetCol.setHex(pick.hex);
+						bl.position.lerp(bounceTargetPos, 0.08);
+						bl.color.lerp(bounceTargetCol, 0.1);
+						const targetInt = pick.score >= 65 ? 2.4 : 1.1;
+						bl.intensity += (targetInt - bl.intensity) * 0.08;
+					}
 				}
 
 				// Update 4D Time Machine amber ghost silhouettes when scrubbing history
@@ -4001,7 +4450,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					from: { x: number; y: number; z: number };
 					to: { x: number; y: number; z: number };
 				}> = [];
-				for (const e of props.connections) {
+				for (const e of allRenderEdges()) {
 					if (!e.isGhost) continue;
 					const fr = rigs.get(e.fromNode);
 					const tr = rigs.get(e.toNode);
@@ -4016,7 +4465,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				extensionRuntime.tickAll(t, dt, {
 					mood: headMood,
 					filmStock: stock,
+					visualDensity: density,
 					dreamActive: Boolean(props.dreamActive),
+					dawnActive: Boolean(props.dawnActive),
+					skyViewActive: skyView,
 					lipsRms: lips.rms,
 					micLevel: lips.micLevel,
 					voiceListening: headListening,
@@ -4025,10 +4477,15 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					heroNodes,
 					pinArcEvent: lastPinArcEvent ?? undefined,
 					memories: props.memories ?? [],
+					memoryRecall: props.memoryRecall ?? undefined,
+					onMemoryStars: (stars: typeof latestMemoryStars) => {
+						latestMemoryStars = stars;
+					},
 					artifacts: props.artifacts ?? [],
 					ghostLinks,
 					masterWorldPos: {
 						x: masterHead.root.position.x,
+						y: masterHead.root.position.y,
 						z: masterHead.root.position.z,
 					},
 					forgeWorldPos: forgeRig
@@ -4065,6 +4522,71 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 							}
 						: undefined,
 				});
+
+				// Visual Density Director's Dial (Minimal · Balanced · Cinema)
+				const showMinimalHide = density !== "minimal";
+				motesPoints.visible = showMinimalHide;
+				radarRingA.visible = showMinimalHide;
+				radarRingB.visible = density === "cinema";
+				for (const obj of world.children) {
+					if (!obj.name.startsWith("ext-")) continue;
+					if (obj.name === "ext-observatory-dome") {
+						obj.visible = showMinimalHide || Boolean(props.dawnActive);
+					} else if (obj.name === "ext-memory-sky" || obj.name === "ext-memory-sky-beam") {
+						obj.visible = showMinimalHide || skyView;
+					} else if (obj.name === "ext-floor-sectors") {
+						obj.visible = showMinimalHide;
+					} else if (obj.name === "ext-hero-microworlds" || obj.name === "ext-artifact-monoliths") {
+						obj.visible = density === "cinema";
+					}
+				}
+
+				// Distance-gated close-up Macro Hardware Foley (audible only when camDist < 7.5)
+				if (props.onMacroFoley) {
+					let closestDist = Infinity;
+					let closestKind: string | null = null;
+					for (const r of rigs.values()) {
+						if (r.isGhost) continue;
+						const d = Math.hypot(
+							camera.position.x - r.holder.position.x,
+							camera.position.y - (r.holder.position.y + 1.1),
+							camera.position.z - r.holder.position.z,
+						);
+						if (d < closestDist) {
+							closestDist = d;
+							closestKind = r.specialKind ?? r.node.componentId;
+						}
+					}
+					if (closestDist < 7.5 && closestKind && !skyView) {
+						const proximity = Math.max(0, Math.min(1, (7.5 - closestDist) / 3.8));
+						props.onMacroFoley(true, closestKind, proximity);
+					} else {
+						props.onMacroFoley(false, null, 0);
+					}
+				}
+
+				// Project floating monospace tags beside Memory Sky constellations during Sky View
+				if (skyView && latestMemoryStars.length > 0) {
+					const mTags: ProjectedMemoryTag[] = latestMemoryStars.map((st) => {
+						proj.set(st.x, st.y, st.z).project(camera);
+						return {
+							id: st.id,
+							key: st.key,
+							category: st.category,
+							x: Math.round(((proj.x + 1) / 2) * width),
+							y: Math.round(((1 - proj.y) / 2) * height),
+							visible: proj.z > -1 && proj.z < 1,
+						};
+					});
+					const mSig = mTags.map((m) => `${m.id}:${m.x},${m.y},${m.visible ? 1 : 0}`).join("|");
+					if (mSig !== lastMemoryTagsSig) {
+						lastMemoryTagsSig = mSig;
+						setMemoryTags(mTags);
+					}
+				} else if (lastMemoryTagsSig !== "") {
+					lastMemoryTagsSig = "";
+					setMemoryTags([]);
+				}
 
 				// Hold-Alt Ash Thorp Smoked-Glass X-Ray + Chiaroscuro Subgraph Spotlight
 				const xray = Boolean(props.xrayActive);
@@ -4202,7 +4724,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 
 		onCleanup(() => {
 			cancelFlight();
-			focusRackPulse = Math.max(focusRackPulse, 0.75);
 			cancelAnimationFrame(rafId);
 			ro.disconnect();
 			controls.removeEventListener("start", yieldCameraToUser);
@@ -4217,6 +4738,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			document.removeEventListener("pointercancel", onDocumentPointerCancel);
 			window.removeEventListener("keydown", onKeyDown);
 			window.removeEventListener("blur", onWindowBlur);
+			for (const bl of bounceLights) world.remove(bl);
+			props.onMacroFoley?.(false, null, 0);
 			clearDragWireMesh();
 			clearConduits();
 			clearTether();
@@ -4530,6 +5053,45 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					)}
 				</Show>
 
+				{/* Floating Monospace Tags beside Memory Sky Constellations in Sky View */}
+				<Show when={props.skyViewActive && memoryTags().length > 0}>
+					<Index each={memoryTags()}>
+						{(tag) => (
+							<Show when={tag().visible}>
+								<div
+									style={{
+										position: "absolute",
+										left: "0",
+										top: "0",
+										transform: `translate(${tag().x + 12}px, ${tag().y - 10}px)`,
+										"pointer-events": "none",
+										"font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
+										"font-size": "10px",
+										"letter-spacing": "0.1em",
+										"text-transform": "uppercase",
+										padding: "2px 6px",
+										"border-radius": "4px",
+										background: "rgba(6, 12, 24, 0.72)",
+										border: `1px solid ${
+											tag().category === "preference"
+												? "rgba(251,191,36,0.45)"
+												: tag().category === "watch"
+													? "rgba(34,211,238,0.45)"
+													: tag().category === "finding"
+														? "rgba(52,211,153,0.45)"
+														: "rgba(167,139,250,0.45)"
+										}`,
+										color: "rgba(226, 232, 240, 0.92)",
+										"white-space": "nowrap",
+									}}
+								>
+									{tag().category.slice(0, 4)} · {tag().key}
+								</div>
+							</Show>
+						)}
+					</Index>
+				</Show>
+
 				{/* Live Cursor Badge While Dragging a 3D Wire */}
 				<Show when={dragWireHud()}>
 					{(hud) => (
@@ -4676,6 +5238,14 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						onClick={() => goToPreset("low")}
 					>
 						Low
+					</Control.Button>
+					<Control.Button
+						variant="ghost"
+						pressed={Boolean(props.skyViewActive) || cameraMode() === "sky"}
+						onClick={() => goToPreset(props.skyViewActive ? "overview" : "sky")}
+						title="Tilt upward +24° into the Glass Cathedral Dome to browse Memory Constellations"
+					>
+						✦ Sky View
 					</Control.Button>
 				</fieldset>
 			</div>
