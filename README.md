@@ -1,3 +1,5 @@
+![Observatory logo](logo.jpeg)
+
 # Observatory — 3D Spatial Agentic OS
 
 **The 3D node graph *is* the operating system.**
