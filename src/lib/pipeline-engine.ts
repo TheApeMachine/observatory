@@ -1,6 +1,8 @@
 import {
 	executeHttpSourceNode,
 	executeLlmTransformNode,
+	pollStreamSourceFn,
+	pollWorkspaceWatcherFn,
 } from "../server/runtime-bridge";
 import type {
 	ApiSchemaKind,
@@ -54,7 +56,7 @@ export interface PipelineEvaluationResult {
 	nodeSnapshots: NodeOutputSnapshot[];
 	statusUpdates: Array<{
 		nodeId: string;
-		status: "idle" | "streaming" | "error";
+		status: "idle" | "streaming" | "error" | "awaiting_approval";
 		lastEvent: string;
 		error?: string;
 		metrics?: Partial<NodeRuntimeMetrics>;
@@ -104,6 +106,8 @@ export class GraphPipelineEngine {
 	private cronLastItem = new Map<string, WorldIntelItem>();
 	private diffSnapshots = new Map<string, Map<string, Record<string, unknown>>>();
 	private externalBuffers = new Map<string, WorldIntelItem[]>();
+	private externalPollAt = new Map<string, number>();
+	private externalErrors = new Map<string, string>();
 	private gatePending = new Map<string, Map<string, { item: WorldIntelItem; at: number }>>();
 	private gateApproved = new Map<string, WorldIntelItem[]>();
 	private edgeWiretap = new Map<string, EdgePacketRecord[]>();
@@ -121,11 +125,22 @@ export class GraphPipelineEngine {
 		this.cronLastItem.clear();
 		this.diffSnapshots.clear();
 		this.externalBuffers.clear();
+		this.externalPollAt.clear();
+		this.externalErrors.clear();
 		this.gatePending.clear();
 		this.gateApproved.clear();
 		this.edgeWiretap.clear();
 		this.edgeFlowTimes.clear();
 		this.injectedEdgeItems.clear();
+		this.lastEvalKey = "";
+		this.lastEvalResult = null;
+	}
+
+	/** Directly seed records into a `data-store` node (e.g., dropped CSV/JSON files). */
+	seedStoreBuffer(nodeId: string, items: WorldIntelItem[], maxKeep = 120) {
+		if (!items || items.length === 0) return;
+		const existing = this.storeBuffers.get(nodeId) ?? [];
+		this.storeBuffers.set(nodeId, [...items, ...existing].slice(0, maxKeep));
 		this.lastEvalKey = "";
 		this.lastEvalResult = null;
 	}
@@ -490,6 +505,83 @@ export class GraphPipelineEngine {
 			}),
 		);
 
+		// 1b. Poll server-proxied `stream-source` and opt-in `file-watcher` nodes with throttling
+		const extPollNodes = nodes.filter(
+			(n) =>
+				!n.isGhost &&
+				n.config.enabled !== false &&
+				((n.specialKind === "stream-source" && Boolean(n.config.streamUrl?.trim())) ||
+					n.specialKind === "file-watcher"),
+		);
+		await Promise.all(
+			extPollNodes.map(async (node) => {
+				const last = this.externalPollAt.get(node.id) ?? 0;
+				const minGap = Math.max(
+					2500,
+					node.config.pollIntervalMs ?? (node.specialKind === "stream-source" ? 4000 : 5000),
+				);
+				if (Date.now() - last < minGap || this.inFlight.has(node.id)) return;
+				this.inFlight.add(node.id);
+				this.externalPollAt.set(node.id, Date.now());
+				try {
+					if (node.specialKind === "stream-source" && node.config.streamUrl) {
+						const res = await pollStreamSourceFn({
+							data: {
+								nodeId: node.id,
+								url: node.config.streamUrl,
+								protocol: node.config.streamProtocol ?? "sse",
+							},
+						});
+						if (res.ok && res.events.length > 0) {
+							this.externalErrors.delete(node.id);
+							this.ingestExternalRecords(
+								node.id,
+								res.events.map((ev) => ({
+									id: ev.id,
+									title: ev.title,
+									summary: ev.summary,
+									source: node.label,
+									category: "stream",
+									timestamp: ev.at,
+								})),
+							);
+							refreshedSources.add(node.id);
+						} else if (res.error) {
+							this.externalErrors.set(node.id, res.error);
+						}
+					} else if (node.specialKind === "file-watcher") {
+						const res = await pollWorkspaceWatcherFn({
+							data: { nodeId: node.id, watchPath: node.config.watchPath || "." },
+						});
+						if (res.ok && res.events.length > 0) {
+							this.externalErrors.delete(node.id);
+							this.ingestExternalRecords(
+								node.id,
+								res.events.map((ev) => ({
+									id: ev.id,
+									title: ev.title,
+									summary: ev.summary,
+									source: node.label,
+									category: "workspace",
+									timestamp: ev.at,
+								})),
+							);
+							refreshedSources.add(node.id);
+						} else if (res.error) {
+							this.externalErrors.set(node.id, res.error);
+						}
+					}
+				} catch (err) {
+					this.externalErrors.set(
+						node.id,
+						err instanceof Error ? err.message : "Poll failed",
+					);
+				} finally {
+					this.inFlight.delete(node.id);
+				}
+			}),
+		);
+
 		// Memoize evaluation when neither HTTP cache timestamps nor pipeline topology/configs changed
 		const evalKey = [
 			nodes
@@ -497,10 +589,17 @@ export class GraphPipelineEngine {
 					(n) =>
 						!n.isGhost &&
 						(n.specialKind === "http-source" ||
+							n.specialKind === "stream-source" ||
 							n.specialKind === "data-transform" ||
+							n.specialKind === "diff-watcher" ||
+							n.specialKind === "merge-join" ||
 							n.specialKind === "llm-transform" ||
 							n.specialKind === "condition-router" ||
+							n.specialKind === "approval-gate" ||
+							n.specialKind === "file-watcher" ||
 							n.specialKind === "data-store" ||
+							n.specialKind === "app-portal" ||
+							n.specialKind === "module-group" ||
 							n.specialKind === "intel-reader-display" ||
 							n.specialKind === "audio-output" ||
 							n.specialKind === "http-sink" ||
@@ -510,6 +609,11 @@ export class GraphPipelineEngine {
 				.map((n) => {
 					const cached = this.httpCache.get(n.id);
 					const cachedLlm = this.llmCache.get(n.id);
+					const extCount = this.externalBuffers.get(n.id)?.length ?? 0;
+					const extErr = this.externalErrors.get(n.id) ?? "";
+					const gatePend = this.gatePending.get(n.id)?.size ?? 0;
+					const gateApp = this.gateApproved.get(n.id)?.length ?? 0;
+					const storeCount = this.storeBuffers.get(n.id)?.length ?? 0;
 					// Include a 30s retry bucket when an llm-transform previously errored
 					const llmErrorRetryBucket = cachedLlm?.error
 						? Math.floor(Date.now() / 30_000)
@@ -518,6 +622,22 @@ export class GraphPipelineEngine {
 						n.id,
 						n.specialKind,
 						n.config.url ?? "",
+						n.config.streamUrl ?? "",
+						n.config.streamProtocol ?? "",
+						n.config.diffKeyField ?? "",
+						n.config.diffThreshold ?? "",
+						n.config.diffEmitRemoved ? 1 : 0,
+						n.config.joinMode ?? "",
+						n.config.joinKeyField ?? "",
+						n.config.joinRadiusKm ?? "",
+						n.config.watchPath ?? "",
+						n.config.watchGlob ?? "",
+						n.config.approvalPrompt ?? "",
+						extCount,
+						extErr,
+						gatePend,
+						gateApp,
+						storeCount,
 						n.config.httpMethod ?? "GET",
 						n.config.httpHeadersJson ?? "",
 						n.config.httpBodyJson ?? "",
@@ -585,10 +705,17 @@ export class GraphPipelineEngine {
 		const rawByNode = new Map<string, unknown>();
 		const recordsByNode: Record<string, WorldIntelItem[]> = {};
 		const recordsByNodePort = new Map<string, WorldIntelItem[]>();
-		const getEdgeRecords = (edge: GraphEdge): WorldIntelItem[] =>
-			recordsByNodePort.get(`${edge.fromNode}:${edge.fromPort}`) ??
-			recordsByNode[edge.fromNode] ??
-			[];
+		const getEdgeRecords = (edge: GraphEdge): WorldIntelItem[] => {
+			const base =
+				recordsByNodePort.get(`${edge.fromNode}:${edge.fromPort}`) ??
+				recordsByNode[edge.fromNode] ??
+				[];
+			const injected = this.injectedEdgeItems.get(edge.id);
+			if (injected && injected.length > 0) {
+				return [...injected, ...base];
+			}
+			return base;
+		};
 		const nodeErrorMap = new Map<string, string>();
 		const nodeWarningMap = new Map<string, string>();
 		const upstreamCountMap = new Map<string, number>();
@@ -1008,28 +1135,42 @@ export class GraphPipelineEngine {
 				const keyField = node.config.diffKeyField?.trim() || "id";
 				const threshold = Number(node.config.diffThreshold ?? 0);
 				const emitRemoved = Boolean(node.config.diffEmitRemoved);
+				const stripVolatile = (rec: Record<string, unknown>) => {
+					const copy: Record<string, unknown> = {};
+					for (const [k, v] of Object.entries(rec)) {
+						if (k === "timestamp" || k === "id" || k === "_diff" || k === "_delta") continue;
+						copy[k] = v;
+					}
+					return copy;
+				};
 				const prior = this.diffSnapshots.get(node.id) ?? new Map<string, Record<string, unknown>>();
 				const nextSnap = new Map<string, Record<string, unknown>>();
 				const deltas: WorldIntelItem[] = [];
 				for (const edge of incomingEdges) {
 					for (const rec of getEdgeRecords(edge)) {
-						const rawKey = String(getByPath(rec, keyField) ?? rec.id ?? rec.title);
-						const obj = rec as unknown as Record<string, unknown>;
-						nextSnap.set(rawKey, obj);
+						const rawKey = String(getByPath(rec, keyField) ?? rec.title ?? rec.id);
+						const cleanObj = stripVolatile(rec as unknown as Record<string, unknown>);
+						nextSnap.set(rawKey, cleanObj);
 						const prev = prior.get(rawKey);
 						if (!prev) {
-							deltas.push({ ...rec, summary: `[ADDED] ${rec.summary}` });
-						} else if (JSON.stringify(prev) !== JSON.stringify(obj)) {
+							deltas.push({ ...rec, summary: `[ADDED] ${rec.summary}`, ...({ _diff: "added" } as object) });
+						} else if (JSON.stringify(prev) !== JSON.stringify(cleanObj)) {
 							let passes = true;
+							let numDelta: number | undefined;
 							if (threshold > 0) {
-								const curNum = Number(obj.value ?? obj.mag ?? obj.price ?? NaN);
+								const curNum = Number(cleanObj.value ?? cleanObj.mag ?? cleanObj.price ?? NaN);
 								const prevNum = Number(prev.value ?? prev.mag ?? prev.price ?? NaN);
 								if (Number.isFinite(curNum) && Number.isFinite(prevNum)) {
-									passes = Math.abs(curNum - prevNum) >= threshold;
+									numDelta = curNum - prevNum;
+									passes = Math.abs(numDelta) >= threshold;
 								}
 							}
 							if (passes) {
-								deltas.push({ ...rec, summary: `[CHANGED] ${rec.summary}` });
+								deltas.push({
+									...rec,
+									summary: `[CHANGED] ${rec.summary}`,
+									...({ _diff: "changed", _delta: numDelta } as object),
+								});
 							}
 						}
 					}
@@ -1044,6 +1185,7 @@ export class GraphPipelineEngine {
 								source: node.label,
 								category: String(prev.category ?? "diff"),
 								timestamp: Date.now(),
+								...({ _diff: "removed" } as object),
 							});
 						}
 					}
@@ -1168,7 +1310,7 @@ export class GraphPipelineEngine {
 				if (pending.size > 0) {
 					statusUpdates.push({
 						nodeId: node.id,
-						status: "idle",
+						status: "awaiting_approval",
 						lastEvent: `Awaiting approval (${pending.size} pending)`,
 						metrics: { throughput: pending.size },
 					});
@@ -1374,10 +1516,17 @@ export class GraphPipelineEngine {
 			if (node.isGhost) continue;
 			if (
 				node.specialKind !== "http-source" &&
+				node.specialKind !== "stream-source" &&
 				node.specialKind !== "data-transform" &&
+				node.specialKind !== "diff-watcher" &&
+				node.specialKind !== "merge-join" &&
 				node.specialKind !== "llm-transform" &&
 				node.specialKind !== "condition-router" &&
+				node.specialKind !== "approval-gate" &&
+				node.specialKind !== "file-watcher" &&
 				node.specialKind !== "data-store" &&
+				node.specialKind !== "app-portal" &&
+				node.specialKind !== "module-group" &&
 				node.specialKind !== "intel-reader-display" &&
 				node.specialKind !== "audio-output" &&
 				node.specialKind !== "http-sink" &&
@@ -1431,6 +1580,9 @@ export class GraphPipelineEngine {
 				updatedAt: cached?.fetchedAt ?? Date.now(),
 			});
 		}
+
+		// Consume one-shot injected wiretap packets after propagating them through the DAG
+		this.injectedEdgeItems.clear();
 
 		const result: PipelineEvaluationResult = {
 			recordsByNode,

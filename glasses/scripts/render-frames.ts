@@ -48,9 +48,10 @@ function rawPng(frame: Uint8Array): Buffer {
   return c.toBuffer("image/png");
 }
 
-const scenes: Array<{ view: "scope" | "vitals"; name: string }> = [
+const scenes: Array<{ view: "scope" | "vitals" | "vox"; name: string }> = [
   { view: "scope", name: "scope" },
   { view: "vitals", name: "vitals" },
+  { view: "vox", name: "vox" },
 ];
 
 let index = 0;

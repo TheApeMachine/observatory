@@ -62,8 +62,9 @@ export interface ObservatoryOsContext {
 	nodes: Array<{ id: string; label: string; kind: string; status: string }>;
 	edges: Array<{ from: string; to: string }>;
 	tasks: Array<{ id: string; title: string; status: string }>;
-	incidents: Array<{ id: string; title: string; severity?: string }>;
-	headlines: Array<{ title: string; source?: string }>;
+	incidents: Array<{ id: string; title: string; message?: string; severity?: string; nodeId?: string; nodeLabel?: string }>;
+	headlines: Array<{ title: string; source?: string; summary?: string; category?: string }>;
+	intel?: Array<{ title: string; source?: string; summary?: string; category?: string }>;
 	memories: Array<{ key: string; value: string; category?: string }>;
 	forgeMissions?: Array<{
 		id: string;
@@ -124,6 +125,7 @@ export interface VoiceBridgeCallbacks {
 	onOsAction?: (ev: VoiceOsActionEvent) => void;
 	onImplicitAction?: (ev: VoiceImplicitActionEvent) => void;
 	onImplicitMemories?: (entries: VoiceMemoryEntry[]) => void;
+	onTurnMetrics?: (metrics: { turnId?: number; asrMs: number; llmTtftMs: number; ttsTtfaMs: number }) => void;
 	onError?: (message: string) => void;
 }
 
@@ -380,6 +382,15 @@ export class VoiceBridge {
 		}
 		if (type === "user_transcript" && typeof msg.text === "string") {
 			this.cb.onUserTranscript?.(msg as unknown as UserTranscriptEvent);
+			return;
+		}
+		if (type === "turn_metrics") {
+			this.cb.onTurnMetrics?.({
+				turnId: typeof msg.turnId === "number" ? msg.turnId : undefined,
+				asrMs: Number(msg.asrMs ?? 0),
+				llmTtftMs: Number(msg.llmTtftMs ?? 0),
+				ttsTtfaMs: Number(msg.ttsTtfaMs ?? 0),
+			});
 			return;
 		}
 		if (type === "os_action" && typeof msg.goal === "string") {

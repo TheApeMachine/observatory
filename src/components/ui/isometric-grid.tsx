@@ -182,7 +182,15 @@ interface IsometricGridProps {
 	tourFlowSeq?: number;
 	letterboxActive?: boolean;
 	orbitalStandby?: boolean;
-	memories?: Array<{ id: string; category: string; key: string }>;
+	memories?: Array<{
+		id: string;
+		category: string;
+		key: string;
+		value?: string;
+		tags?: string[];
+		links?: string[];
+		embedding?: number[];
+	}>;
 	artifacts?: Array<{ id: string; title: string }>;
 	onSpeakingNodePan?: (pan: number) => void;
 	visualDensity?: "minimal" | "balanced" | "cinema";
@@ -223,6 +231,9 @@ interface IsometricGridProps {
 		participantIds?: string[];
 	} | null;
 	highlightedNodeId?: string | null;
+	selectedIds?: string[];
+	onToggleMultiSelect?: (nodeId: string) => void;
+	onPromoteArtifact?: (artifactId: string, title: string) => void;
 }
 
 interface ProjectedMemoryTag {
@@ -3362,10 +3373,36 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				return;
 			}
 
+			// Direct click on hovering Forge Tier-1 Artifact Monoliths -> promote to live App Portal
+			if (props.onPromoteArtifact && canvasEl) {
+				const rect = canvasEl.getBoundingClientRect();
+				pointer.set(
+					((e.clientX - rect.left) / rect.width) * 2 - 1,
+					-((e.clientY - rect.top) / rect.height) * 2 + 1,
+				);
+				raycaster.setFromCamera(pointer, camera);
+				const monoGroup = world.getObjectByName("ext-artifact-monoliths");
+				if (monoGroup && monoGroup.visible) {
+					const mHits = raycaster.intersectObjects(monoGroup.children, true);
+					const artHit = mHits.find((h) => Boolean(h.object.userData?.artifactId));
+					if (artHit) {
+						props.onPromoteArtifact(
+							String(artHit.object.userData.artifactId),
+							String(artHit.object.userData.artifactTitle ?? "Forge Artifact"),
+						);
+						return;
+					}
+				}
+			}
+
 			const nid = pickNodeAt(e.clientX, e.clientY);
 			if (nid) {
 				setSelectedConduitId(null);
-				props.onSelect(nid);
+				if (e.shiftKey && props.onToggleMultiSelect) {
+					props.onToggleMultiSelect(nid);
+				} else {
+					props.onSelect(nid);
+				}
 				return;
 			}
 
@@ -3557,7 +3594,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				const nextLabels: ProjectedLabel[] = [];
 
 				for (const rig of rigs.values()) {
-					const isSelected = rig.node.id === selId;
+					const isSelected =
+						rig.node.id === selId ||
+						rig.node.id === props.highlightedNodeId ||
+						Boolean(props.selectedIds?.includes(rig.node.id));
 					const isMovingThis = rig.node.id === props.movingNodeId;
 					const targetRingOp = rig.isGhost
 						? 0.55 + Math.sin(t * 4) * 0.25
@@ -5008,6 +5048,24 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 									title="Dive seamlessly into full-screen Mapbox GL 3D Globe"
 								>
 									🌍 Expand
+								</Control.Button>
+							</Show>
+							<Show when={props.nodes.find((n) => n.id === lbl().id)?.specialKind === "app-portal"}>
+								<Control.Button
+									variant="primary"
+									onClick={() => props.onOpenAppPortal?.(lbl().id)}
+									title="Open interactive sandboxed App Portal"
+								>
+									⤢ Open Portal
+								</Control.Button>
+							</Show>
+							<Show when={props.nodes.find((n) => n.id === lbl().id)?.specialKind === "module-group"}>
+								<Control.Button
+									variant="primary"
+									onClick={() => props.onOpenModule?.(lbl().id)}
+									title="Dive into collapsed 3D module sub-graph"
+								>
+									⊞ Dive In
 								</Control.Button>
 							</Show>
 							<Show when={lbl().isReader && lbl().readerCount > 0}>

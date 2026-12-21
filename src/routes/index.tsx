@@ -60,7 +60,7 @@ import {
 	type VoiceSettings,
 	type WorldIntelItem,
 } from "../lib/graph-ir";
-import { retrieveHybridMemories } from "../lib/memory-graph";
+import { inferMemoryTags, retrieveHybridMemories } from "../lib/memory-graph";
 import {
 	appendCheckpoint,
 	checkpointToGhostProposal,
@@ -68,7 +68,10 @@ import {
 	createCheckpoint,
 } from "../lib/time-machine";
 import { selectNextQueuedTasks } from "../lib/task-scheduler";
-import { analyzeVisionImageFn } from "../server/runtime-bridge";
+import {
+	analyzeVisionImageFn,
+	computeEmbeddingFn,
+} from "../server/runtime-bridge";
 import { protocols, sharedProtocols } from "../lib/mockup-catalog";
 import {
 	pickNextAutoHealIncident,
@@ -223,6 +226,25 @@ function ObservatoryHome() {
 			for (const snap of pipelineSnapshots()) {
 				nodeItemCounts[snap.nodeId] = snap.itemCount;
 			}
+			const gp = ghostProposal();
+			const firstGate = pendingApprovals()[0];
+			const pendingApp = gp
+				? {
+						id: `ghost::${gp.id}`,
+						sourceKind: "ghost-proposal" as const,
+						title: gp.summary.slice(0, 64),
+						summary: `${gp.nodes.length} nodes · ${gp.edges.length} links`,
+						nodeLabel: gp.proposerLabel,
+					}
+				: firstGate
+					? {
+							id: firstGate.id,
+							sourceKind: "approval-gate" as const,
+							title: firstGate.title,
+							summary: firstGate.summary,
+							nodeLabel: firstGate.nodeLabel,
+						}
+					: null;
 			return {
 				nodes: nodes(),
 				edges: edges(),
@@ -233,6 +255,12 @@ function ObservatoryHome() {
 				nodeItemCounts,
 				governance: governanceMode(),
 				hudStatus: g2HudStatus(),
+				pendingApproval: pendingApp,
+				voxCaption: {
+					user: interimTranscript() || speechBubble()?.headline || "",
+					reply: speechBubble()?.body || "",
+					level: listening() ? 0.65 : anyVoiceSpeaking() ? 0.85 : 0.14,
+				},
 			};
 		});
 		// Poll one-shot commands sent from the Even G2 glasses or companion UI.
@@ -247,11 +275,40 @@ function ObservatoryHome() {
 						action?: string;
 						text?: string;
 						nodeId?: string;
+						id?: string;
+						slot?: number;
 					} | null;
 				};
 				const cmd = body.command;
 				if (!cmd?.action) return;
-				if (cmd.action === "run_directive" && cmd.text?.trim()) {
+				if (cmd.action === "approve_pending") {
+					if (cmd.id?.startsWith("ghost::") || ghostProposal()) {
+						approveGhost();
+						logWhisper("Glasses approved Warden Ghost Blueprint.");
+					} else if (cmd.id?.includes("::")) {
+						const [gateId, itemId] = cmd.id.split("::");
+						pipelineEngine.approveGate(gateId, itemId);
+						void runPipelinePass();
+						logWhisper("Glasses approved pending Approval Gate packet.");
+					}
+				} else if (cmd.action === "reject_pending") {
+					if (cmd.id?.startsWith("ghost::") || ghostProposal()) {
+						setGhostProposal(null);
+						logWhisper("Glasses rejected Warden Ghost Blueprint.");
+					} else if (cmd.id?.includes("::")) {
+						const [gateId, itemId] = cmd.id.split("::");
+						pipelineEngine.rejectGate(gateId, itemId);
+						void runPipelinePass();
+						logWhisper("Glasses rejected pending Approval Gate packet.");
+					}
+				} else if (cmd.action === "cam_slot" && cmd.slot) {
+					const s = Math.max(1, Math.min(4, Number(cmd.slot))) as 1 | 2 | 3 | 4;
+					triggerCamSlot(s, false);
+					logWhisper(`Glasses switched to CAM 0${s}.`);
+				} else if (cmd.action === "toggle_sky_view") {
+					setSkyViewActive((v) => !v);
+					logWhisper("Glasses toggled Memory Sky View.");
+				} else if (cmd.action === "run_directive" && cmd.text?.trim()) {
 					enqueueUserGoal(cmd.text.trim(), { fromVoice: false });
 				} else if (cmd.action === "poll_all") {
 					const httpIds = nodes()
@@ -476,11 +533,167 @@ function ObservatoryHome() {
 	const [selectedMemoryId, setSelectedMemoryId] = createSignal<string | null>(null);
 	const [flamegraphOpen, setFlamegraphOpen] = createSignal(false);
 	const [highlightedNodeId, setHighlightedNodeId] = createSignal<string | null>(null);
-	const [, setVoiceCascadeSpans] = createSignal<ExecutionLatencySpan[]>([]);
-	const [voiceCascadeSpansRead] = [() => [] as ExecutionLatencySpan[]];
-	void voiceCascadeSpansRead;
-	void setVoiceCascadeSpans;
+	const [voiceCascadeSpans, setVoiceCascadeSpans] = createSignal<ExecutionLatencySpan[]>([]);
 	const [activeModuleId, setActiveModuleId] = createSignal<string | null>(null);
+	const [selectedIds, setSelectedIds] = createSignal<string[]>([]);
+	const toggleMultiSelect = (nid: string) => {
+		setSelectedIds((prev) =>
+			prev.includes(nid) ? prev.filter((x) => x !== nid) : [...prev, nid],
+		);
+	};
+	const visibleBoardNodes = createMemo<GraphNode[]>(() => {
+		const modId = activeModuleId();
+		if (!modId) return nodes();
+		const mod = nodes().find((n) => n.id === modId);
+		return mod?.config.moduleInternalNodes ?? [];
+	});
+	const visibleBoardEdges = createMemo<GraphEdge[]>(() => {
+		const modId = activeModuleId();
+		if (!modId) return edges();
+		const mod = nodes().find((n) => n.id === modId);
+		return mod?.config.moduleInternalEdges ?? [];
+	});
+	const handleCollapseToModule = (memberIdsArg?: string[]) => {
+		const ids = memberIdsArg ?? selectedIds();
+		const uniq = [...new Set(ids)].filter((id) =>
+			nodes().some((n) => !n.isGhost && n.id === id && n.specialKind !== "module-group"),
+		);
+		if (uniq.length < 2) {
+			logWhisper("Shift+Click 2 or more nodes to collapse into a 3D Module.");
+			return;
+		}
+		recordCheckpoint(`Before Collapse Module (${uniq.length}N)`, "module");
+		const memberSet = new Set(uniq);
+		const innerNodes = nodes().filter((n) => memberSet.has(n.id));
+		const innerEdges = edges().filter(
+			(e) => !e.isGhost && memberSet.has(e.fromNode) && memberSet.has(e.toNode),
+		);
+		const avgX = Math.round(innerNodes.reduce((s, n) => s + n.grid[0], 0) / innerNodes.length);
+		const avgZ = Math.round(innerNodes.reduce((s, n) => s + n.grid[1], 0) / innerNodes.length);
+		const modId = `mod-${Date.now().toString(36)}`;
+		const boundaryEdges: Array<{ edge: GraphEdge; side: "in" | "out"; origNodeId: string }> = [];
+		const nextEdges: GraphEdge[] = [];
+		for (const e of edges()) {
+			if (e.isGhost) continue;
+			const fromIn = memberSet.has(e.fromNode);
+			const toIn = memberSet.has(e.toNode);
+			if (fromIn && toIn) continue;
+			if (fromIn && !toIn) {
+				boundaryEdges.push({ edge: e, side: "out", origNodeId: e.fromNode });
+				nextEdges.push({ ...e, fromNode: modId, fromPort: 0 });
+			} else if (!fromIn && toIn) {
+				boundaryEdges.push({ edge: e, side: "in", origNodeId: e.toNode });
+				nextEdges.push({ ...e, toNode: modId, toPort: 0 });
+			} else {
+				nextEdges.push(e);
+			}
+		}
+		const modNode: GraphNode = {
+			id: modId,
+			componentId: SPECIAL_NODES["module-group"].fallbackComponentId,
+			specialKind: "module-group",
+			label: `Module (${innerNodes.length} nodes)`,
+			category: "Composable Pipelines",
+			grid: [avgX, avgZ],
+			turn: 0,
+			typeIndex: 0,
+			stateIndex: 0,
+			region: { label: "Module", lng: 0, lat: 0 },
+			config: {
+				moduleCollapsed: true,
+				moduleMemberIds: uniq,
+				moduleInternalNodes: innerNodes,
+				moduleInternalEdges: innerEdges,
+				moduleBoundaryEdges: boundaryEdges,
+				moduleBoundarySummary: `${innerNodes.length} encapsulated nodes`,
+			},
+			runtimeState: { status: "idle", metrics: { entityCount: innerNodes.length } },
+		};
+		setNodes((prev) => [...prev.filter((n) => !memberSet.has(n.id)), modNode]);
+		setEdges(nextEdges);
+		setSelectedIds([]);
+		setSelectedId(modId);
+		logWhisper(`⊞ Collapsed ${innerNodes.length} nodes into composite 3D Module.`);
+	};
+	const handleUnpackModule = (modId: string) => {
+		const mod = nodes().find((n) => n.id === modId && n.specialKind === "module-group");
+		if (!mod) return;
+		recordCheckpoint(`Before Unpack ${mod.label}`, "module");
+		const innerNodes = mod.config.moduleInternalNodes ?? [];
+		const innerEdges = mod.config.moduleInternalEdges ?? [];
+		const boundary = mod.config.moduleBoundaryEdges ?? [];
+		const restoredEdges: GraphEdge[] = edges()
+			.filter((e) => e.fromNode !== modId && e.toNode !== modId)
+			.concat(innerEdges, boundary.map((b) => b.edge));
+		setNodes((prev) => [...prev.filter((n) => n.id !== modId), ...innerNodes]);
+		setEdges(restoredEdges);
+		setActiveModuleId(null);
+		setPopover(null);
+		logWhisper(`⊟ Unpacked ${mod.label} (${innerNodes.length} nodes restored).`);
+	};
+	const handlePromoteArtifact = (artifactId: string, title: string) => {
+		const existing = nodes().find(
+			(n) => !n.isGhost && n.specialKind === "app-portal" && n.config.portalArtifactId === artifactId,
+		);
+		if (existing) {
+			setOpenPortalNodeId(existing.id);
+			return;
+		}
+		const portalId = `portal-${artifactId.slice(0, 12)}`;
+		const portalNode: GraphNode = {
+			id: portalId,
+			componentId: SPECIAL_NODES["app-portal"].fallbackComponentId,
+			specialKind: "app-portal",
+			label: title.slice(0, 26),
+			category: "Composable Pipelines",
+			grid: [2, 2],
+			turn: 0,
+			typeIndex: 0,
+			stateIndex: 0,
+			region: { label: "Forge", lng: 0, lat: 0 },
+			config: { portalArtifactId: artifactId, portalTitle: title, portalMode: "dashboard" },
+			runtimeState: { status: "idle", metrics: {} },
+		};
+		commitMutation([portalNode], [], [], [], [], "forge-artifact");
+		setOpenPortalNodeId(portalId);
+		logWhisper(`⤢ Promoted Forge artifact "${title}" to live App Portal.`);
+	};
+	const handleReplayMission = (task: OsTask) => {
+		const evs = task.replayEvents ?? [];
+		if (evs.length === 0) return;
+		logWhisper(`▶ Replaying "${task.title}" (${evs.length} events @ 2× speed)…`);
+		const baseAt = evs[0].at;
+		for (const ev of evs) {
+			const delay = Math.max(0, Math.min(6000, Math.round((ev.at - baseAt) / 2)));
+			window.setTimeout(() => {
+				if (ev.kind === "pulse" && ev.edgeId) {
+					pulseEdge(ev.edgeId);
+				} else if (ev.kind === "beam" && ev.fromId) {
+					setConstructionBeams((prev) => [
+						...prev.slice(-10),
+						{
+							id: `rpl-b-${Date.now()}-${Math.random()}`,
+							fromNodeId: ev.fromId!,
+							targetGrid: [0, 0],
+							color: ev.color ?? "#38BDF8",
+							createdAt: Date.now(),
+						},
+					]);
+				} else if (ev.kind === "delegate" && ev.fromId && ev.toId) {
+					setDelegationBeams((prev) => [
+						...prev.slice(-10),
+						{
+							id: `rpl-d-${Date.now()}-${Math.random()}`,
+							fromNodeId: ev.fromId!,
+							toNodeId: ev.toId!,
+							label: ev.label ?? "Replay",
+							createdAt: Date.now(),
+						},
+					]);
+				}
+			}, delay);
+		}
+	};
 	const [timeMachineCheckpoints, setTimeMachineCheckpoints] = createSignal<TimeMachineCheckpoint[]>([]);
 	const [pendingApprovals, setPendingApprovals] = createSignal<PendingApprovalItem[]>([]);
 	const [councilState, setCouncilState] = createSignal<{
@@ -490,9 +703,15 @@ function ObservatoryHome() {
 		topic?: string;
 	} | null>(null);
 	const runningAgentIds = new Set<string>();
-	void runningAgentIds;
-	void selectNextQueuedTasks;
-	void checkpointToGhostProposal;
+	let mutationChain: Promise<void> = Promise.resolve();
+	const runSerializedMutation = (fn: () => void) => {
+		mutationChain = mutationChain
+			.then(() => {
+				fn();
+			})
+			.catch(() => {});
+		return mutationChain;
+	};
 	const recordCheckpoint = (label: string, cause: string) => {
 		const cp = createCheckpoint({
 			nodes: nodes(),
@@ -532,37 +751,40 @@ function ObservatoryHome() {
 		const roles = rolesArg?.length ? rolesArg : ["Architect", "Risk Critic", "Researcher"];
 		setCouncilState({ active: true, participantIds: robots.map((r) => r.id), topic });
 		logWhisper(`⚖ Convening Spatial Council (${robots.map((r) => r.label).join(", ")}) on "${topic}"`);
-		robots.forEach((robot, idx) => {
-			const role = roles[idx] ?? "Advisor";
-			window.setTimeout(() => {
+
+		void (async () => {
+			const blackboard: string[] = [];
+			for (let idx = 0; idx < robots.length; idx++) {
+				const robot = robots[idx];
+				const role = roles[idx] ?? "Advisor";
 				setCouncilState({
 					active: true,
 					speakerNodeId: robot.id,
 					participantIds: robots.map((r) => r.id),
 					topic,
 				});
-				const line =
-					idx === 0
-						? `[${role}] Recommend wiring a composable DAG lane with diff-watcher before alerting.`
-						: idx === 1
-							? `[${role}] Guard outbound sinks behind an approval-gate and verify SSRF policy rules.`
-							: `[${role}] Attach semantic memory tags so future tasks recall our decision automatically.`;
+				const prompt = [
+					`SPATIAL COUNCIL TURN (${role}): Topic: "${topic}".`,
+					blackboard.length > 0 ? `Prior council takes:\n${blackboard.join("\n")}` : "You speak first.",
+					"Give a crisp, opinionated 1-2 sentence take from your role. Do NOT mutate the graph yet.",
+				].join("\n\n");
+				const res = await runArchitectOrAgent(robot.id, prompt, { isIdle: true });
+				const take = res.reply?.trim() || `Standing by as ${role} on ${topic}.`;
+				blackboard.push(`${robot.label} (${role}): ${take}`);
 				setSpeechBubble({
 					nodeId: robot.id,
 					agentLabel: `${robot.label} · ${role}`,
 					headline: `Council · ${role}`,
-					body: line,
+					body: take,
 					kind: "speech",
 					updatedAt: Date.now(),
 				});
-				if (voiceReplyEnabled()) speakAsNode(robot.id, line, false);
-			}, idx * 3600);
-		});
-		window.setTimeout(() => {
+				if (voiceReplyEnabled()) speakAsNode(robot.id, take, false);
+			}
 			setCouncilState(null);
 			triggerEurekaCue();
 			logWhisper(`⚖ Spatial Council concluded consensus on "${topic}".`);
-		}, robots.length * 3600 + 1800);
+		})();
 	};
 	const handleDropPayload = async (payload: {
 		kind: "url" | "file";
@@ -717,10 +939,49 @@ function ObservatoryHome() {
 				config: {},
 				runtimeState: { status: "streaming", metrics: { entityCount: items.length } },
 			};
-			pipelineEngine.ingestExternalRecords(idBase, items);
-			commitMutation([storeNode], [], [], [], [], "drag-drop");
+			const dispNode: GraphNode = {
+				id: `${idBase}-disp`,
+				componentId: SPECIAL_NODES["intel-reader-display"].fallbackComponentId,
+				specialKind: "intel-reader-display",
+				label: `${f.name.slice(0, 18)} Display`,
+				category: "Composable Pipelines",
+				grid: [payload.cell[0] + 1, payload.cell[1]],
+				turn: 0,
+				typeIndex: 0,
+				stateIndex: 0,
+				region: { label: "Local", lng: 0, lat: 0 },
+				config: {},
+				runtimeState: { status: "idle", metrics: {} },
+			};
+			const newNodes: GraphNode[] = [storeNode, dispNode];
+			const newEdges: GraphEdge[] = [
+				{
+					id: `${idBase}-to-disp`,
+					fromNode: storeNode.id,
+					fromPort: 0,
+					toNode: dispNode.id,
+					toPort: 0,
+					protocol: "sse",
+					contract: "data_stream",
+				},
+			];
+			const existingGlobe = nodes().find((n) => !n.isGhost && n.specialKind === "world-globe");
+			if (existingGlobe && items.some((it) => it.lat !== undefined && it.lng !== undefined)) {
+				newEdges.push({
+					id: `${idBase}-to-globe`,
+					fromNode: storeNode.id,
+					fromPort: 0,
+					toNode: existingGlobe.id,
+					toPort: 0,
+					protocol: "websocket",
+					contract: "geo_stream",
+				});
+			}
+			pipelineEngine.seedStoreBuffer(idBase, items);
+			commitMutation(newNodes, newEdges, [], [], [], "drag-drop");
 			setManualIntel((prev) => [...items.slice(0, 12), ...prev].slice(0, 48));
-			logWhisper(`Ingested ${items.length} records from "${f.name}" into new Dataset Store.`);
+			void runPipelinePass();
+			logWhisper(`Ingested ${items.length} records from "${f.name}" → Dataset Store + Holo Display.`);
 		}
 	};
 	const timeMachineDiff = createMemo(() => {
@@ -832,18 +1093,43 @@ function ObservatoryHome() {
 
 	const upsertMemories = (incoming: OsMemoryEntry[]) => {
 		if (incoming.length === 0) return;
+		const enriched = incoming.map((entry) => ({
+			...entry,
+			tags: entry.tags?.length ? entry.tags : inferMemoryTags(entry),
+		}));
 		setMemories((prev) => {
 			const map = new Map<string, OsMemoryEntry>();
 			for (const entry of prev) {
 				map.set(entry.key.trim().toLowerCase(), entry);
 			}
-			for (const entry of incoming) {
+			for (const entry of enriched) {
 				map.set(entry.key.trim().toLowerCase(), entry);
 			}
 			return [...map.values()]
 				.sort((a, b) => b.updatedAt - a.updatedAt)
 				.slice(0, 60);
 		});
+		// Best-effort async embedding enrichment via connected provider
+		const llm = primaryLlmNode();
+		if (llm?.config.baseUrl) {
+			for (const entry of enriched.slice(0, 3)) {
+				if (entry.embedding?.length) continue;
+				void computeEmbeddingFn({
+					data: {
+						text: `${entry.key}: ${entry.value}`,
+						baseUrl: llm.config.baseUrl,
+						apiKey: llm.config.apiKey,
+					},
+				}).then((res) => {
+					if (res.ok && res.embedding) {
+						const vec = res.embedding;
+						setMemories((prev) =>
+							prev.map((m) => (m.id === entry.id ? { ...m, embedding: vec } : m)),
+						);
+					}
+				}).catch(() => {});
+			}
+		}
 	};
 
 	const handleAddMemory = (
@@ -985,6 +1271,7 @@ function ObservatoryHome() {
 			runtimeRunning: runtimeRunning(),
 			governanceMode: governanceMode(),
 			allowDemoFallback: allowDemoFallback(),
+			timeMachineCheckpoints: timeMachineCheckpoints(),
 		};
 	};
 
@@ -1035,6 +1322,11 @@ function ObservatoryHome() {
 		if (ws.governanceMode) setGovernanceMode(ws.governanceMode);
 		if (ws.allowDemoFallback !== undefined) {
 			setAllowDemoFallback(ws.allowDemoFallback);
+		}
+		if (ws.timeMachineCheckpoints && ws.timeMachineCheckpoints.length > 0) {
+			setTimeMachineCheckpoints(ws.timeMachineCheckpoints);
+		} else {
+			recordCheckpoint("Initial Workspace", "hydrate");
 		}
 		setLastSavedAt(ws.savedAt);
 		nodeCounter = Math.max(nodeCounter, ws.nodes.length + 25);
@@ -2141,15 +2433,26 @@ function ObservatoryHome() {
 				})),
 				incidents: curIncidents
 					.filter((i) => i.status !== "resolved" && i.status !== "suppressed")
-					.slice(0, 6)
+					.slice(0, 8)
 					.map((i) => ({
 						id: i.id,
 						title: i.title,
+						message: i.message,
 						severity: i.severity,
+						nodeId: i.nodeId,
+						nodeLabel: i.nodeLabel,
 					})),
-				headlines: curIntel.slice(0, 6).map((h) => ({
+				headlines: curIntel.slice(0, 8).map((h) => ({
 					title: h.title,
 					source: h.source,
+					summary: h.summary,
+					category: h.category,
+				})),
+				intel: curIntel.slice(0, 12).map((h) => ({
+					title: h.title,
+					source: h.source,
+					summary: h.summary,
+					category: h.category,
 				})),
 				memories: curMem.slice(-12).map((m) => ({
 					key: m.key,
@@ -2588,6 +2891,14 @@ function ObservatoryHome() {
 			onImplicitMemories: (entries) => {
 				upsertMemories(entries);
 			},
+			onTurnMetrics: (m) => {
+				const now = Date.now();
+				setVoiceCascadeSpans([
+					{ id: `vm-asr-${now}`, label: "ASR (Parakeet)", kind: "voice_asr", startedAt: now, durationMs: m.asrMs },
+					{ id: `vm-llm-${now}`, label: "LLM TTFT", kind: "voice_llm", startedAt: now, durationMs: m.llmTtftMs },
+					{ id: `vm-tts-${now}`, label: "TTS TTFA", kind: "voice_tts", startedAt: now, durationMs: m.ttsTtfaMs },
+				]);
+			},
 			onError: (msg) => {
 				logWhisper(`Voice sidecar: ${msg}`);
 			},
@@ -2998,6 +3309,16 @@ function ObservatoryHome() {
 		removedEdgeIds: string[],
 		proposerNodeId: string,
 	) => {
+		void runSerializedMutation(() => {
+			recordCheckpoint(
+				newNodes.length > 0
+					? `+${newNodes.length} node${newNodes.length === 1 ? "" : "s"} (${proposerNodeId})`
+					: removedNodeIds.length > 0
+						? `Removed ${removedNodeIds.length} node${removedNodeIds.length === 1 ? "" : "s"}`
+						: "Graph update",
+				proposerNodeId,
+			);
+		});
 		for (const u of configUpdates) {
 			updateNodeConfig(u.nodeId, u.patch);
 		}
@@ -3099,6 +3420,12 @@ function ObservatoryHome() {
 			}));
 		}
 
+		const recordedReplayEvents: NonNullable<OsTask["replayEvents"]> = [];
+		const pushReplayEv = (ev: Omit<NonNullable<OsTask["replayEvents"]>[number], "at">) => {
+			if (recordedReplayEvents.length < 28) {
+				recordedReplayEvents.push({ at: Date.now(), ...ev });
+			}
+		};
 		const res = await executeAgentDirective(nodeId, prompt, {
 			getNodes: nodes,
 			getEdges: edges,
@@ -3187,10 +3514,16 @@ function ObservatoryHome() {
 					);
 				}
 			},
-			onPulseEdge: pulseEdge,
-			onBeam: (beam) =>
-				setConstructionBeams((prev) => [...prev.slice(-10), beam]),
+			onPulseEdge: (eid) => {
+				pushReplayEv({ kind: "pulse", edgeId: eid });
+				pulseEdge(eid);
+			},
+			onBeam: (beam) => {
+				pushReplayEv({ kind: "beam", fromId: beam.fromNodeId, color: beam.color });
+				setConstructionBeams((prev) => [...prev.slice(-10), beam]);
+			},
 			onUplink: (uplink) => {
+				pushReplayEv({ kind: "uplink", fromId: uplink.nodeId, color: uplink.color });
 				soundEngine.playUplink();
 				setUplinkBeams((prev) => [...prev.slice(-8), uplink]);
 			},
@@ -3211,6 +3544,9 @@ function ObservatoryHome() {
 			onLog: logWhisper,
 		});
 
+		if (opts?.taskId && recordedReplayEvents.length > 0) {
+			updateTaskById(opts.taskId, { replayEvents: recordedReplayEvents });
+		}
 		if (res.liveModel) setLiveModelOnline(true);
 
 		const assistantMsg: AgentChatMessage = {
@@ -3244,126 +3580,181 @@ function ObservatoryHome() {
 	};
 
 	const pumpTaskQueue = async () => {
-		if (schedulerBusy()) return;
-		const next = selectNextQueuedTask(tasks());
-		if (!next) return;
-
+		const picks = selectNextQueuedTasks(tasks(), runningAgentIds, 3);
+		if (picks.length === 0) return;
 		setSchedulerBusy(true);
 		setIdleCountdown(idleIntervalSec());
-		updateTaskById(next.id, {
-			status: "running",
-			startedAt: Date.now(),
-			cycleCount: next.cycleCount + 1,
-		});
 
-		try {
-			// If idle fires before a live local/cloud AI model is connected, inform cleanly without faking vertical pipelines
-			if (next.kind === "idle_daemon" && !liveModelOnline()) {
-				const summary =
-					"Master OS Auto-OS standing by — connect a live local AI model (Ollama / LM Studio / vLLM / OpenAI) on the AI Model node so the OS can autonomously explore and delegate builds to Biscuit · Graph Builder.";
-				setSpeechBubble({
-					nodeId: next.assignedAgentId,
-					agentLabel: next.assignedAgentLabel,
-					headline: "Idle Architect · Connect Local AI Model",
-					body: summary,
-					kind: "speech",
-					updatedAt: Date.now(),
-				});
+		for (const next of picks) {
+			runningAgentIds.add(next.assignedAgentId);
+			void (async () => {
+				const taskStartedAt = Date.now();
 				updateTaskById(next.id, {
-					status: "completed",
-					completedAt: Date.now(),
-					summary,
-					liveModel: false,
+					status: "running",
+					startedAt: taskStartedAt,
+					cycleCount: next.cycleCount + 1,
 				});
-				setNodeStatus(next.assignedAgentId, "idle", "Awaiting live AI model");
-				logWhisper(summary);
-			} else {
-				const res = await runArchitectOrAgent(next.assignedAgentId, next.goal, {
-					isIdle: next.kind === "idle_daemon",
-					taskId: next.id,
-				});
-				const failed = res.wireProtocol === "error";
-				updateTaskById(next.id, {
-					status: failed ? "failed" : "completed",
-					completedAt: Date.now(),
-					summary: res.reply,
-					providerUsed: res.providerUsed,
-					liveModel: res.liveModel,
-					toolCount: res.trace.length,
-					mutationCount: res.mutationCount,
-				});
-				if (!failed) {
-					voiceBridge.sendOsEvent({
-						kind: "task_complete",
-						summary: `Biscuit finished "${next.title}"`,
-						nodeId: next.assignedAgentId,
-					});
-				}
-
-				// Post-repair verification for self_heal missions
-				if (next.kind === "self_heal" && next.incidentFingerprint) {
-					const fp = next.incidentFingerprint;
-					setIncidents((prev) =>
-						prev.map((inc) =>
-							inc.fingerprint === fp
-								? {
-										...inc,
-										status:
-											inc.healAttempts >= inc.maxHealAttempts
-												? "suppressed"
-												: "open",
-										lastAttemptSummary: res.reply.slice(0, 160),
+				try {
+					if (next.kind === "idle_daemon" && !liveModelOnline()) {
+						const summary =
+							"Master OS Auto-OS standing by — connect a live local AI model (Ollama / LM Studio / vLLM / OpenAI) on the AI Model node.";
+						setSpeechBubble({
+							nodeId: next.assignedAgentId,
+							agentLabel: next.assignedAgentLabel,
+							headline: "Idle Architect · Connect Local AI Model",
+							body: summary,
+							kind: "speech",
+							updatedAt: Date.now(),
+						});
+						updateTaskById(next.id, {
+							status: "completed",
+							completedAt: Date.now(),
+							summary,
+							liveModel: false,
+						});
+						setNodeStatus(next.assignedAgentId, "idle", "Awaiting live AI model");
+						logWhisper(summary);
+					} else {
+						const res = await runArchitectOrAgent(next.assignedAgentId, next.goal, {
+							isIdle: next.kind === "idle_daemon",
+							taskId: next.id,
+						});
+						const failed = res.wireProtocol === "error";
+						const finishedAt = Date.now();
+						const durMs = Math.max(1, finishedAt - taskStartedAt);
+						const tps = res.totalTokens > 0 ? Math.round((res.totalTokens / durMs) * 1000) : undefined;
+						const spans: ExecutionLatencySpan[] = [
+							{
+								id: `sp-${next.id}-turn`,
+								label: next.assignedAgentLabel,
+								nodeId: next.assignedAgentId,
+								kind: "agent_turn",
+								startedAt: taskStartedAt,
+								durationMs: durMs,
+								tokensPerSec: tps,
+								ok: !failed,
+							},
+							...res.trace.slice(0, 6).map((tr, i) => ({
+								id: `sp-${next.id}-tool-${i}`,
+								label: tr.name,
+								nodeId: next.assignedAgentId,
+								kind: "tool" as const,
+								startedAt: taskStartedAt + i * 20,
+								durationMs: tr.durationMs,
+								ok: tr.ok,
+							})),
+						];
+						updateTaskById(next.id, {
+							status: failed ? "failed" : "completed",
+							completedAt: finishedAt,
+							summary: res.reply,
+							providerUsed: res.providerUsed,
+							liveModel: res.liveModel,
+							toolCount: res.trace.length,
+							mutationCount: res.mutationCount,
+							latencySpans: spans,
+						});
+						if (!failed) {
+							voiceBridge.sendOsEvent({
+								kind: "task_complete",
+								summary: `${next.assignedAgentLabel} finished "${next.title}"`,
+								nodeId: next.assignedAgentId,
+							});
+							// Wired Agent-to-Agent Chaining (message_out -> prompt_in, capped at hopDepth < 4)
+							if ((next.hopDepth ?? 0) < 4) {
+								const outEdges = edges().filter(
+									(e) => !e.isGhost && e.fromNode === next.assignedAgentId,
+								);
+								for (const oe of outEdges) {
+									const targetAgent = nodes().find(
+										(n) => !n.isGhost && n.id === oe.toNode && Boolean(n.agentPresetId),
+									);
+									if (targetAgent && res.reply?.trim()) {
+										setDelegationBeams((prev) => [
+											...prev.slice(-8),
+											{
+												id: `chain-${Date.now()}-${targetAgent.id}`,
+												fromNodeId: next.assignedAgentId,
+												toNodeId: targetAgent.id,
+												label: `Hop ${(next.hopDepth ?? 0) + 1}`,
+												createdAt: Date.now(),
+											},
+										]);
+										setTasks((prev) => [
+											...prev.slice(-29),
+											createOsTask({
+												title: `Chain → ${targetAgent.label}`,
+												goal: `Input from ${next.assignedAgentLabel}:\n${res.reply}`,
+												kind: "user_goal",
+												priority: "normal",
+												agent: targetAgent,
+												hopDepth: (next.hopDepth ?? 0) + 1,
+												parentTaskId: next.id,
+												speakReply: false,
+											}),
+										]);
 									}
-								: inc,
-						),
-					);
-					await runPipelinePass(next.targetNodeId);
-				}
+								}
+							}
+						}
+						if (next.kind === "self_heal" && next.incidentFingerprint) {
+							const fp = next.incidentFingerprint;
+							setIncidents((prev) =>
+								prev.map((inc) =>
+									inc.fingerprint === fp
+										? {
+												...inc,
+												status: failed ? "open" : "resolved",
+												lastAttemptSummary: res.reply.slice(0, 140),
+												resolvedAt: failed ? undefined : Date.now(),
+											}
+										: inc,
+								),
+							);
+							await runPipelinePass(next.targetNodeId);
+						}
 
-				// Speak response aloud for user goals (or idle briefs if opted in)
-				const shouldSpeak =
-					!failed &&
-					voiceReplyEnabled() &&
-					(next.speakReply || (next.kind === "idle_daemon" && announceIdle()));
-				if (shouldSpeak) {
-					speakAsNode(
-						next.assignedAgentId,
-						res.reply,
-						next.kind === "user_goal" && conversationMode(),
-					);
-				}
+						// Speak response aloud for user goals (or idle briefs if opted in)
+						const shouldSpeak =
+							!failed &&
+							voiceReplyEnabled() &&
+							(next.speakReply || (next.kind === "idle_daemon" && announceIdle()));
+						if (shouldSpeak) {
+							speakAsNode(
+								next.assignedAgentId,
+								res.reply,
+								next.kind === "user_goal" && conversationMode(),
+							);
+						}
 
-				// Re-queue recurring user goals gently after idleIntervalSec
-				if (next.recurring && !failed) {
-					window.setTimeout(() => {
-						const ag = pickAgentForTask(
-							nodes(),
-							next.assignedAgentId,
-							"user_goal",
-						);
-						if (!ag) return;
-						setTasks((prev) => [
-							...prev,
-							createOsTask({
-								title: next.title,
-								goal: next.goal,
-								kind: "user_goal",
-								priority: "normal",
-								agent: ag,
-								recurring: true,
-								speakReply: false,
-							}),
-						]);
-					}, idleIntervalSec() * 1000);
+						// Re-queue recurring user goals gently after idleIntervalSec
+						if (next.recurring && !failed) {
+							window.setTimeout(() => {
+								const ag = pickAgentForTask(nodes(), next.assignedAgentId, "user_goal");
+								if (!ag) return;
+								setTasks((prev) => [
+									...prev,
+									createOsTask({
+										title: next.title,
+										goal: next.goal,
+										kind: "user_goal",
+										priority: "normal",
+										agent: ag,
+										recurring: true,
+										speakReply: false,
+									}),
+								]);
+							}, idleIntervalSec() * 1000);
+						}
+					}
+				} finally {
+					runningAgentIds.delete(next.assignedAgentId);
+					setSchedulerBusy(runningAgentIds.size > 0);
+					if (selectNextQueuedTasks(tasks(), runningAgentIds, 3).length > 0) {
+						void pumpTaskQueue();
+					}
 				}
-			}
-		} finally {
-			setSchedulerBusy(false);
-			setIdleCountdown(idleIntervalSec());
-			// Immediately pick up next queued task if operator queued another goal!
-			if (selectNextQueuedTask(tasks())) {
-				window.setTimeout(() => void pumpTaskQueue(), 260);
-			}
+			})();
 		}
 	};
 
@@ -3909,8 +4300,8 @@ function ObservatoryHome() {
 				/>
 			</Show>
 
-			{/* Spatial 4D Time Machine Scrubber (amber ghost silhouettes on live 3D board) */}
-			<Show when={timeMachineOpen() && historyFrames().length > 0}>
+			{/* Spatial 4D Time Machine Scrubber (persistent checkpoints + Restore + Fork as Ghost!) */}
+			<Show when={timeMachineOpen() && timeMachineCheckpoints().length > 0}>
 				<div
 					class="os-deck-card"
 					style={{
@@ -3919,7 +4310,7 @@ function ObservatoryHome() {
 						left: "50%",
 						transform: "translateX(-50%)",
 						"z-index": "65",
-						"min-width": "340px",
+						"min-width": "520px",
 						display: "flex",
 						"align-items": "center",
 						gap: "10px",
@@ -3939,8 +4330,8 @@ function ObservatoryHome() {
 					<input
 						type="range"
 						min={0}
-						max={Math.max(0, historyFrames().length - 1)}
-						value={timeMachineIdx() < 0 ? historyFrames().length - 1 : timeMachineIdx()}
+						max={Math.max(0, timeMachineCheckpoints().length - 1)}
+						value={timeMachineIdx() < 0 ? timeMachineCheckpoints().length - 1 : timeMachineIdx()}
 						onInput={(e) => setTimeMachineIdx(Number(e.currentTarget.value))}
 						style={{ flex: "1" }}
 						aria-label="Scrub 4D graph history timeline"
@@ -3949,11 +4340,49 @@ function ObservatoryHome() {
 						style={{
 							"font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
 							"font-size": "11px",
-							color: "rgba(255,255,255,0.75)",
+							color: "rgba(255,255,255,0.85)",
+							"white-space": "nowrap",
 						}}
 					>
-						{historyFrames()[timeMachineIdx() < 0 ? historyFrames().length - 1 : timeMachineIdx()]?.label}
+						{(() => {
+							const cps = timeMachineCheckpoints();
+							const idx = timeMachineIdx() < 0 ? cps.length - 1 : timeMachineIdx();
+							const d = timeMachineDiff();
+							const diffTag = d ? ` (+${d.added.length} ~${d.changed.length} -${d.removed.length})` : "";
+							return `${cps[idx]?.label ?? "Checkpoint"}${diffTag}`;
+						})()}
 					</span>
+					<Control.Button
+						variant="ghost"
+						onClick={() => {
+							const cps = timeMachineCheckpoints();
+							const idx = timeMachineIdx() < 0 ? cps.length - 1 : timeMachineIdx();
+							const cp = cps[idx];
+							if (!cp) return;
+							recordCheckpoint("Pre-Restore Safety Snapshot", "safety");
+							setNodes(cp.nodes);
+							setEdges(cp.edges);
+							setTimeMachineOpen(false);
+							soundEngine.playRewind();
+							logWhisper(`↺ Restored checkpoint "${cp.label}".`);
+						}}
+					>
+						↺ Restore
+					</Control.Button>
+					<Control.Button
+						variant="ghost"
+						onClick={() => {
+							const cps = timeMachineCheckpoints();
+							const idx = timeMachineIdx() < 0 ? cps.length - 1 : timeMachineIdx();
+							const cp = cps[idx];
+							if (!cp) return;
+							setGhostProposal(checkpointToGhostProposal(cp, nodes()));
+							setTimeMachineOpen(false);
+							logWhisper(`⑂ Forked "${cp.label}" into Warden Ghost Sandbox.`);
+						}}
+					>
+						⑂ Fork Ghost
+					</Control.Button>
 					<Control.Button
 						variant="ghost"
 						onClick={() => {
@@ -4448,8 +4877,11 @@ function ObservatoryHome() {
 			{/* 100% Full-Viewport Interactive 3D World */}
 			<Page.Main aria-label="Observatory 3D spatial Agentic OS board">
 				<IsometricGrid
-					nodes={nodes()}
-					connections={edges()}
+					nodes={visibleBoardNodes()}
+					connections={visibleBoardEdges()}
+					selectedIds={selectedIds()}
+					onToggleMultiSelect={toggleMultiSelect}
+					onPromoteArtifact={handlePromoteArtifact}
 					edgeCountsById={pipelineEdgeCounts()}
 					ghostProposal={ghostProposal()}
 					onApproveGhost={approveGhost}
@@ -4498,6 +4930,10 @@ function ObservatoryHome() {
 						id: m.id,
 						category: m.category,
 						key: m.key,
+						value: m.value,
+						tags: m.tags,
+						links: m.links,
+						embedding: m.embedding,
 					}))}
 					artifacts={codingMissions()
 						.filter((m) => m.tier === "artifact" && m.phase === "completed")
@@ -4727,6 +5163,32 @@ function ObservatoryHome() {
 							}}
 							codingMissions={codingMissions()}
 							onCancelCodingMission={(id) => void codingBridge.cancelMission(id)}
+							pendingGateItems={pipelineEngine
+								.getPendingGateItems(d().node.id)
+								.map((g) => ({
+									id: g.item.id,
+									title: g.item.title,
+									summary: g.item.summary,
+								}))}
+							onApproveGateItem={(gateNodeId, itemId) => {
+								pipelineEngine.approveGate(gateNodeId, itemId);
+								void runPipelinePass();
+								logWhisper("✓ Approved Approval Gate packet.");
+							}}
+							onRejectGateItem={(gateNodeId, itemId) => {
+								pipelineEngine.rejectGate(gateNodeId, itemId);
+								void runPipelinePass();
+								logWhisper("✕ Rejected Approval Gate packet.");
+							}}
+							onOpenAppPortal={(nid) => {
+								setPopover(null);
+								setOpenPortalNodeId(nid);
+							}}
+							onOpenModule={(nid) => {
+								setPopover(null);
+								setActiveModuleId(nid);
+							}}
+							onUnpackModule={(nid) => handleUnpackModule(nid)}
 							onClose={() => setPopover(null)}
 						/>
 					)}
@@ -4967,6 +5429,7 @@ function ObservatoryHome() {
 								{ speakReply: voiceReplyEnabled() },
 							);
 						}}
+						onReplayMission={handleReplayMission}
 						onClearCompleted={() =>
 							setTasks((prev) =>
 								prev.filter(
@@ -5227,13 +5690,40 @@ function ObservatoryHome() {
 				<Show when={flamegraphOpen()}>
 					<FlamegraphDrawer
 						tasks={tasks()}
-						voiceSpans={voiceCascadeSpansRead()}
+						voiceSpans={voiceCascadeSpans()}
 						onHoverNode={(nid) => setHighlightedNodeId(nid)}
 						onClose={() => {
 							setHighlightedNodeId(null);
 							setFlamegraphOpen(false);
 						}}
 					/>
+				</Show>
+
+				{/* Multi-Select Collapse-to-Module Floating Bar (Shift+Click 2+ nodes) */}
+				<Show when={selectedIds().length >= 2 && !activeModuleId()}>
+					<div
+						class="os-deck-card"
+						style={{
+							position: "fixed",
+							bottom: "82px",
+							left: "50%",
+							transform: "translateX(-50%)",
+							"z-index": "86",
+							display: "flex",
+							"align-items": "center",
+							gap: "10px",
+							padding: "6px 14px",
+							"border-radius": "999px",
+						}}
+					>
+						<Typography.Mono>{selectedIds().length} nodes selected</Typography.Mono>
+						<Control.Button variant="primary" onClick={() => handleCollapseToModule()}>
+							⊞ Collapse to Module
+						</Control.Button>
+						<Control.Button variant="ghost" onClick={() => setSelectedIds([])}>
+							Clear
+						</Control.Button>
+					</div>
 				</Show>
 
 				{/* Collapsible 3D Module Breadcrumb Dive Banner (Pillar 7) */}
@@ -5259,6 +5749,9 @@ function ObservatoryHome() {
 								<Typography.Mono>
 									Board / {mod()?.label ?? modId()} ({mod()?.config.moduleMemberIds?.length ?? 0} inner nodes)
 								</Typography.Mono>
+								<Control.Button variant="ghost" onClick={() => handleUnpackModule(modId())}>
+									⊟ Unpack Module
+								</Control.Button>
 								<Control.Button variant="ghost" onClick={() => setActiveModuleId(null)}>
 									← Back to Board
 								</Control.Button>

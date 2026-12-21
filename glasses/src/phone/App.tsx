@@ -248,10 +248,33 @@ export function App() {
         <section class="panel controls">
           <div class="panel-head"><span>CONTROLS</span></div>
 
+          <Show when={s().workspace.pendingApproval}>
+            {(app) => (
+              <div class="row" style={{ "flex-wrap": "wrap", gap: "8px" }}>
+                <span class="field-label">GATE: {app().title}</span>
+                <div class="seg">
+                  <button
+                    type="button"
+                    class="on"
+                    onClick={() => void controller?.sendOsCommand({ action: "approve_pending", id: app().id })}
+                  >
+                    Approve
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void controller?.sendOsCommand({ action: "reject_pending", id: app().id })}
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
+            )}
+          </Show>
+
           <div class="row">
             <span class="field-label">VIEW</span>
             <div class="seg">
-              <For each={["scope", "vitals", "catalog"] as ViewMode[]}>
+              <For each={["scope", "vitals", "catalog", "vox"] as ViewMode[]}>
                 {(v) => (
                   <button
                     type="button"

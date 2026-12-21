@@ -485,8 +485,9 @@ class CollaborativeBrain:
             h["Authorization"] = f"Bearer {self.api_key}"
         return h
 
-    def _build_layer1_system(self) -> str:
+    def _build_layer1_system(self, grounding: str = "") -> str:
         brief = self.format_briefing()
+        extra = f"\n\nRELEVANT LIVE STATE MATCHES:\n{grounding}" if grounding else ""
         return (
             "You are Observatory OS · Master Core — a sharp, warm, perceptive AI collaborator "
             "working beside the human operator and a team of 3D specialist sub-agents "
@@ -499,7 +500,7 @@ class CollaborativeBrain:
             "something in the OS, confirm briefly AND append a single machine tag at the very end:\n"
             '[[OS_ACTION: {"title": "Short title", "goal": "Self-contained directive for Biscuit"}]]\n'
             "For casual conversation or small talk, do NOT emit any OS_ACTION tag.\n\n"
-            f"LIVE WORKSPACE BRIEFING:\n{brief or '(no snapshot yet)'}"
+            f"LIVE WORKSPACE BRIEFING:\n{brief or '(no snapshot yet)'}{extra}"
         )
 
     async def stream_reply(
@@ -513,8 +514,9 @@ class CollaborativeBrain:
             yield "I'm online and listening, though my language model isn't wired up yet."
             return
 
+        grounding = self.query_os_context(user_text)
         messages = [
-            {"role": "system", "content": self._build_layer1_system()},
+            {"role": "system", "content": self._build_layer1_system(grounding)},
             *self.history[-10:],
             {"role": "user", "content": user_text},
         ]
@@ -683,11 +685,19 @@ class CollaborativeBrain:
             if "memor" in q or (tokens and any(t in text for t in tokens)):
                 hits.append(f"[MEMORY:{m.get('category','fact')}] {m.get('key')}: {m.get('value')}")
 
-        # 4. Intel / Seismic / Live events
-        for it in self.os_context.get("intel") or []:
-            text = f"{it.get('title','')} {it.get('summary','')} {it.get('category','')} {it.get('source','')}".lower()
+        # 4. Intel / Seismic / Live events (supports both `intel` and `headlines`)
+        intel_items = list(self.os_context.get("intel") or []) + list(
+            self.os_context.get("headlines") or []
+        )
+        seen_intel: set[str] = set()
+        for it in intel_items:
+            t_str = str(it.get("title", "")).strip()
+            if not t_str or t_str in seen_intel:
+                continue
+            text = f"{t_str} {it.get('summary','')} {it.get('category','')} {it.get('source','')}".lower()
             if "intel" in q or "top" in q or "news" in q or (tokens and any(t in text for t in tokens)):
-                hits.append(f"[INTEL] {it.get('title','')} ({it.get('source','')})")
+                seen_intel.add(t_str)
+                hits.append(f"[INTEL] {t_str} ({it.get('source','')})")
 
         # 5. Active / recent tasks
         for tk in self.os_context.get("tasks") or []:
@@ -742,13 +752,21 @@ class SpokenBriefingSession:
                     "nodeId": "",
                 }
             )
-        for it in (ctx.get("intel") or [])[:4]:
+        intel_items = list(ctx.get("intel") or []) + list(ctx.get("headlines") or [])
+        seen_titles: set[str] = set()
+        for it in intel_items:
+            t_str = str(it.get("title", "")).strip()
+            if not t_str or t_str in seen_titles:
+                continue
+            seen_titles.add(t_str)
             items.append(
                 {
                     "kind": "intel",
-                    "title": str(it.get("title", "Live Intel")),
-                    "summary": str(it.get("summary", ""))[:160],
+                    "title": t_str,
+                    "summary": str(it.get("summary", it.get("source", "")))[:160],
                     "nodeId": "",
                 }
             )
+            if len(items) >= 10:
+                break
         return SpokenBriefingSession(items)

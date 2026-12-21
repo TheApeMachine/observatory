@@ -25,10 +25,15 @@ import {
 } from "../../lib/os-runtime";
 import {
 	type DiscoveredProvider,
+	deleteVaultSecretFn,
 	discoverLocalProviders,
+	getWardenPolicyFn,
+	listVaultSecretsFn,
 	type ProviderTestResult,
 	probeMcpServer,
+	setVaultSecretFn,
 	testLlmProviderConnection,
+	updateWardenPolicyFn,
 } from "../../server/runtime-bridge";
 import { Control } from "./control";
 import { Status } from "./status";
@@ -74,6 +79,12 @@ interface SpatialPopoverProps {
 	onRepairIncident?: (inc: OsIncident) => void;
 	codingMissions?: CodingMissionSummary[];
 	onCancelCodingMission?: (id: string) => void;
+	pendingGateItems?: Array<{ id: string; title: string; summary: string }>;
+	onApproveGateItem?: (gateNodeId: string, itemId?: string) => void;
+	onRejectGateItem?: (gateNodeId: string, itemId?: string) => void;
+	onOpenAppPortal?: (nodeId: string) => void;
+	onOpenModule?: (nodeId: string) => void;
+	onUnpackModule?: (nodeId: string) => void;
 	onClose: () => void;
 }
 
@@ -157,6 +168,36 @@ export const SpatialPopover = (props: SpatialPopoverProps) => {
 		props.edges.filter(
 			(e) => e.fromNode === props.node.id || e.toNode === props.node.id,
 		);
+	const [vaultList, setVaultList] = createSignal<Array<{ name: string; source: "vault" | "env" }>>([]);
+	const [newSecretName, setNewSecretName] = createSignal("");
+	const [newSecretVal, setNewSecretVal] = createSignal("");
+	const [wardenPol, setWardenPol] = createSignal<{
+		allowPrivateIps: boolean;
+		requireWebhookApproval: boolean;
+		allowedDomains: string[];
+		blockedDomains: string[];
+		sessionTokenBudget: number;
+		used: number;
+	} | null>(null);
+	const isWardenNode = () =>
+		props.node.id === "warden-guard" || props.node.agentPresetId === "warden";
+	onMount(() => {
+		if (isWardenNode()) {
+			void listVaultSecretsFn().then(setVaultList).catch(() => {});
+			void getWardenPolicyFn()
+				.then((r) =>
+					setWardenPol({
+						allowPrivateIps: r.policy.allowPrivateIps,
+						requireWebhookApproval: r.policy.requireWebhookApproval,
+						allowedDomains: r.policy.allowedDomains,
+						blockedDomains: r.policy.blockedDomains,
+						sessionTokenBudget: r.policy.sessionTokenBudget,
+						used: r.usage.used,
+					}),
+				)
+				.catch(() => {});
+		}
+	});
 	const ports = () => getNodePorts(props.node);
 	const isProviderNode = () =>
 		props.node.specialKind === "local-llm-provider" ||
@@ -1433,6 +1474,258 @@ export const SpatialPopover = (props: SpatialPopoverProps) => {
 										placeholder="Define agent instructions…"
 										rows={3}
 									/>
+								</div>
+							</Show>
+
+							{/* Reactive Pipelines 2.0 Configs (stream-source, diff-watcher, merge-join, approval-gate, file-watcher, app-portal, module-group) */}
+							<Show when={props.node.specialKind === "stream-source"}>
+								<div class="spatial-field">
+									<Typography.Eyebrow>Live SSE / WebSocket Stream</Typography.Eyebrow>
+									<input
+										class="spatial-input"
+										value={props.node.config.streamUrl ?? ""}
+										onInput={(e) => props.onUpdateConfig(props.node.id, { streamUrl: e.currentTarget.value })}
+										placeholder="https://example.com/events"
+									/>
+									<div class="choice-row">
+										{(["sse", "websocket"] as const).map((proto) => (
+											<Control.Button
+												variant="ghost"
+												pressed={(props.node.config.streamProtocol ?? "sse") === proto}
+												onClick={() => props.onUpdateConfig(props.node.id, { streamProtocol: proto })}
+											>
+												{proto.toUpperCase()}
+											</Control.Button>
+										))}
+									</div>
+								</div>
+							</Show>
+							<Show when={props.node.specialKind === "diff-watcher"}>
+								<div class="spatial-field">
+									<Typography.Eyebrow>Delta & Change Detector</Typography.Eyebrow>
+									<input
+										class="spatial-input"
+										value={props.node.config.diffKeyField ?? "id"}
+										onInput={(e) => props.onUpdateConfig(props.node.id, { diffKeyField: e.currentTarget.value })}
+										placeholder="Key field (e.g. id, title)"
+									/>
+									<input
+										class="spatial-input"
+										type="number"
+										value={String(props.node.config.diffThreshold ?? 0)}
+										onInput={(e) => props.onUpdateConfig(props.node.id, { diffThreshold: Number(e.currentTarget.value) || 0 })}
+										placeholder="Numeric threshold"
+									/>
+									<Control.Button
+										variant="ghost"
+										pressed={Boolean(props.node.config.diffEmitRemoved)}
+										onClick={() => props.onUpdateConfig(props.node.id, { diffEmitRemoved: !props.node.config.diffEmitRemoved })}
+									>
+										{props.node.config.diffEmitRemoved ? "✓ Emit Removed" : "○ Emit Removed"}
+									</Control.Button>
+								</div>
+							</Show>
+							<Show when={props.node.specialKind === "merge-join"}>
+								<div class="spatial-field">
+									<Typography.Eyebrow>Multi-Stream Correlator</Typography.Eyebrow>
+									<div class="choice-row">
+										{(["union", "inner-join", "geo-proximity-join"] as const).map((jm) => (
+											<Control.Button
+												variant="ghost"
+												pressed={(props.node.config.joinMode ?? "union") === jm}
+												onClick={() => props.onUpdateConfig(props.node.id, { joinMode: jm })}
+											>
+												{jm}
+											</Control.Button>
+										))}
+									</div>
+									<input
+										class="spatial-input"
+										value={props.node.config.joinKeyField ?? "title"}
+										onInput={(e) => props.onUpdateConfig(props.node.id, { joinKeyField: e.currentTarget.value })}
+										placeholder="Join key field"
+									/>
+									<input
+										class="spatial-input"
+										type="number"
+										value={String(props.node.config.joinRadiusKm ?? 150)}
+										onInput={(e) => props.onUpdateConfig(props.node.id, { joinRadiusKm: Number(e.currentTarget.value) || 150 })}
+										placeholder="Geo radius (km)"
+									/>
+								</div>
+							</Show>
+							<Show when={props.node.specialKind === "approval-gate"}>
+								<div class="spatial-field">
+									<Typography.Eyebrow>Human-in-the-Loop Gate</Typography.Eyebrow>
+									<input
+										class="spatial-input"
+										value={props.node.config.approvalPrompt ?? ""}
+										onInput={(e) => props.onUpdateConfig(props.node.id, { approvalPrompt: e.currentTarget.value })}
+										placeholder="Approval prompt"
+									/>
+									<Show when={(props.pendingGateItems?.length ?? 0) > 0}>
+										<Control.Button
+											variant="primary"
+											onClick={() => props.onApproveGateItem?.(props.node.id)}
+										>
+											✓ Approve All ({props.pendingGateItems?.length})
+										</Control.Button>
+										<For each={props.pendingGateItems}>
+											{(item) => (
+												<div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", gap: "6px", "font-size": "11px" }}>
+													<span style={{ overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>
+														{item.title}
+													</span>
+													<div style={{ display: "flex", gap: "4px" }}>
+														<Control.Button variant="ghost" onClick={() => props.onApproveGateItem?.(props.node.id, item.id)}>✓</Control.Button>
+														<Control.Button variant="ghost" onClick={() => props.onRejectGateItem?.(props.node.id, item.id)}>✕</Control.Button>
+													</div>
+												</div>
+											)}
+										</For>
+									</Show>
+								</div>
+							</Show>
+							<Show when={props.node.specialKind === "file-watcher"}>
+								<div class="spatial-field">
+									<Typography.Eyebrow>Workspace Watcher (Opt-In)</Typography.Eyebrow>
+									<input
+										class="spatial-input"
+										value={props.node.config.watchPath ?? "."}
+										onInput={(e) => props.onUpdateConfig(props.node.id, { watchPath: e.currentTarget.value })}
+										placeholder="Relative workspace path"
+									/>
+									<input
+										class="spatial-input"
+										value={props.node.config.watchGlob ?? "*"}
+										onInput={(e) => props.onUpdateConfig(props.node.id, { watchGlob: e.currentTarget.value })}
+										placeholder="Glob pattern"
+									/>
+								</div>
+							</Show>
+							<Show when={props.node.specialKind === "app-portal"}>
+								<div class="spatial-field">
+									<Typography.Eyebrow>Data-Wired Spatial App Portal</Typography.Eyebrow>
+									<input
+										class="spatial-input"
+										value={props.node.config.portalTitle ?? ""}
+										onInput={(e) => props.onUpdateConfig(props.node.id, { portalTitle: e.currentTarget.value })}
+										placeholder="Portal Title"
+									/>
+									<textarea
+										class="spatial-textarea"
+										rows={3}
+										value={props.node.config.portalHtml ?? ""}
+										onInput={(e) => props.onUpdateConfig(props.node.id, { portalHtml: e.currentTarget.value })}
+										placeholder="Optional custom HTML/JS artifact (blank uses live dashboard)"
+									/>
+									<Control.Button variant="primary" onClick={() => props.onOpenAppPortal?.(props.node.id)}>
+										⤢ Open Interactive Portal
+									</Control.Button>
+								</div>
+							</Show>
+							<Show when={props.node.specialKind === "module-group"}>
+								<div class="spatial-field">
+									<Typography.Eyebrow>Collapsed 3D Module Plinth</Typography.Eyebrow>
+									<Typography.Mono>{props.node.config.moduleMemberIds?.length ?? 0} inner nodes</Typography.Mono>
+									<div class="choice-row">
+										<Control.Button variant="primary" onClick={() => props.onOpenModule?.(props.node.id)}>
+											⊞ Dive In
+										</Control.Button>
+										<Control.Button variant="ghost" onClick={() => props.onUnpackModule?.(props.node.id)}>
+											⊟ Unpack
+										</Control.Button>
+									</div>
+								</div>
+							</Show>
+
+							{/* Warden Egress/Budget Policy & Server-Side Secrets Vault */}
+							<Show when={isWardenNode()}>
+								<div class="spatial-field">
+									<Typography.Eyebrow>Warden Security Policy</Typography.Eyebrow>
+									<Show when={wardenPol()}>
+										{(pol) => (
+											<>
+												<Typography.Mono>
+													Tokens: {pol().used.toLocaleString()} / {pol().sessionTokenBudget.toLocaleString()}
+												</Typography.Mono>
+												<div class="choice-row">
+													<Control.Button
+														variant="ghost"
+														pressed={pol().allowPrivateIps}
+														onClick={() => {
+															void updateWardenPolicyFn({ data: { allowPrivateIps: !pol().allowPrivateIps } }).then((r) =>
+																setWardenPol({ ...r.policy, used: r.usage.used }),
+															);
+														}}
+													>
+														{pol().allowPrivateIps ? "✓ Allow Private IPs" : "🛡 Block Private IPs"}
+													</Control.Button>
+													<Control.Button
+														variant="ghost"
+														pressed={pol().requireWebhookApproval}
+														onClick={() => {
+															void updateWardenPolicyFn({ data: { requireWebhookApproval: !pol().requireWebhookApproval } }).then((r) =>
+																setWardenPol({ ...r.policy, used: r.usage.used }),
+															);
+														}}
+													>
+														{pol().requireWebhookApproval ? "✓ Gate Webhooks" : "○ Gate Webhooks"}
+													</Control.Button>
+												</div>
+											</>
+										)}
+									</Show>
+								</div>
+								<div class="spatial-field">
+									<Typography.Eyebrow>Server-Side Secrets Vault</Typography.Eyebrow>
+									<div style={{ display: "flex", gap: "4px" }}>
+										<input
+											class="spatial-input"
+											value={newSecretName()}
+											onInput={(e) => setNewSecretName(e.currentTarget.value)}
+											placeholder="NAME"
+										/>
+										<input
+											class="spatial-input"
+											type="password"
+											value={newSecretVal()}
+											onInput={(e) => setNewSecretVal(e.currentTarget.value)}
+											placeholder="secret value"
+										/>
+										<Control.Button
+											variant="primary"
+											onClick={() => {
+												if (!newSecretName().trim() || !newSecretVal()) return;
+												void setVaultSecretFn({ data: { name: newSecretName(), value: newSecretVal() } }).then(() => {
+													setNewSecretName("");
+													setNewSecretVal("");
+													void listVaultSecretsFn().then(setVaultList);
+												});
+											}}
+										>
+											+
+										</Control.Button>
+									</div>
+									<For each={vaultList()}>
+										{(sec) => (
+											<div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", "font-size": "11px" }}>
+												<Typography.Mono>vault://{sec.name}</Typography.Mono>
+												<Show when={sec.source === "vault"}>
+													<Control.Button
+														variant="ghost"
+														onClick={() => {
+															void deleteVaultSecretFn({ data: { name: sec.name } }).then(() => {
+																void listVaultSecretsFn().then(setVaultList);
+															});
+														}}
+													>
+														✕
+													</Control.Button>
+												</Show>
+											</div>
+										)}
+									</For>
 								</div>
 							</Show>
 

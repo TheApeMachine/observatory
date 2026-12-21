@@ -49,6 +49,7 @@ interface OsTaskDeckProps {
 	onFocusIntel: (item: WorldIntelItem) => void;
 	onInvestigateIntel: (item: WorldIntelItem) => void;
 	onClearCompleted: () => void;
+	onReplayMission?: (task: OsTask) => void;
 	onAddMemory: (
 		key: string,
 		value: string,
@@ -1071,6 +1072,16 @@ export const OsTaskDeck = (props: OsTaskDeckProps) => {
 													level={t.status === "failed" ? "crit" : "ok"}
 												/>
 												<span class="os-task-row__title">{t.title}</span>
+												<Show when={(t.replayEvents?.length ?? 0) > 0 && props.onReplayMission}>
+													<button
+														type="button"
+														class="iso-speech-bubble__btn"
+														onClick={() => props.onReplayMission?.(t)}
+														title="Replay mission beams & cable pulses at 2x speed"
+													>
+														▶ Replay
+													</button>
+												</Show>
 												<Show when={t.summary}>
 													<button
 														type="button"

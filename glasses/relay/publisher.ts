@@ -352,6 +352,8 @@ export function mapWorkspace(input: PublisherInput) {
       latencyMs: Math.round(maxLatencyMs),
     },
     hudStatus: input.hudStatus ?? null,
+    pendingApproval: input.pendingApproval ?? null,
+    voxCaption: input.voxCaption ?? null,
     updatedAt: Date.now(),
   };
 }

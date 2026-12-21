@@ -621,6 +621,25 @@ export function materializeAgentToolCalls(
 					streamUrl: args.streamUrl
 						? String(args.streamUrl)
 						: spec?.defaultConfig.streamUrl,
+					streamProtocol:
+						args.streamProtocol === "websocket" || args.streamProtocol === "sse"
+							? args.streamProtocol
+							: spec?.defaultConfig.streamProtocol,
+					diffKeyField: args.diffKeyField ? String(args.diffKeyField) : spec?.defaultConfig.diffKeyField,
+					diffThreshold: typeof args.diffThreshold === "number" ? args.diffThreshold : spec?.defaultConfig.diffThreshold,
+					diffEmitRemoved: typeof args.diffEmitRemoved === "boolean" ? args.diffEmitRemoved : spec?.defaultConfig.diffEmitRemoved,
+					joinMode:
+						args.joinMode === "union" || args.joinMode === "inner-join" || args.joinMode === "geo-proximity-join"
+							? args.joinMode
+							: spec?.defaultConfig.joinMode,
+					joinKeyField: args.joinKeyField ? String(args.joinKeyField) : spec?.defaultConfig.joinKeyField,
+					joinRadiusKm: typeof args.joinRadiusKm === "number" ? args.joinRadiusKm : spec?.defaultConfig.joinRadiusKm,
+					watchPath: args.watchPath ? String(args.watchPath) : spec?.defaultConfig.watchPath,
+					watchGlob: args.watchGlob ? String(args.watchGlob) : spec?.defaultConfig.watchGlob,
+					approvalPrompt: args.approvalPrompt ? String(args.approvalPrompt) : spec?.defaultConfig.approvalPrompt,
+					portalTitle: args.portalTitle ? String(args.portalTitle) : spec?.defaultConfig.portalTitle,
+					portalHtml: args.portalHtml ? String(args.portalHtml) : spec?.defaultConfig.portalHtml,
+					portalMode: args.portalMode === "artifact" || args.portalMode === "dashboard" ? args.portalMode : spec?.defaultConfig.portalMode,
 					mcpUrl: args.mcpUrl
 						? String(args.mcpUrl)
 						: spec?.defaultConfig.mcpUrl,

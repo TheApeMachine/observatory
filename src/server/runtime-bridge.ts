@@ -21,6 +21,10 @@ import {
 	type WorldIntelItem,
 } from "../lib/graph-ir";
 import {
+	inferMemoryTags,
+	retrieveHybridMemories,
+} from "../lib/memory-graph";
+import {
 	evaluateDataTransformPure,
 	matchesFilterExpr,
 } from "../lib/pipeline-transform";
@@ -303,12 +307,19 @@ function normalizeV1BaseUrl(
 	return `${trimmed}/v1`;
 }
 
-function resolveBearerKey(
+async function resolveBearerKey(
 	apiKey?: string,
 	apiKeyEnvVar?: string,
 	kind?: ProviderKind,
-): string | undefined {
-	if (apiKey?.trim()) return apiKey.trim();
+): Promise<string | undefined> {
+	if (apiKey?.trim()) {
+		const raw = apiKey.trim();
+		if (/vault:\/\/[A-Za-z0-9_.-]+/.test(raw)) {
+			const { resolveVaultRefs } = await import("./secrets-vault");
+			return resolveVaultRefs(raw);
+		}
+		return raw;
+	}
 	if (apiKeyEnvVar?.trim()) {
 		const fromNamed = getServerEnv(apiKeyEnvVar.trim());
 		if (fromNamed) return fromNamed;
@@ -842,10 +853,17 @@ function buildResponsesToolSet(
 							enum: [
 								"cron-trigger",
 								"http-source",
+								"stream-source",
 								"data-transform",
+								"diff-watcher",
+								"merge-join",
 								"llm-transform",
 								"condition-router",
+								"approval-gate",
+								"file-watcher",
 								"data-store",
+								"app-portal",
+								"module-group",
 								"intel-reader-display",
 								"audio-output",
 								"http-sink",
@@ -858,6 +876,19 @@ function buildResponsesToolSet(
 								"coding-agent",
 							],
 						},
+						streamProtocol: { type: "string", enum: ["sse", "websocket"] },
+						diffKeyField: { type: "string" },
+						diffThreshold: { type: "number" },
+						diffEmitRemoved: { type: "boolean" },
+						joinMode: { type: "string", enum: ["union", "inner-join", "geo-proximity-join"] },
+						joinKeyField: { type: "string" },
+						joinRadiusKm: { type: "number" },
+						watchPath: { type: "string" },
+						watchGlob: { type: "string" },
+						approvalPrompt: { type: "string" },
+						portalTitle: { type: "string" },
+						portalHtml: { type: "string" },
+						portalMode: { type: "string", enum: ["artifact", "dashboard"] },
 						url: {
 							type: "string",
 							description:
@@ -1271,6 +1302,20 @@ function buildResponsesToolSet(
 						},
 					},
 					required: ["url"],
+				},
+			},
+			{
+				type: "function",
+				name: "ext_vision_analyze",
+				description:
+					"Analyze an image data URL (screenshot, chart, diagram, or 3D canvas capture) using the connected local VLM (e.g. Qwen2.5-VL / LLaVA).",
+				parameters: {
+					type: "object",
+					properties: {
+						imageDataUrl: { type: "string", description: "Base64 data:image/* URL" },
+						prompt: { type: "string", description: "Specific question or extraction instruction" },
+					},
+					required: ["imageDataUrl"],
 				},
 			},
 		);
@@ -2432,7 +2477,7 @@ export const testLlmProviderConnection = createServerFn({ method: "POST" })
 	.handler(async ({ data }): Promise<ProviderTestResult> => {
 		const started = Date.now();
 		const v1Base = normalizeV1BaseUrl(data.baseUrl, data.providerKind);
-		const apiKey = resolveBearerKey(
+		const apiKey = await resolveBearerKey(
 			data.apiKey,
 			data.apiKeyEnvVar,
 			data.providerKind,
@@ -2812,7 +2857,7 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 		const v1Base = normalizeV1BaseUrl(data.baseUrl, kind);
 		const model =
 			data.model?.trim() || (kind === "openai" ? "gpt-4.1-mini" : "qwen2.5:7b");
-		const apiKey = resolveBearerKey(data.apiKey, data.apiKeyEnvVar, kind);
+		const apiKey = await resolveBearerKey(data.apiKey, data.apiKeyEnvVar, kind);
 		const maxTurns = Math.min(Math.max(data.maxTurns ?? 6, 1), 10);
 
 		// Live mutable virtual copy of the 3D board during this multi-turn loop
@@ -2970,6 +3015,23 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 			}
 			if (name === "ext_browse_page") {
 				const res = await runExternalBrowsePage(String(argsObj.url ?? ""));
+				return { category: "external", ok: Boolean(res.ok), result: res };
+			}
+			if (name === "ext_vision_analyze") {
+				const imgUrl = String(argsObj.imageDataUrl ?? "").trim();
+				const prompt = String(argsObj.prompt ?? "").trim();
+				if (!imgUrl.startsWith("data:image/")) {
+					return { category: "external", ok: false, result: { ok: false, error: "imageDataUrl must be a data:image/* URL" } };
+				}
+				const res = await analyzeVisionImageFn({
+					data: {
+						imageDataUrl: imgUrl,
+						prompt: prompt || undefined,
+						baseUrl: data.baseUrl,
+						model: data.model,
+						apiKey: data.apiKey,
+					},
+				});
 				return { category: "external", ok: Boolean(res.ok), result: res };
 			}
 			if (name === "ext_shell_command") {
@@ -3184,6 +3246,15 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 					}
 
 					try {
+						const { checkOutboundUrlPolicy } = await import("./warden-policy");
+						const pol = checkOutboundUrlPolicy(resolvedUrl, { kind: "fetch" });
+						if (!pol.ok) {
+							return {
+								category: "os_graph",
+								ok: false,
+								result: { ok: false, error: pol.reason ?? "Blocked by Warden SSRF policy" },
+							};
+						}
 						const res = await fetchWithTimeout(
 							resolvedUrl,
 							{
@@ -3550,6 +3621,16 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 					rawC === "preference" || rawC === "watch" || rawC === "finding"
 						? rawC
 						: "fact";
+				const tags = Array.isArray(argsObj.tags)
+					? argsObj.tags.map(String)
+					: inferMemoryTags({ key, value, category: cat });
+				const links = Array.isArray(argsObj.links)
+					? argsObj.links.map(String)
+					: undefined;
+				const importance =
+					typeof argsObj.importance === "number"
+						? Math.max(0, Math.min(1, argsObj.importance))
+						: undefined;
 				const entry: OsMemoryEntry = {
 					id: `mem-${Date.now()}-${savedMemories.length}`,
 					key,
@@ -3557,6 +3638,9 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 					category: cat,
 					sourceAgent: data.agentLabel,
 					updatedAt: Date.now(),
+					tags,
+					links,
+					importance,
 				};
 				savedMemories.push(entry);
 				const idxM = memoryStore.findIndex(
@@ -3567,21 +3651,18 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 				return {
 					category: "os_graph",
 					ok: true,
-					result: { ok: true, remembered: key },
+					result: { ok: true, remembered: key, tags },
 				};
 			}
 
 			if (name === "os_recall") {
-				const q = String(argsObj.query ?? "")
-					.toLowerCase()
-					.trim();
+				const q = String(argsObj.query ?? "").trim();
 				const hits = q
-					? memoryStore.filter(
-							(m) =>
-								m.key.toLowerCase().includes(q) ||
-								m.value.toLowerCase().includes(q) ||
-								m.category.includes(q),
-						)
+					? retrieveHybridMemories(memoryStore, q, { limit: 8, minScore: 0.1 }).map((h) => ({
+							...h.entry,
+							_score: Number(h.score.toFixed(3)),
+							_method: h.method,
+						}))
 					: memoryStore.slice(0, 15);
 				return {
 					category: "os_graph",
@@ -4206,7 +4287,14 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 		const endStep = data.stepMode ? startStep : startStep + maxTurns - 1;
 
 		try {
+			const { checkTokenBudgetPolicy, recordTokenUsage } = await import("./warden-policy");
 			for (let step = startStep; step <= endStep; step++) {
+				const budget = checkTokenBudgetPolicy();
+				if (!budget.ok) {
+					finalReply = budget.reason ?? "Session token budget reached.";
+					finished = true;
+					break;
+				}
 				turns = step;
 				const turnResult = await callModelTurn({
 					v1Base,
@@ -4222,6 +4310,7 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 				lastProtocol = turnResult.wireProtocol;
 				lastEndpoint = turnResult.endpoint;
 				totalTokens += turnResult.tokens;
+				recordTokenUsage(turnResult.tokens);
 				if (turnResult.text) finalReply = turnResult.text;
 
 				if (turnResult.functionCalls.length === 0) {
@@ -4445,6 +4534,10 @@ export const fetchLiveGeoFeed = createServerFn({ method: "POST" })
 						: data.streamUrl;
 
 				if (!url) return { ok: false, entities: [] };
+				const { checkOutboundUrlPolicy } = await import("./warden-policy");
+				if (!checkOutboundUrlPolicy(url, { kind: "fetch" }).ok) {
+					return { ok: false, entities: [] };
+				}
 				const res = await fetchWithTimeout(url, { method: "GET" }, 4000);
 				if (!res.ok) return { ok: false, entities: [] };
 				const raw = await res.json();
@@ -4781,8 +4874,18 @@ export const executeLlmTransformNode = createServerFn({ method: "POST" })
 			const kind = data.providerKind ?? "ollama";
 			const v1Base = normalizeV1BaseUrl(data.baseUrl, kind);
 			const model = data.model?.trim() || "qwen2.5:7b";
-			const apiKey = resolveBearerKey(data.apiKey, data.apiKeyEnvVar, kind);
+			const apiKey = await resolveBearerKey(data.apiKey, data.apiKeyEnvVar, kind);
 			try {
+				const { checkTokenBudgetPolicy, recordTokenUsage } = await import("./warden-policy");
+				const budget = checkTokenBudgetPolicy();
+				if (!budget.ok) {
+					return {
+						ok: false,
+						recordsJson: "[]",
+						latencyMs: Date.now() - started,
+						error: budget.reason,
+					};
+				}
 				const turn = await callModelTurn({
 					v1Base,
 					apiSchema: data.apiSchema ?? "openai-responses",
@@ -4799,6 +4902,7 @@ export const executeLlmTransformNode = createServerFn({ method: "POST" })
 					],
 					tools: [],
 				});
+				recordTokenUsage(turn.tokens);
 				const raw = turn.text
 					.trim()
 					.replace(/^```(?:json)?\s*/i, "")

@@ -430,16 +430,26 @@ class VoiceSidecar:
             }
         )
 
-        # Start Layer-1 conversational turn (cancelling any prior turn cleanly)
-        if self.active_turn_task is not None and not self.active_turn_task.done():
-            await self.trigger_barge_in(reason="new_turn")
+        # Track latest ASR latency for voice cascade metrics
+        self._last_asr_ms = float(latency_ms)
 
+        # Start Layer-1 conversational turn (cancelling any prior turn cleanly)
+        await self.start_text_turn(text, source=source)
+
+    async def start_text_turn(self, prompt_text: str, source: str = "system") -> int:
+        """Start a Layer-1 conversational + TTS turn directly from text (never invokes ASR)."""
+        clean = (prompt_text or "").strip()
+        if not clean:
+            return self.turn_id
+        if self.active_turn_task is not None and not self.active_turn_task.done():
+            await self.trigger_barge_in(reason=f"new_turn:{source}")
         self.turn_id += 1
         my_turn_id = self.turn_id
         self.active_cancel = threading.Event()
         self.active_turn_task = asyncio.create_task(
-            self._run_conversation_turn(my_turn_id, text, self.active_cancel)
+            self._run_conversation_turn(my_turn_id, clean, self.active_cancel)
         )
+        return my_turn_id
 
     async def _stream_spoken_clause(
         self,
@@ -492,6 +502,8 @@ class VoiceSidecar:
 
         spoken_parts: list[str] = []
         tts_started_sent = False
+        turn_started_at = time.monotonic()
+        llm_first_tok_at = 0.0
 
         async def ensure_tts_start() -> None:
             nonlocal tts_started_sent
@@ -503,6 +515,8 @@ class VoiceSidecar:
             async for raw_tok in self.brain.stream_reply(
                 user_text, cancel_check=lambda: cancel_ev.is_set() or self.turn_id != turn_id
             ):
+                if llm_first_tok_at <= 0:
+                    llm_first_tok_at = time.monotonic()
                 if cancel_ev.is_set() or self.turn_id != turn_id:
                     return
                 no_think = think_stripper.feed(raw_tok)
@@ -553,6 +567,19 @@ class VoiceSidecar:
                     await self._stream_spoken_clause(turn_id, clause, cancel_ev)
 
             full_reply = "".join(spoken_parts).strip()
+            await self.broadcast_json(
+                {
+                    "type": "turn_metrics",
+                    "turnId": turn_id,
+                    "asrMs": round(float(getattr(self, "_last_asr_ms", 0.0)), 1),
+                    "llmTtftMs": round((llm_first_tok_at - turn_started_at) * 1000.0, 1)
+                    if llm_first_tok_at > 0
+                    else 0.0,
+                    "ttsTtfaMs": round((self._turn_tts_started_at - turn_started_at) * 1000.0, 1)
+                    if self._turn_tts_started_at > 0
+                    else 0.0,
+                }
+            )
             await self.broadcast_json(
                 {
                     "type": "assistant_done",
@@ -758,7 +785,7 @@ class VoiceSidecar:
                 }
             )
             prompt = f"Present briefing item 1 of {len(session.items)} crisply in 1-2 sentences and invite next/skip/fix it: {first['title']} — {first['summary']}"
-            asyncio.create_task(self._process_user_utterance(prompt, source="system"))
+            await self.start_text_turn(prompt, source="briefing")
             return
         if mtype == "briefing_cue":
             cue = str(msg.get("cue", "next")).lower()
@@ -770,11 +797,9 @@ class VoiceSidecar:
                 await self.broadcast_json(
                     {
                         "type": "os_action",
-                        "action": {
-                            "kind": "repair",
-                            "goal": f"Fix incident: {cur.get('title')} — {cur.get('summary')}",
-                            "nodeId": cur.get("nodeId", ""),
-                        },
+                        "turnId": self.turn_id,
+                        "title": f"Fix {cur.get('title', 'Incident')}",
+                        "goal": f"Fix incident: {cur.get('title')} — {cur.get('summary')}",
                     }
                 )
             nxt = session.advance()
@@ -790,7 +815,7 @@ class VoiceSidecar:
                 }
             )
             prompt = f"Present briefing item {session.index + 1} of {len(session.items)} crisply in 1-2 sentences: {nxt['title']} — {nxt['summary']}"
-            asyncio.create_task(self._process_user_utterance(prompt, source="system"))
+            await self.start_text_turn(prompt, source="briefing")
             return
         if mtype == "mute":
             self.muted = bool(msg.get("muted", False))

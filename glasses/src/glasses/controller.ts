@@ -348,8 +348,13 @@ export class GlassesController {
 
   private buildMenu(): MenuContainerProperty {
     const next =
-      this.core.view === "scope" ? "Vitals" :
-      this.core.view === "vitals" ? "Catalog" : "Scope";
+      this.core.view === "scope"
+        ? "Vitals"
+        : this.core.view === "vitals"
+          ? "Catalog"
+          : this.core.view === "catalog"
+            ? "Vox"
+            : "Scope";
     return new MenuContainerProperty({
       menuItems: [
         new MenuItemProperty({ itemName: `View: ${next}`, itemID: 1 }),
@@ -366,6 +371,9 @@ export class GlassesController {
         new MenuItemProperty({ itemName: "Poll OS", itemID: 6 }),
         new MenuItemProperty({ itemName: "Focus on OS", itemID: 7 }),
         new MenuItemProperty({ itemName: "Run node", itemID: 8 }),
+        new MenuItemProperty({ itemName: "Approve pending", itemID: 9 }),
+        new MenuItemProperty({ itemName: "Reject pending", itemID: 10 }),
+        new MenuItemProperty({ itemName: "Toggle Sky View", itemID: 11 }),
       ],
     });
   }
@@ -774,15 +782,39 @@ export class GlassesController {
         );
         break;
       }
+      case 9: {
+        const pendingId = this.core.source.workspace.pendingApproval?.id;
+        await this.sendOsCommand({ action: "approve_pending", id: pendingId });
+        break;
+      }
+      case 10: {
+        const pendingId = this.core.source.workspace.pendingApproval?.id;
+        await this.sendOsCommand({ action: "reject_pending", id: pendingId });
+        break;
+      }
+      case 11: {
+        await this.sendOsCommand({ action: "toggle_sky_view" });
+        break;
+      }
       default:
         break;
     }
   }
 
   async sendOsCommand(cmd: {
-    action: "run_directive" | "poll_all" | "focus_node" | "fire_node";
+    action:
+      | "run_directive"
+      | "poll_all"
+      | "focus_node"
+      | "fire_node"
+      | "approve_pending"
+      | "reject_pending"
+      | "cam_slot"
+      | "toggle_sky_view";
     text?: string;
     nodeId?: string;
+    id?: string;
+    slot?: number;
   }): Promise<boolean> {
     const url = this.core.source.status.url;
     if (!url) return false;

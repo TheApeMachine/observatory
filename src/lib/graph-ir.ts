@@ -217,7 +217,13 @@ export interface NodeConfig {
 	// Collapsible 3D Module Plinth (Pillar 7)
 	moduleCollapsed?: boolean;
 	moduleMemberIds?: string[];
+	moduleInternalNodes?: GraphNode[];
 	moduleInternalEdges?: GraphEdge[];
+	moduleBoundaryEdges?: Array<{
+		edge: GraphEdge;
+		side: "in" | "out";
+		origNodeId: string;
+	}>;
 	moduleBoundarySummary?: string;
 	// Globe focus
 	focusLat?: number;

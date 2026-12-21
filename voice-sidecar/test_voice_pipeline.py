@@ -173,6 +173,63 @@ class TestHttpContracts(AioHTTPTestCase):
             self.assertTrue(self.sidecar.brain.is_configured())
             self.assertEqual(self.sidecar.brain.os_context["nodes"][0]["label"], "Globe")
 
+    def test_query_os_context_and_briefing(self) -> None:
+        from brain import CollaborativeBrain, SpokenBriefingSession
+
+        b = CollaborativeBrain()
+        b.update_os_context(
+            {
+                "nodes": [{"id": "hn1", "label": "HN Wrangler", "status": "error", "lastEvent": "JSON parse failed"}],
+                "incidents": [{"id": "inc1", "title": "HN Wrangler Fault", "message": "Unexpected token", "severity": "error", "nodeId": "hn1"}],
+                "headlines": [{"title": "Seismic M5.2 Japan", "source": "USGS"}],
+                "memories": [{"key": "fav_region", "value": "Tokyo", "category": "preference"}],
+            }
+        )
+        res = b.query_os_context("What error did HN Wrangler hit?")
+        self.assertIn("HN Wrangler Fault", res)
+        self.assertIn("Unexpected token", res)
+        res_hl = b.query_os_context("read top seismic headlines")
+        self.assertIn("Seismic M5.2 Japan", res_hl)
+
+        session = SpokenBriefingSession.build_from_context(b.os_context)
+        self.assertTrue(session.active)
+        self.assertEqual(session.current()["kind"], "incident")
+        nxt = session.advance()
+        self.assertEqual(nxt["title"], "Seismic M5.2 Japan")
+
+    async def test_briefing_never_invokes_asr_and_emits_top_level_os_action(self) -> None:
+        called = {"text_turn": [], "asr": 0}
+
+        async def fake_start_text_turn(prompt_text: str, source: str = "system") -> int:
+            called["text_turn"].append((prompt_text, source))
+            return 1
+
+        async def forbid_asr(*args, **kwargs):
+            called["asr"] += 1
+            raise AssertionError("ASR must never be called for briefing text prompts")
+
+        self.sidecar.start_text_turn = fake_start_text_turn
+        self.sidecar.asr.transcribe = forbid_asr
+        self.sidecar.brain.update_os_context(
+            {
+                "incidents": [{"id": "i1", "title": "API 502", "message": "Upstream timeout", "nodeId": "n1"}],
+                "headlines": [{"title": "New Release", "source": "GH"}],
+            }
+        )
+        async with self.client.ws_connect("/") as ws:
+            _ = await ws.receive_json()  # ready
+            await ws.send_json({"type": "start_briefing"})
+            ev1 = await ws.receive_json()
+            self.assertEqual(ev1["type"], "briefing_item")
+            await ws.send_json({"type": "briefing_cue", "cue": "fix it"})
+            ev2 = await ws.receive_json()
+            self.assertEqual(ev2["type"], "os_action")
+            self.assertIn("goal", ev2)
+            self.assertIn("title", ev2)
+            self.assertNotIn("action", ev2)
+        self.assertEqual(called["asr"], 0)
+        self.assertGreaterEqual(len(called["text_turn"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

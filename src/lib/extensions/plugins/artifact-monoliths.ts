@@ -82,6 +82,8 @@ const plugin: ObservatoryPlugin = {
 								opacity: 0.72,
 							});
 							const mesh = new THREE.Mesh(monoGeo, mat);
+							mesh.userData.artifactId = art.id;
+							mesh.userData.artifactTitle = art.title;
 							mesh.add(new THREE.LineSegments(edgeGeo, edgeMat));
 							group.add(mesh);
 							disposables.push(tex, mat, edgeMat);
