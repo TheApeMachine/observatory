@@ -451,6 +451,20 @@ class CollaborativeBrain:
             )
         if ctx.get("lastRollbackPoint"):
             lines.append(f"Last known-good git tag: {ctx['lastRollbackPoint']}")
+        ds = ctx.get("dreamStatus")
+        if isinstance(ds, dict):
+            lines.append(
+                f"Dream Mode: {'ON' if ds.get('enabled') else 'OFF'} ({ds.get('phase', 'sleeping')}, promoted={ds.get('promoted', 0)})"
+            )
+        dj = ctx.get("dreamJournal") or []
+        if dj:
+            lines.append(
+                "Overnight evolutions: "
+                + "; ".join(
+                    f"{e.get('title')} [{e.get('cycleType')}/{e.get('status')}]"
+                    for e in dj[:8]
+                )
+            )
         if ctx.get("selectedNode"):
             lines.append(f"Selected: {ctx['selectedNode']}")
         if self.recent_events:

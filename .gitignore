@@ -14,3 +14,4 @@ __unconfig*
 .observatory-worktrees/
 workspace/
 .observatory-coding-state.json
+.observatory-evolution/

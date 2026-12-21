@@ -10,6 +10,11 @@ import type {
 	VoiceSettings,
 	WorldIntelItem,
 } from "../../lib/graph-ir";
+import type {
+	DreamConfig,
+	DreamJournalEntry,
+	DreamStatus,
+} from "../../services/codingBridge";
 import { GENERIC_BLUEPRINTS } from "../../lib/workflow-blueprint";
 import { Control } from "./control";
 import { Status } from "./status";
@@ -65,6 +70,11 @@ interface OsTaskDeckProps {
 	onRestartMcpTool?: (id: string) => void;
 	onStopMcpTool?: (id: string) => void;
 	onRollbackGit?: (ref?: string) => void;
+	dreamStatus?: DreamStatus | null;
+	dreamJournal?: DreamJournalEntry[];
+	dreamSnapshotUrl?: (file: string) => string;
+	onUpdateDreamConfig?: (patch: Partial<DreamConfig>) => void;
+	onTriggerDreamNow?: () => void;
 	onClose: () => void;
 }
 
@@ -446,6 +456,109 @@ export const OsTaskDeck = (props: OsTaskDeckProps) => {
 													↩ Rollback
 												</Control.Button>
 											</div>
+										</li>
+									)}
+								</For>
+							</ul>
+						</Show>
+					</div>
+
+					{/* Overnight Dream Mode & Visual Evolution Time-Lapse */}
+					<div class="os-deck-card">
+						<div class="spatial-field__row">
+							<Typography.Eyebrow>
+								☾ Overnight Dream Mode
+							</Typography.Eyebrow>
+							<Control.Button
+								variant={props.dreamStatus?.config.enabled ? "primary" : "ghost"}
+								onClick={() =>
+									props.onUpdateDreamConfig?.({
+										enabled: !props.dreamStatus?.config.enabled,
+									})
+								}
+							>
+								{props.dreamStatus?.config.enabled ? "☾ ON" : "☾ OFF"}
+							</Control.Button>
+						</div>
+						<div class="choice-row">
+							{[10, 18, 30].map((min) => (
+								<Control.Button
+									variant="ghost"
+									pressed={props.dreamStatus?.config.intervalMinutes === min}
+									onClick={() =>
+										props.onUpdateDreamConfig?.({ intervalMinutes: min })
+									}
+								>
+									{min}m
+								</Control.Button>
+							))}
+							<Control.Button
+								variant="ghost"
+								pressed={Boolean(props.dreamStatus?.config.quietHoursVoice)}
+								onClick={() =>
+									props.onUpdateDreamConfig?.({
+										quietHoursVoice: !props.dreamStatus?.config.quietHoursVoice,
+									})
+								}
+							>
+								{props.dreamStatus?.config.quietHoursVoice
+									? "🔇 Quiet Sleep"
+									: "🔊 Announce"}
+							</Control.Button>
+							<Control.Button onClick={() => props.onTriggerDreamNow?.()}>
+								⚡ Dream Cycle Now
+							</Control.Button>
+						</div>
+						<Show when={(props.dreamJournal ?? []).length > 0}>
+							<ul class="os-task-list">
+								<For each={(props.dreamJournal ?? []).slice().reverse().slice(0, 8)}>
+									{(j) => (
+										<li class="os-task-row">
+											<div class="os-task-row__head">
+												<Status.Dot
+													level={
+														j.status === "promoted"
+															? "ok"
+															: j.status === "rolled_back"
+																? "crit"
+																: "warn"
+													}
+												/>
+												<span class="os-task-row__title">{j.title}</span>
+												<span class="os-task-row__tag">
+													{j.cycleType.toUpperCase()} · {j.status.toUpperCase()}
+												</span>
+											</div>
+											<div class="os-task-row__sub">
+												<span>
+													{typeof j.visualScore === "number"
+														? `👁 ${j.visualScore}/10`
+														: "Vision N/A"}
+												</span>
+												<Show when={j.rollbackTag}>
+													<button
+														type="button"
+														class="iso-speech-bubble__btn"
+														onClick={() =>
+															props.onRollbackGit?.(j.rollbackTag)
+														}
+													>
+														↩ Rollback
+													</button>
+												</Show>
+											</div>
+											<Show when={j.snapshotFile && props.dreamSnapshotUrl}>
+												<img
+													src={props.dreamSnapshotUrl!(j.snapshotFile!)}
+													alt={j.title}
+													style={{
+														width: "100%",
+														"border-radius": "6px",
+														"margin-top": "6px",
+														border: "1px solid rgba(255,255,255,0.12)",
+													}}
+												/>
+											</Show>
 										</li>
 									)}
 								</For>

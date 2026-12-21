@@ -120,7 +120,11 @@ import {
 	type ManagedMcpToolInfo,
 	type McpToolDescriptor,
 } from "../lib/graph-ir";
-import { CodingBridge } from "../services/codingBridge";
+import {
+	CodingBridge,
+	type DreamJournalEntry,
+	type DreamStatus,
+} from "../services/codingBridge";
 import { type SidecarMode, VoiceBridge } from "../services/voiceBridge";
 import {
 	type DiscoveredProvider,
@@ -353,6 +357,8 @@ function ObservatoryHome() {
 	const [codingMissions, setCodingMissions] = createSignal<CodingMissionSummary[]>([]);
 	const [managedMcpTools, setManagedMcpTools] = createSignal<ManagedMcpToolInfo[]>([]);
 	const [rollbackPoints, setRollbackPoints] = createSignal<GitRollbackPoint[]>([]);
+	const [dreamStatus, setDreamStatus] = createSignal<DreamStatus | null>(null);
+	const [dreamJournal, setDreamJournal] = createSignal<DreamJournalEntry[]>([]);
 	let canaryBootErrors = 0;
 	const [voiceSidecarMode, setVoiceSidecarMode] =
 		createSignal<SidecarMode>("disconnected");
@@ -805,7 +811,8 @@ function ObservatoryHome() {
 			listening() ||
 			duplexSpeaking() ||
 			audioMixer.isDuplexSpeaking ||
-			audioMixer.isAlertSpeaking
+			audioMixer.isAlertSpeaking ||
+			dreamStatus()?.quietVoiceActive
 		) {
 			return;
 		}
@@ -1761,8 +1768,29 @@ function ObservatoryHome() {
 					status: t.status,
 				})),
 				lastRollbackPoint: rollbackPoints()[0]?.ref ?? null,
+				dreamStatus: dreamStatus()
+					? {
+							enabled: dreamStatus()!.config.enabled,
+							phase: dreamStatus()!.phase,
+							quietVoiceActive: dreamStatus()!.quietVoiceActive,
+							promoted: dreamStatus()!.stats.promoted,
+						}
+					: undefined,
+				dreamJournal: dreamJournal().slice(-8).map((j) => ({
+					title: j.title,
+					cycleType: j.cycleType,
+					status: j.status,
+					visualScore: j.visualScore,
+				})),
 				selectedNode: sel,
 				governanceMode: gov,
+			});
+			void codingBridge.sendDreamContext({
+				nodeCount: curNodes.length,
+				nodes: curNodes.slice(0, 14).map((n) => ({ label: n.label, kind: n.specialKind ?? n.componentId })),
+				incidents: curIncidents.filter((i) => i.status !== "resolved").slice(0, 6).map((i) => i.title),
+				memories: curMem.slice(-8).map((m) => `${m.key}=${m.value}`),
+				managedTools: managedMcpTools().map((t) => t.slug),
 			});
 		}, 800);
 		onCleanup(() => window.clearTimeout(timer));
@@ -2194,14 +2222,18 @@ function ObservatoryHome() {
 		};
 
 		const refreshForgeState = async () => {
-			const [ms, ts, rps] = await Promise.all([
+			const [ms, ts, rps, ds, dj] = await Promise.all([
 				codingBridge.listMissions(),
 				codingBridge.listManagedTools(),
 				codingBridge.listRollbackPoints(),
+				codingBridge.getDreamStatus(),
+				codingBridge.getDreamJournal(20),
 			]);
 			if (ms.length > 0) setCodingMissions(ms);
 			if (ts.length > 0) setManagedMcpTools(ts);
 			if (rps.length > 0) setRollbackPoints(rps);
+			if (ds) setDreamStatus(ds);
+			if (dj.length > 0) setDreamJournal(dj);
 		};
 
 		codingBridge.setCallbacks({
@@ -2342,6 +2374,15 @@ function ObservatoryHome() {
 			},
 			onAwaitingCleanTree: (ev) => {
 				logWhisper(`⏸ Tier 3 paused on dirty tree — branch ${ev.branch} preserved`);
+			},
+			onDreamStatus: (ds) => {
+				setDreamStatus(ds);
+			},
+			onDreamCycleComplete: (entry) => {
+				setDreamJournal((prev) => [...prev.slice(-29), entry]);
+				if (!dreamStatus()?.quietVoiceActive) {
+					logWhisper(`☾ Dream cycle: ${entry.title} (${entry.status})`);
+				}
 			},
 		});
 		codingBridge.connect();
@@ -3248,6 +3289,22 @@ function ObservatoryHome() {
 						<span>{runtimeRunning() ? "LIVE" : "PAUSED"}</span>
 					</Control.Button>
 					<Control.Button
+						pressed={Boolean(dreamStatus()?.config.enabled)}
+						onClick={() => {
+							setTaskDeckTab("health");
+							setTaskDeckOpen(true);
+						}}
+						title="Overnight Dream Mode & Multimodal Visual Evolution"
+					>
+						<span>
+							{dreamStatus()?.phase && dreamStatus()!.phase !== "sleeping"
+								? `☾ ${dreamStatus()!.phase}`
+								: dreamStatus()?.config.enabled
+									? "☾ Dream ON"
+									: "☾ Dream"}
+						</span>
+					</Control.Button>
+					<Control.Button
 						pressed={governanceMode() === "approval"}
 						onClick={() =>
 							setGovernanceMode((m) =>
@@ -3890,6 +3947,23 @@ function ObservatoryHome() {
 									r.ok
 										? `↩ Rolled back git to ${r.ref}`
 										: `Rollback failed: ${r.error}`,
+								);
+							});
+						}}
+						dreamStatus={dreamStatus()}
+						dreamJournal={dreamJournal()}
+						dreamSnapshotUrl={(file) => codingBridge.snapshotUrl(file)}
+						onUpdateDreamConfig={(patch) => {
+							void codingBridge.updateDreamConfig(patch).then((ds) => {
+								if (ds) setDreamStatus(ds);
+							});
+						}}
+						onTriggerDreamNow={() => {
+							void codingBridge.triggerDreamNow().then((r) => {
+								logWhisper(
+									r.ok
+										? "☾ Triggered Dream cycle"
+										: `Dream cycle blocked: ${r.error}`,
 								);
 							});
 						}}

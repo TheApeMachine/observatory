@@ -11,6 +11,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { computeDiffStats, runCodingAgentLoop } from "./coder.mjs";
+import { buildMorningBriefing, DreamEngine } from "./dreamer.mjs";
 import {
 	killProcessGroup,
 	PortAllocator,
@@ -58,6 +59,8 @@ export function createCodingSidecar(opts = {}) {
 	const canaryTimeoutMs = Number(opts.canaryTimeoutMs ?? 15_000);
 	const autoEvoCooldownMs = Number(opts.autoEvoCooldownMs ?? 90_000);
 	const chatFn = opts.chatFn;
+	const dreamChatFn = opts.dreamChatFn;
+	const visionChatFn = opts.visionChatFn;
 	const customGates = opts.customGates;
 
 	const portAllocator = new PortAllocator();
@@ -83,6 +86,50 @@ export function createCodingSidecar(opts = {}) {
 	let canaryTimer = null;
 	let tier3Active = false;
 	let lastAutoEvoAt = 0;
+
+	const deployInternalMission = async (body) => {
+		const tier = body.tier;
+		const title = String(body.title || "").trim();
+		const specification = String(body.specification || "").trim();
+		if (!["artifact", "mcp_tool", "self_evolution"].includes(tier) || !title || !specification) {
+			return { ok: false, status: 400, error: "Valid tier, title, and specification required" };
+		}
+		if (tier === "self_evolution") {
+			if (tier3Active) {
+				return { ok: false, status: 409, error: "A Tier 3 self-evolution mission is already running." };
+			}
+			if (!body.userInitiated && Date.now() - lastAutoEvoAt < autoEvoCooldownMs) {
+				return { ok: false, status: 429, error: "Autonomous self-evolution cooldown active." };
+			}
+			lastAutoEvoAt = Date.now();
+		}
+		const id = Math.random().toString(36).slice(2, 8);
+		const mission = {
+			id,
+			tier,
+			title,
+			specification,
+			targetFiles: Array.isArray(body.targetFiles) ? body.targetFiles : [],
+			autoConnectToNodeId: body.autoConnectToNodeId,
+			originNodeId: body.originNodeId,
+			phase: "queued",
+			turn: 0,
+			files: [],
+			logs: [],
+			diffStats: { added: 0, removed: 0, files: [] },
+			stages:
+				tier === "self_evolution"
+					? { static: "pending", tests: "pending", shadow: "pending", canary: "pending" }
+					: {},
+			createdAt: Date.now(),
+			updatedAt: Date.now(),
+		};
+		state.missions = [mission, ...state.missions].slice(0, 60);
+		saveState();
+		emit("mission_created", { mission });
+		void runMission(mission);
+		return { ok: true, status: 202, mission };
+	};
 
 	const loadState = () => {
 		if (!existsSync(statePath)) return;
@@ -118,6 +165,14 @@ export function createCodingSidecar(opts = {}) {
 			}
 		}
 	};
+
+	const dreamEngine = new DreamEngine({
+		repoRoot,
+		emit,
+		deployMission: (input) => deployInternalMission(input),
+		getLlmConfig: () => llmConfig,
+		chatFn: dreamChatFn,
+	});
 
 	const pushLog = (mission, line) => {
 		const entry = `${new Date().toISOString().slice(11, 19)} ${line}`;
@@ -347,6 +402,8 @@ export function createCodingSidecar(opts = {}) {
 						portAllocator,
 						signal: ctrl.signal,
 						customGates,
+						llmConfig,
+						visionChatFn,
 						onStage: (stage, status) => {
 							mission.stages = { ...(mission.stages ?? {}), [stage]: status };
 							emit("mission_update", { mission });
@@ -500,50 +557,61 @@ export function createCodingSidecar(opts = {}) {
 
 			if (req.method === "POST" && pathname === "/api/missions") {
 				const body = await readJsonBody(req);
-				const tier = body.tier;
-				if (!["artifact", "mcp_tool", "self_evolution"].includes(tier)) {
-					return sendJson(res, 400, { ok: false, error: "Invalid mission tier" });
+				if (body.userInitiated) dreamEngine.markUserActive();
+				const r = await deployInternalMission(body);
+				return sendJson(res, r.status ?? (r.ok ? 202 : 400), r);
+			}
+
+			if (req.method === "GET" && pathname === "/api/dream/status") {
+				return sendJson(res, 200, { ok: true, ...dreamEngine.getStatus() });
+			}
+
+			if (req.method === "POST" && pathname === "/api/dream/config") {
+				const body = await readJsonBody(req);
+				return sendJson(res, 200, { ok: true, ...dreamEngine.updateConfig(body) });
+			}
+
+			if (req.method === "POST" && pathname === "/api/dream/context") {
+				const body = await readJsonBody(req);
+				dreamEngine.setOsContext(body.context ?? body);
+				return sendJson(res, 200, { ok: true });
+			}
+
+			if (req.method === "POST" && pathname === "/api/dream/trigger-now") {
+				const r = await dreamEngine.runCycle({ manual: true });
+				return sendJson(res, r.ok ? 200 : 409, r);
+			}
+
+			if (req.method === "GET" && pathname === "/api/dream/journal") {
+				const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit") ?? 30)));
+				const entries = dreamEngine.readJournal(limit).map((e) => ({
+					...e,
+					snapshotUrl: e.snapshotFile
+						? `/api/dream/snapshots/${encodeURIComponent(e.snapshotFile)}`
+						: null,
+				}));
+				return sendJson(res, 200, { ok: true, entries });
+			}
+
+			if (req.method === "GET" && pathname === "/api/dream/briefing") {
+				const since = Number(url.searchParams.get("since") ?? 0);
+				return sendJson(res, 200, {
+					ok: true,
+					...buildMorningBriefing(dreamEngine.readJournal(0), since),
+				});
+			}
+
+			const snapMatch = pathname.match(/^\/api\/dream\/snapshots\/([^/]+)$/);
+			if (req.method === "GET" && snapMatch) {
+				const safeName = path.basename(decodeURIComponent(snapMatch[1])).replace(/[^a-zA-Z0-9._-]/g, "");
+				const full = path.join(repoRoot, ".observatory-evolution", "snapshots", safeName);
+				if (!safeName || !existsSync(full)) {
+					return sendJson(res, 404, { ok: false, error: "Snapshot not found" });
 				}
-				const title = String(body.title || "").trim();
-				const specification = String(body.specification || "").trim();
-				if (!title || !specification) {
-					return sendJson(res, 400, { ok: false, error: "title and specification required" });
-				}
-				if (tier === "self_evolution") {
-					if (tier3Active) {
-						return sendJson(res, 409, { ok: false, error: "A Tier 3 self-evolution mission is already running." });
-					}
-					if (!body.userInitiated && Date.now() - lastAutoEvoAt < autoEvoCooldownMs) {
-						return sendJson(res, 429, { ok: false, error: "Autonomous self-evolution cooldown active." });
-					}
-					lastAutoEvoAt = Date.now();
-				}
-				const id = Math.random().toString(36).slice(2, 8);
-				const mission = {
-					id,
-					tier,
-					title,
-					specification,
-					targetFiles: Array.isArray(body.targetFiles) ? body.targetFiles : [],
-					autoConnectToNodeId: body.autoConnectToNodeId,
-					originNodeId: body.originNodeId,
-					phase: "queued",
-					turn: 0,
-					files: [],
-					logs: [],
-					diffStats: { added: 0, removed: 0, files: [] },
-					stages:
-						tier === "self_evolution"
-							? { static: "pending", tests: "pending", shadow: "pending", canary: "pending" }
-							: {},
-					createdAt: Date.now(),
-					updatedAt: Date.now(),
-				};
-				state.missions = [mission, ...state.missions].slice(0, 60);
-				saveState();
-				emit("mission_created", { mission });
-				void runMission(mission);
-				return sendJson(res, 202, { ok: true, mission });
+				const buf = readFileSync(full);
+				res.writeHead(200, { ...CORS_HEADERS, "Content-Type": "image/png" });
+				res.end(buf);
+				return;
 			}
 
 			const mMatch = pathname.match(/^\/api\/missions\/([^/]+)(\/cancel)?$/);
@@ -659,6 +727,7 @@ export function createCodingSidecar(opts = {}) {
 	};
 
 	const stop = async () => {
+		dreamEngine.stop();
 		if (canaryTimer) {
 			clearTimeout(canaryTimer);
 			canaryTimer = null;
@@ -690,6 +759,7 @@ export function createCodingSidecar(opts = {}) {
 		stop,
 		getState: () => state,
 		getPendingCanary: () => pendingCanary,
+		getDreamEngine: () => dreamEngine,
 		setLlmConfig: (cfg) => Object.assign(llmConfig, cfg),
 	};
 }

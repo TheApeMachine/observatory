@@ -73,6 +73,18 @@ export interface ObservatoryOsContext {
 	}>;
 	managedTools?: Array<{ slug: string; mcpUrl: string; status: string }>;
 	lastRollbackPoint?: string | null;
+	dreamStatus?: {
+		enabled: boolean;
+		phase: string;
+		quietVoiceActive: boolean;
+		promoted: number;
+	};
+	dreamJournal?: Array<{
+		title: string;
+		cycleType: string;
+		status: string;
+		visualScore?: number | null;
+	}>;
 	selectedNode?: string | null;
 	governanceMode: "autonomous" | "approval";
 }

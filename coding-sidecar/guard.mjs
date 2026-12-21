@@ -9,11 +9,14 @@ import path from "node:path";
  */
 const IMMUTABLE_PATTERNS = [
 	/^coding-sidecar(\/|$)/,
+	/^tests\/survival-invariants\./,
+	/^src\/services\/codingBridge\.ts$/,
 	/^\.git(\/|$)/,
 	/(^|\/)\.env($|\.)/,
 	/(^|\/)secrets?(\/|\.|$)/i,
 	/^\.observatory-coding-state\.json$/,
 	/^\.observatory-worktrees(\/|$)/,
+	/^\.observatory-evolution(\/|$)/,
 ];
 
 export function normalizeRel(relPath) {

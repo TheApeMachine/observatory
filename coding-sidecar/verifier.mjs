@@ -5,6 +5,11 @@ import {
 	runCommandBounded,
 	spawnManaged,
 } from "./guard.mjs";
+import {
+	archiveSnapshot,
+	captureShadowScreenshot,
+	runVisionCritic,
+} from "./visual-gate.mjs";
 
 export function slugify(text, max = 28) {
 	return (
@@ -318,6 +323,8 @@ export async function verifyAndPromoteTier3({
 	onStage,
 	onLog,
 	customGates,
+	llmConfig,
+	visionChatFn,
 }) {
 	const stages = {
 		static: "pending",
@@ -372,7 +379,7 @@ export async function verifyAndPromoteTier3({
 	stages.static = "passed";
 	onStage?.("static", "passed");
 
-	// Stage 2: Automated Tests
+	// Stage 2: Automated Tests + Immutable Survival Spine Invariants
 	onStage?.("tests", "running");
 	if (customGates?.testCheck) {
 		const r = await customGates.testCheck(wtDir);
@@ -380,27 +387,49 @@ export async function verifyAndPromoteTier3({
 			stages.tests = "failed";
 			return { ok: false, stages, error: `Stage 2 (Tests) failed:\n${r.error}` };
 		}
-	} else if (args.testCommand) {
-		onLog?.(`Stage 2/4: Tests (${args.testCommand})`);
-		const t = await runCommandBounded(args.testCommand, {
-			cwd: wtDir,
-			timeoutMs: 90_000,
-			signal,
-		});
-		if (t.exitCode !== 0) {
-			stages.tests = "failed";
-			return {
-				ok: false,
-				stages,
-				error: `Stage 2 (Tests) failed:\n${t.stdout}\n${t.stderr}`.trim(),
-			};
+	} else {
+		const spinePath = path.join(wtDir, "tests", "survival-invariants.test.mjs");
+		if (existsSync(spinePath)) {
+			onLog?.("Stage 2/4: Running Survival Spine invariants");
+			const sp = await runCommandBounded("node --test tests/survival-invariants.test.mjs", {
+				cwd: wtDir,
+				timeoutMs: 45_000,
+				signal,
+			});
+			if (sp.exitCode !== 0) {
+				stages.tests = "failed";
+				return {
+					ok: false,
+					stages,
+					error: `Stage 2 (Survival Invariants) failed:\n${sp.stdout}\n${sp.stderr}`.trim(),
+				};
+			}
+		}
+		if (args.testCommand) {
+			onLog?.(`Stage 2/4: Tests (${args.testCommand})`);
+			const t = await runCommandBounded(args.testCommand, {
+				cwd: wtDir,
+				timeoutMs: 90_000,
+				signal,
+			});
+			if (t.exitCode !== 0) {
+				stages.tests = "failed";
+				return {
+					ok: false,
+					stages,
+					error: `Stage 2 (Tests) failed:\n${t.stdout}\n${t.stderr}`.trim(),
+				};
+			}
 		}
 	}
 	stages.tests = "passed";
 	onStage?.("tests", "passed");
 
-	// Stage 3: Shadow Runtime Boot & Health Probe
+	// Stage 3: Shadow Runtime Boot & Multimodal Qwen 4 Vision Gate
 	onStage?.("shadow", "running");
+	let visualScore = null;
+	let visualVerdict = null;
+	let snapshotFile = null;
 	if (customGates?.shadowCheck) {
 		const r = await customGates.shadowCheck(wtDir);
 		if (!r.ok) {
@@ -409,21 +438,64 @@ export async function verifyAndPromoteTier3({
 		}
 	} else if (existsSync(path.join(wtDir, ".output", "server", "index.mjs"))) {
 		const port = await portAllocator.allocate(4173, 4189);
-		onLog?.(`Stage 3/4: Shadow boot on :${port}`);
+		onLog?.(`Stage 3/4: Shadow boot + Vision Gate on :${port}`);
 		const proc = spawnManaged("node", [".output/server/index.mjs"], {
 			cwd: wtDir,
 			env: { PORT: String(port), HOST: "127.0.0.1" },
 		});
-		const probe = await waitForHttpOk(`http://127.0.0.1:${port}/`, 10_000);
-		await killProcessGroup(proc, 1200);
-		portAllocator.release(port);
+		const shadowUrl = `http://127.0.0.1:${port}/`;
+		const probe = await waitForHttpOk(shadowUrl, 10_000);
 		if (!probe.ok || !String(probe.body || "").includes("<")) {
+			await killProcessGroup(proc, 1200);
+			portAllocator.release(port);
 			stages.shadow = "failed";
 			return {
 				ok: false,
 				stages,
 				error: `Stage 3 (Shadow Boot) failed: ${probe.error || "Invalid HTML response"}`,
 			};
+		}
+
+		// Capture shadow screenshot via Playwright (graceful no-op if Chromium unavailable)
+		const afterTmp = path.join(repoRoot, ".observatory-evolution", "snapshots", `candidate-${mission.id}.png`);
+		const shot = await captureShadowScreenshot(shadowUrl, afterTmp);
+		await killProcessGroup(proc, 1200);
+		portAllocator.release(port);
+
+		if (shot.available) {
+			const headShort = (
+				await runCommandBounded("git rev-parse --short HEAD", { cwd: repoRoot, timeoutMs: 5000 })
+			).stdout.trim();
+			const baselinePath = path.join(
+				repoRoot,
+				".observatory-evolution",
+				"snapshots",
+				`baseline-${headShort}.png`,
+			);
+			const vc = await runVisionCritic({
+				llmConfig,
+				mission,
+				baselinePngPath: existsSync(baselinePath) ? baselinePath : null,
+				afterPngPath: shot.outPath,
+				pageErrors: shot.pageErrors,
+				webglErrors: shot.webglErrors,
+				blankCanvas: shot.blankCanvas,
+				diffStats: mission.diffStats,
+				visionChatFn,
+			});
+			visualScore = vc.visualScore;
+			visualVerdict = vc.visualVerdict;
+			if (!vc.ok) {
+				stages.shadow = "failed";
+				return {
+					ok: false,
+					stages,
+					visualScore,
+					visualVerdict,
+					error: `Stage 3 (Vision Gate) rejected render:\n${vc.reasons.join("\n")}${vc.fixInstructions ? `\nFix: ${vc.fixInstructions}` : ""}`,
+				};
+			}
+			snapshotFile = archiveSnapshot(repoRoot, shot.outPath, `${Date.now()}-${mission.id}.png`);
 		}
 	}
 	stages.shadow = "passed";
@@ -513,5 +585,8 @@ export async function verifyAndPromoteTier3({
 		preMergeRef,
 		preMergeHash,
 		branch,
+		visualScore,
+		visualVerdict,
+		snapshotFile,
 	};
 }

@@ -42,6 +42,51 @@ export interface McpToolReadyEvent {
 	autoConnectToNodeId?: string;
 }
 
+export interface DreamConfig {
+	enabled: boolean;
+	intervalMinutes: number;
+	maxCyclesPerRun: number;
+	maxDiffLines: number;
+	allowTier1: boolean;
+	allowTier2: boolean;
+	allowTier3: boolean;
+	quietHoursVoice: boolean;
+	pauseWhenUserActiveMinutes: number;
+}
+
+export interface DreamStatus {
+	config: DreamConfig;
+	phase: string;
+	cycleIndex: number;
+	nextCycleMode: string;
+	nextCycleAt: number | null;
+	quietVoiceActive: boolean;
+	stats: {
+		total: number;
+		promoted: number;
+		rejected: number;
+		rolledBack: number;
+	};
+}
+
+export interface DreamJournalEntry {
+	seq: number;
+	id: string;
+	timestamp: number;
+	cycleType: string;
+	tier: string;
+	title: string;
+	rationale?: string;
+	status: string;
+	commitHash?: string;
+	rollbackTag?: string;
+	visualScore?: number | null;
+	visualVerdict?: string | null;
+	snapshotFile?: string | null;
+	snapshotUrl?: string | null;
+	filesChanged?: string[];
+}
+
 export interface CodingBridgeCallbacks {
 	onConnectionChange?: (connected: boolean) => void;
 	onMissionUpdate?: (mission: CodingMissionSummary) => void;
@@ -68,6 +113,8 @@ export interface CodingBridgeCallbacks {
 		branch: string;
 		error: string;
 	}) => void;
+	onDreamStatus?: (status: DreamStatus) => void;
+	onDreamCycleComplete?: (entry: DreamJournalEntry) => void;
 }
 
 export class CodingBridge {
@@ -179,6 +226,12 @@ export class CodingBridge {
 						error: string;
 					},
 				);
+			});
+			listen("dream_status", (d) => {
+				this.cb.onDreamStatus?.(d as unknown as DreamStatus);
+			});
+			listen("dream_cycle_complete", (d) => {
+				this.cb.onDreamCycleComplete?.(d as unknown as DreamJournalEntry);
 			});
 		} catch {
 			this.connected = false;
@@ -312,6 +365,46 @@ export class CodingBridge {
 		const r = await this.jsonReq<{ ok: boolean }>("/api/canary/heartbeat", {
 			method: "POST",
 			body: JSON.stringify({ commitHash, ok, error }),
+		});
+		return Boolean(r?.ok);
+	}
+
+	snapshotUrl(file: string): string {
+		return `${this.baseUrl}/api/dream/snapshots/${encodeURIComponent(file)}`;
+	}
+
+	async getDreamStatus(): Promise<DreamStatus | null> {
+		const r = await this.jsonReq<DreamStatus & { ok: boolean }>("/api/dream/status");
+		return r?.ok ? r : null;
+	}
+
+	async updateDreamConfig(patch: Partial<DreamConfig>): Promise<DreamStatus | null> {
+		const r = await this.jsonReq<DreamStatus & { ok: boolean }>("/api/dream/config", {
+			method: "POST",
+			body: JSON.stringify(patch),
+		});
+		return r?.ok ? r : null;
+	}
+
+	async triggerDreamNow(): Promise<{ ok: boolean; error?: string }> {
+		const r = await this.jsonReq<{ ok: boolean; error?: string }>(
+			"/api/dream/trigger-now",
+			{ method: "POST" },
+		);
+		return r ?? { ok: false, error: "coding-sidecar offline" };
+	}
+
+	async getDreamJournal(limit = 20): Promise<DreamJournalEntry[]> {
+		const r = await this.jsonReq<{ entries?: DreamJournalEntry[] }>(
+			`/api/dream/journal?limit=${limit}`,
+		);
+		return r?.entries ?? [];
+	}
+
+	async sendDreamContext(context: Record<string, unknown>): Promise<boolean> {
+		const r = await this.jsonReq<{ ok: boolean }>("/api/dream/context", {
+			method: "POST",
+			body: JSON.stringify({ context }),
 		});
 		return Boolean(r?.ok);
 	}

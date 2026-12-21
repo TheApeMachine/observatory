@@ -17,6 +17,7 @@ import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPa
 import { type AgentMotionMood, buildAgentModel } from "../../lib/agent-builder";
 import type { LipSyncMetrics } from "../../lib/audio-mixer";
 import { buildFilletedCurvePath, ChannelRouter } from "../../lib/edge-router";
+import { createExtensionRuntime } from "../../lib/extensions/registry";
 import { buildGlobeNodeModel } from "../../lib/globe-node-builder";
 import {
 	createNodeHoloScreen,
@@ -672,6 +673,17 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		const masterHead = createMasterOsHead(renderer);
 		masterHead.root.position.set(0, 5.1, -3.5);
 		world.add(masterHead.root);
+
+		// Crash-isolated modular sceneLayer extensions (src/lib/extensions/plugins/*.ts)
+		const extensionRuntime = createExtensionRuntime();
+		extensionRuntime.mountAll({
+			THREE,
+			world,
+			scene,
+			camera,
+			gridStep: GRID_STEP,
+			gridHalf: GRID_HALF,
+		});
 		const headLookTarget = new THREE.Vector3();
 		const headHudAnchor = new THREE.Vector3();
 		let lastMasterHudSig = "";
@@ -3199,6 +3211,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					delegationTargets,
 					pixelRatio: renderer.getPixelRatio(),
 				});
+				extensionRuntime.tickAll(t, dt, { mood: headMood });
 
 				// Project floating holographic Master OS HUD tag above the head
 				masterHead.getHudAnchorWorld(headHudAnchor).project(camera);
@@ -3312,6 +3325,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			motesGeo.dispose();
 			motesMat.dispose();
 			masterHead.dispose();
+			extensionRuntime.disposeAll();
 			composer.dispose();
 			composerTarget.dispose();
 			matCageGeo.dispose();
