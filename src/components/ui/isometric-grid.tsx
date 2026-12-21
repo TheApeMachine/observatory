@@ -172,6 +172,10 @@ interface IsometricGridProps {
 	xrayActive?: boolean;
 	galleryTriggerSeq?: number;
 	filmStock?: "observatory" | "andor" | "oblivion";
+	reelSnapshotUrl?: string | null;
+	reelNodeId?: string | null;
+	g2Active?: boolean;
+	timeMachineNodes?: Array<{ id: string; grid: [number, number] }> | null;
 }
 
 interface ProjectedLabel {
@@ -301,6 +305,13 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 	let pulseEdgeFn: ((edgeId: string) => void) | undefined;
 	let triggerRewindFn: (() => void) | undefined;
 	let triggerGalleryFn: (() => void) | undefined;
+	let batonSeq = 0;
+	let lastBatonEvent: {
+		seq: number;
+		from: { x: number; y: number; z: number };
+		to: { x: number; y: number; z: number };
+		color: string;
+	} | null = null;
 	let syncHighlightsFn: (() => void) | undefined;
 	let startPortDragFn:
 		| ((port: PortRef, clientX: number, clientY: number) => void)
@@ -664,6 +675,25 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		floorMesh.position.y = -0.168;
 		floorMesh.receiveShadow = true;
 		world.add(floorMesh);
+
+		// 4D Time Machine translucent amber ghost silhouette group
+		const tmGroup = new THREE.Group();
+		tmGroup.name = "time-machine-ghosts";
+		world.add(tmGroup);
+		const tmGeo = new THREE.BoxGeometry(config.plinth.size * 0.88, 0.9, config.plinth.size * 0.88);
+		const tmMat = new THREE.MeshBasicMaterial({
+			color: 0xf59e0b,
+			transparent: true,
+			opacity: 0.16,
+			depthWrite: false,
+		});
+		const tmEdgeGeo = new THREE.EdgesGeometry(tmGeo);
+		const tmEdgeMat = new THREE.LineBasicMaterial({
+			color: 0xfbbf24,
+			transparent: true,
+			opacity: 0.58,
+		});
+		let lastTmSig = "";
 
 		// Subtle low-res planar reflection gleaming softly through the brushed dark slate tabletop
 		let reflectorGeo = new THREE.PlaneGeometry(PLATE_SPAN - 0.16, PLATE_SPAN - 0.16);
@@ -3649,6 +3679,55 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					bloomPass.threshold = 0.46;
 				}
 
+				// Update 4D Time Machine amber ghost silhouettes when scrubbing history
+				const tmList = props.timeMachineNodes ?? null;
+				const tmSig = tmList ? tmList.map((n) => `${n.id}@${n.grid[0]},${n.grid[1]}`).join("|") : "";
+				if (tmSig !== lastTmSig) {
+					lastTmSig = tmSig;
+					while (tmGroup.children.length > 0) tmGroup.remove(tmGroup.children[0]);
+					if (tmList) {
+						for (const tn of tmList) {
+							const gMesh = new THREE.Mesh(tmGeo, tmMat);
+							const gEdge = new THREE.LineSegments(tmEdgeGeo, tmEdgeMat);
+							gMesh.add(gEdge);
+							gMesh.position.set(tn.grid[0] * GRID_STEP, 0.55, tn.grid[1] * GRID_STEP);
+							tmGroup.add(gMesh);
+						}
+					}
+				}
+
+				// Subtle breathing micro-camera drift (only when user isn't dragging & not reduced motion)
+				if (!reducedMotion && !camTween && now > userCameraOverrideUntil) {
+					const driftX = Math.sin(t * 0.31) * 0.0022;
+					const driftZ = Math.cos(t * 0.23) * 0.0018;
+					camera.position.x += driftX;
+					camera.position.z += driftZ;
+				}
+
+				// Track latest delegation target for spinning polyhedral Data Baton handoff
+				if (delegationTargets.length > 0) {
+					const dt0 = delegationTargets[0];
+					const curSeq = Math.floor(t * 0.5);
+					if (!lastBatonEvent || Math.abs(lastBatonEvent.to.x - dt0.worldPos.x) > 0.2) {
+						batonSeq++;
+						lastBatonEvent = {
+							seq: batonSeq,
+							from: {
+								x: masterHead.root.position.x,
+								y: masterHead.root.position.y - 0.6,
+								z: masterHead.root.position.z,
+							},
+							to: { x: dt0.worldPos.x, y: dt0.worldPos.y, z: dt0.worldPos.z },
+							color: dt0.color,
+						};
+					} else if (curSeq === -1) {
+						batonSeq++;
+					}
+				}
+
+				const reelRig = props.reelNodeId ? rigs.get(props.reelNodeId) : undefined;
+				const selRig = props.selectedId ? rigs.get(props.selectedId) : undefined;
+
 				extensionRuntime.tickAll(t, dt, {
 					mood: headMood,
 					filmStock: stock,
@@ -3672,6 +3751,23 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 								x: ghostRig.holder.position.x,
 								y: ghostRig.holder.position.y,
 								z: ghostRig.holder.position.z,
+							}
+						: undefined,
+					batonEvent: lastBatonEvent ?? undefined,
+					reelSnapshotUrl: props.reelSnapshotUrl ?? undefined,
+					reelWorldPos: reelRig
+						? {
+								x: reelRig.holder.position.x,
+								y: reelRig.holder.position.y,
+								z: reelRig.holder.position.z,
+							}
+						: undefined,
+					g2Active: Boolean(props.g2Active),
+					g2FocusWorldPos: selRig
+						? {
+								x: selRig.holder.position.x,
+								y: selRig.holder.position.y,
+								z: selRig.holder.position.z,
 							}
 						: undefined,
 				});
@@ -3852,6 +3948,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			contactAoMat.dispose();
 			reflectorGeo.dispose();
 			tableReflector.dispose();
+			tmGeo.dispose();
+			tmMat.dispose();
+			tmEdgeGeo.dispose();
+			tmEdgeMat.dispose();
 			composer.dispose();
 			composerTarget.dispose();
 			matCageGeo.dispose();

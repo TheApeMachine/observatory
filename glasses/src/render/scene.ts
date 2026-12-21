@@ -85,6 +85,9 @@ const BOARD_CY = 152;
 const BOARD_SCALE = 34; // final px per grid unit
 const CARD = { x: 344, y: 28, w: 220, h: 206 };
 
+let lastRenderedView: string | null = null;
+let viewWipeStartT = -10;
+
 export function renderScene(
   ctx: SceneCtx,
   w: number,
@@ -94,13 +97,30 @@ export function renderScene(
   const px = 2; // supersample factor: all coords below are in device px
   ctx.clearRect(0, 0, w, h);
 
+  if (lastRenderedView !== null && lastRenderedView !== state.view) {
+    viewWipeStartT = state.t;
+  }
+  lastRenderedView = state.view;
+
   if (state.view === "vitals") {
     renderVitals(ctx, w, h, state, px);
-    return;
+  } else {
+    drawStarfield(ctx, w, h, state.t);
+    renderScope(ctx, state, px);
   }
 
-  drawStarfield(ctx, w, h, state.t);
-  renderScope(ctx, state, px);
+  // Crisp 3-frame phosphor horizontal scan-wipe on SCOPE <-> VITALS transitions
+  const wipeElapsed = state.t - viewWipeStartT;
+  if (wipeElapsed >= 0 && wipeElapsed < 0.28) {
+    const k = wipeElapsed / 0.28;
+    const beamY = Math.round(k * h);
+    ctx.save();
+    ctx.fillStyle = `rgba(255,255,255,${(1 - k) * 0.72})`;
+    ctx.fillRect(0, beamY - 2 * px, w, 4 * px);
+    ctx.fillStyle = `rgba(255,255,255,${(1 - k) * 0.24})`;
+    ctx.fillRect(0, beamY - 8 * px, w, 16 * px);
+    ctx.restore();
+  }
 }
 
 // ---------------------------------------------------------------- scope view

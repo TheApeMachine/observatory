@@ -368,6 +368,14 @@ function ObservatoryHome() {
 	const [galleryTriggerSeq, setGalleryTriggerSeq] = createSignal(0);
 	const [filmStock, setFilmStock] = createSignal<"observatory" | "andor" | "oblivion">("observatory");
 	const [reelCaption, setReelCaption] = createSignal("");
+	const [reelSnapshotUrl, setReelSnapshotUrl] = createSignal<string | null>(null);
+	const [reelNodeId, setReelNodeId] = createSignal<string | null>(null);
+	const [globeWarpFlash, setGlobeWarpFlash] = createSignal(false);
+	const [timeMachineOpen, setTimeMachineOpen] = createSignal(false);
+	const [timeMachineIdx, setTimeMachineIdx] = createSignal(-1);
+	const [historyFrames, setHistoryFrames] = createSignal<
+		Array<{ at: number; label: string; nodes: Array<{ id: string; grid: [number, number] }> }>
+	>([]);
 	const passedForgeStages = new Set<string>();
 	let canaryBootErrors = 0;
 	const [voiceSidecarMode, setVoiceSidecarMode] =
@@ -1700,6 +1708,26 @@ function ObservatoryHome() {
 	);
 
 	// Keep the local voice sidecar synced with the board's primary LLM (e.g. MTPLX Qwen 4 35B-A3B)
+	createEffect(() => {
+		const live = nodes().filter((n) => !n.isGhost);
+		if (live.length === 0) return;
+		const sig = live.map((n) => `${n.id}@${n.grid[0]},${n.grid[1]}`).join("|");
+		setHistoryFrames((prev) => {
+			const last = prev[prev.length - 1];
+			const lastSig = last ? last.nodes.map((n) => `${n.id}@${n.grid[0]},${n.grid[1]}`).join("|") : "";
+			if (sig === lastSig) return prev;
+			const next = [
+				...prev.slice(-23),
+				{
+					at: Date.now(),
+					label: `${live.length}n · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`,
+					nodes: live.map((n) => ({ id: n.id, grid: [n.grid[0], n.grid[1]] as [number, number] })),
+				},
+			];
+			return next;
+		});
+	});
+
 	createEffect(() => {
 		const llm = primaryLlmNode();
 		if (!llm) return;
@@ -3311,6 +3339,14 @@ function ObservatoryHome() {
 		return { ...p, node };
 	});
 
+	const activeTimeMachineNodes = createMemo(() => {
+		if (!timeMachineOpen()) return null;
+		const frames = historyFrames();
+		const idx = timeMachineIdx();
+		if (idx < 0 || idx >= frames.length) return null;
+		return frames[idx].nodes;
+	});
+
 	const expandedGlobeNode = createMemo(() => {
 		const gid = expandedGlobeId();
 		if (!gid) return null;
@@ -3322,6 +3358,79 @@ function ObservatoryHome() {
 			<div class="sr-only" aria-live="polite">
 				{whisper()}
 			</div>
+
+			{/* Atmospheric Limb Flash cross-dissolve during Board <-> MapLibre Globe warp */}
+			<Show when={globeWarpFlash()}>
+				<div
+					aria-hidden="true"
+					style={{
+						position: "fixed",
+						inset: "0",
+						"z-index": "95",
+						"pointer-events": "none",
+						background:
+							"radial-gradient(circle at center, rgba(56,189,248,0.45) 0%, rgba(14,116,144,0.22) 45%, rgba(2,6,23,0.65) 100%)",
+						transition: "opacity 0.28s ease",
+					}}
+				/>
+			</Show>
+
+			{/* Spatial 4D Time Machine Scrubber (amber ghost silhouettes on live 3D board) */}
+			<Show when={timeMachineOpen() && historyFrames().length > 0}>
+				<div
+					class="os-deck-card"
+					style={{
+						position: "fixed",
+						bottom: "74px",
+						left: "50%",
+						transform: "translateX(-50%)",
+						"z-index": "65",
+						"min-width": "340px",
+						display: "flex",
+						"align-items": "center",
+						gap: "10px",
+						padding: "8px 14px",
+						"backdrop-filter": "blur(18px)",
+					}}
+				>
+					<span
+						style={{
+							"font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
+							"font-size": "11px",
+							color: "#FBBF24",
+						}}
+					>
+						◷ 4D
+					</span>
+					<input
+						type="range"
+						min={0}
+						max={Math.max(0, historyFrames().length - 1)}
+						value={timeMachineIdx() < 0 ? historyFrames().length - 1 : timeMachineIdx()}
+						onInput={(e) => setTimeMachineIdx(Number(e.currentTarget.value))}
+						style={{ flex: "1" }}
+						aria-label="Scrub 4D graph history timeline"
+					/>
+					<span
+						style={{
+							"font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
+							"font-size": "11px",
+							color: "rgba(255,255,255,0.75)",
+						}}
+					>
+						{historyFrames()[timeMachineIdx() < 0 ? historyFrames().length - 1 : timeMachineIdx()]?.label}
+					</span>
+					<Control.Button
+						variant="ghost"
+						onClick={() => {
+							setTimeMachineOpen(false);
+							setTimeMachineIdx(-1);
+						}}
+					>
+						✕
+					</Control.Button>
+				</div>
+			</Show>
 
 			{/* Cinema Letterbox Bars + Tracked Film-Credit Lower-Third (Morning Briefing Reel) */}
 			<Show when={morningReelActive()}>
@@ -3504,6 +3613,17 @@ function ObservatoryHome() {
 									{ambientBedEnabled() ? "◉ Room Tone" : "○ Room Tone"}
 								</Control.Button>
 							</div>
+							<Control.Button
+								variant="ghost"
+								pressed={timeMachineOpen()}
+								onClick={() => {
+									setHeaderMenuOpen(false);
+									setTimeMachineOpen((v) => !v);
+									setTimeMachineIdx(Math.max(0, historyFrames().length - 1));
+								}}
+							>
+								◷ 4D Timeline
+							</Control.Button>
 							<Theme.Switcher />
 							<div class="choice-row" aria-label="Film stock lighting profile">
 								{(["observatory", "andor", "oblivion"] as const).map((st) => (
@@ -3665,6 +3785,10 @@ function ObservatoryHome() {
 					xrayActive={xrayActive()}
 					galleryTriggerSeq={galleryTriggerSeq()}
 					filmStock={filmStock()}
+					reelSnapshotUrl={reelSnapshotUrl()}
+					reelNodeId={reelNodeId()}
+					g2Active={Boolean(g2HudStatus())}
+					timeMachineNodes={activeTimeMachineNodes()}
 					getLipSyncMetrics={() => audioMixer.getLipSyncMetrics()}
 					onSpeakToggle={(txt) => {
 						const sb = speechBubble();
@@ -3824,7 +3948,11 @@ function ObservatoryHome() {
 							}}
 							onExpandGlobe={(nodeId) => {
 								setPopover(null);
-								setExpandedGlobeId(nodeId);
+								setGlobeWarpFlash(true);
+								window.setTimeout(() => {
+									setExpandedGlobeId(nodeId);
+									window.setTimeout(() => setGlobeWarpFlash(false), 260);
+								}, 120);
 							}}
 							onPollHttpNode={(nodeId) => void runPipelinePass(nodeId)}
 							onTestAudioNode={(nodeId) =>
@@ -4189,6 +4317,15 @@ function ObservatoryHome() {
 									const n = nodes().find((x) => x.id === nid);
 									if (!n) return;
 									setSelectedId(nid);
+									setReelNodeId(nid);
+									const latestSnap = [...dreamJournal()]
+										.reverse()
+										.find((j) => j.snapshotFile);
+									setReelSnapshotUrl(
+										latestSnap?.snapshotFile
+											? codingBridge.snapshotUrl(latestSnap.snapshotFile)
+											: null,
+									);
 									setReelCaption(`STOP ${idx + 1}/${tourIds.length} · ${n.label.toUpperCase()}`);
 									setDirectorBeat({
 										kind: idx === 0 ? "external_uplink" : "thinking",
@@ -4211,6 +4348,8 @@ function ObservatoryHome() {
 									});
 								}
 								setMorningReelActive(false);
+								setReelSnapshotUrl(null);
+								setReelNodeId(null);
 							}, tourIds.length * 2400 + 800);
 						}}
 						onClose={() => setTaskDeckOpen(false)}

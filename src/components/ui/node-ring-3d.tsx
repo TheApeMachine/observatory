@@ -311,8 +311,8 @@ export const NodeRing3D = (props: NodeRing3DProps) => {
 		renderer.setClearColor(0x000000, 0);
 		renderer.shadowMap.enabled = true;
 		renderer.shadowMap.type = THREE.PCFShadowMap;
-		renderer.toneMapping = THREE.ACESFilmicToneMapping;
-		renderer.toneMappingExposure = 1.08;
+		renderer.toneMapping = THREE.AgXToneMapping;
+		renderer.toneMappingExposure = 1.02;
 
 		const scene = new THREE.Scene();
 		const pmrem = new THREE.PMREMGenerator(renderer);
