@@ -1,4 +1,4 @@
-import { createEffect, onCleanup, onMount } from "solid-js";
+import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
 import type { GraphNode, WorldIntelItem } from "../../lib/graph-ir";
 import { Control } from "./control";
 import { Status } from "./status";
@@ -7,6 +7,8 @@ import { Typography } from "./typography";
 interface AppPortalModalProps {
 	node: GraphNode;
 	records: WorldIntelItem[];
+	sculpting?: boolean;
+	onSculpt?: (instruction: string) => void;
 	onClose: () => void;
 	onPortalEvent: (event: Record<string, unknown>) => void;
 }
@@ -53,6 +55,7 @@ const DEFAULT_DASHBOARD_HTML = `<!doctype html>
 
 export const AppPortalModal = (props: AppPortalModalProps) => {
 	let iframeRef: HTMLIFrameElement | undefined;
+	const [sculptInput, setSculptInput] = createSignal("");
 
 	const pushRecords = () => {
 		iframeRef?.contentWindow?.postMessage(
@@ -66,7 +69,11 @@ export const AppPortalModal = (props: AppPortalModalProps) => {
 	};
 
 	const onMessage = (ev: MessageEvent) => {
-		if (ev.data && typeof ev.data === "object" && ev.data.type === "observatory:portal-event") {
+		if (
+			ev.data &&
+			typeof ev.data === "object" &&
+			ev.data.type === "observatory:portal-event"
+		) {
 			props.onPortalEvent(ev.data as Record<string, unknown>);
 		}
 	};
@@ -78,12 +85,20 @@ export const AppPortalModal = (props: AppPortalModalProps) => {
 
 	createEffect(() => {
 		void props.records;
-		pushRecords();
+		void props.node.config.portalHtml;
+		window.setTimeout(pushRecords, 120);
 	});
 
 	onCleanup(() => {
 		window.removeEventListener("message", onMessage);
 	});
+
+	const submitSculpt = () => {
+		const txt = sculptInput().trim();
+		if (!txt || props.sculpting) return;
+		setSculptInput("");
+		props.onSculpt?.(txt);
+	};
 
 	return (
 		<div
@@ -99,12 +114,47 @@ export const AppPortalModal = (props: AppPortalModalProps) => {
 				"backdrop-filter": "blur(20px)",
 			}}
 		>
-			<div style={{ display: "flex", "justify-content": "space-between", "align-items": "center" }}>
+			<div
+				style={{
+					display: "flex",
+					"justify-content": "space-between",
+					"align-items": "center",
+					gap: "10px",
+					"flex-wrap": "wrap",
+				}}
+			>
 				<div style={{ display: "flex", "align-items": "center", gap: "10px" }}>
-					<Status.Badge level="ok">APP PORTAL · SANDBOXED</Status.Badge>
-					<Typography.Title>{props.node.config.portalTitle || props.node.label}</Typography.Title>
+					<Status.Badge level={props.sculpting ? "busy" : "ok"}>
+						{props.sculpting ? "SCULPTING LIVE…" : "APP PORTAL · SANDBOXED"}
+					</Status.Badge>
+					<Typography.Title>
+						{props.node.config.portalTitle || props.node.label}
+					</Typography.Title>
 					<Typography.Mono>{props.records.length} live records</Typography.Mono>
 				</div>
+				<Show when={props.onSculpt}>
+					<form
+						style={{ display: "flex", "align-items": "center", gap: "6px", flex: "1", "max-width": "460px" }}
+						onSubmit={(e) => {
+							e.preventDefault();
+							submitSculpt();
+						}}
+					>
+						<Control.Input
+							value={sculptInput()}
+							onInput={setSculptInput}
+							placeholder="Sculpt live by voice or text (e.g. 'Add a cost slider & chart')…"
+							aria-label="Live sculpt App Portal"
+						/>
+						<Control.Button
+							variant="primary"
+							disabled={props.sculpting || !sculptInput().trim()}
+							onClick={submitSculpt}
+						>
+							✦ Sculpt
+						</Control.Button>
+					</form>
+				</Show>
 				<Control.Button variant="ghost" onClick={props.onClose}>
 					✕ Close
 				</Control.Button>

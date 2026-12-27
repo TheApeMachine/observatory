@@ -19,6 +19,13 @@ interface MemoryStarMeta {
 	embedding?: number[];
 }
 
+interface CuriosityThreadMeta {
+	id: string;
+	title: string;
+	lifecycle: "spark" | "exploring" | "active" | "waiting_on_you" | "dormant";
+	memoryIds?: string[];
+}
+
 interface MemoryRecallState {
 	seq: number;
 	memoryId?: string;
@@ -30,6 +37,14 @@ const CAT_COLORS: Record<string, number> = {
 	watch: 0x22d3ee,
 	finding: 0x34d399,
 	fact: 0xa78bfa,
+};
+
+const THREAD_COLORS: Record<string, number> = {
+	spark: 0xc084fc,
+	exploring: 0x38bdf8,
+	active: 0x34d399,
+	waiting_on_you: 0xfbbf24,
+	dormant: 0x64748b,
 };
 
 function hashAngle(str: string, seed = 0): number {
@@ -59,6 +74,8 @@ const plugin: ObservatoryPlugin = {
 			world.add(beamGroup);
 
 			const starGeo = new THREE.SphereGeometry(0.14, 10, 10);
+			const threadGeo = new THREE.OctahedronGeometry(0.26, 0);
+			const threadHaloGeo = new THREE.TorusGeometry(0.42, 0.025, 8, 24);
 			const beamGeo = new THREE.CylinderGeometry(0.02, 0.085, 1, 10, 1, true);
 			const beamMat = new THREE.MeshBasicMaterial({
 				color: 0xe0f2fe,
@@ -115,12 +132,17 @@ const plugin: ObservatoryPlugin = {
 			return {
 				tick(t, dt, state) {
 					const memories = (state?.memories as MemoryStarMeta[] | undefined) ?? [];
+					const threads = (state?.threads as CuriosityThreadMeta[] | undefined) ?? [];
 					const skyViewActive = Boolean(state?.skyViewActive);
-					const sig = memories.map((m) => `${m.id}:${m.category}`).join("|");
+					const sig =
+						memories.map((m) => `${m.id}:${m.category}`).join("|") +
+						"##" +
+						threads.map((th) => `${th.id}:${th.lifecycle}`).join("|");
 					if (sig !== lastSig) {
 						lastSig = sig;
 						clear();
 						const pts: InstanceType<typeof THREE.Vector3>[] = [];
+						const idToPt = new Map<string, InstanceType<typeof THREE.Vector3>>();
 						for (let i = 0; i < memories.length; i++) {
 							const m = memories[i];
 							const az = hashAngle(m.id, 1) * Math.PI * 2;
@@ -128,6 +150,7 @@ const plugin: ObservatoryPlugin = {
 							const y = 11.2 + hashAngle(m.id, 3) * 7.8;
 							const p = new THREE.Vector3(Math.cos(az) * rad, y, Math.sin(az) * rad);
 							pts.push(p);
+							idToPt.set(m.id, p);
 
 							const mat = new THREE.MeshBasicMaterial({
 								color: CAT_COLORS[m.category] ?? 0xe2e8f0,
@@ -150,6 +173,69 @@ const plugin: ObservatoryPlugin = {
 							});
 						}
 
+						// Pillar 3: Living Curiosity Thread constellation nodes
+						const threadLinePts: number[] = [];
+						for (let i = 0; i < threads.length; i++) {
+							const th = threads[i];
+							const az = hashAngle(th.id, 7) * Math.PI * 2;
+							const rad = 8.5 + hashAngle(th.id, 9) * 11;
+							const y = 12.0 + hashAngle(th.id, 11) * 6.5;
+							const tp = new THREE.Vector3(Math.cos(az) * rad, y, Math.sin(az) * rad);
+							const tMat = new THREE.MeshBasicMaterial({
+								color: THREAD_COLORS[th.lifecycle] ?? 0xc084fc,
+								transparent: true,
+								opacity: th.lifecycle === "dormant" ? 0.35 : 0.9,
+								blending: THREE.AdditiveBlending,
+								depthWrite: false,
+							});
+							const tMesh = new THREE.Mesh(threadGeo, tMat);
+							tMesh.position.copy(tp);
+							group.add(tMesh);
+							disposables.push(tMat);
+							starMeshes.push({
+								id: th.id,
+								key: th.title,
+								category: th.lifecycle,
+								mesh: tMesh,
+								mat: tMat,
+								phase: i * 1.7 + 0.5,
+							});
+
+							if (th.lifecycle === "waiting_on_you" || th.lifecycle === "active" || th.lifecycle === "exploring") {
+								const hMat = new THREE.MeshBasicMaterial({
+									color: THREAD_COLORS[th.lifecycle] ?? 0x38bdf8,
+									transparent: true,
+									opacity: 0.55,
+									blending: THREE.AdditiveBlending,
+									depthWrite: false,
+								});
+								const halo = new THREE.Mesh(threadHaloGeo, hMat);
+								halo.position.copy(tp);
+								halo.rotation.x = Math.PI * 0.45;
+								group.add(halo);
+								disposables.push(hMat);
+							}
+
+							for (const mid of th.memoryIds ?? []) {
+								const mp = idToPt.get(mid);
+								if (mp) {
+									threadLinePts.push(tp.x, tp.y, tp.z, mp.x, mp.y, mp.z);
+								}
+							}
+						}
+						if (threadLinePts.length > 0) {
+							const tlGeo = new THREE.BufferGeometry();
+							tlGeo.setAttribute("position", new THREE.Float32BufferAttribute(threadLinePts, 3));
+							const tlMat = new THREE.LineBasicMaterial({
+								color: 0xc084fc,
+								transparent: true,
+								opacity: 0.42,
+								depthWrite: false,
+							});
+							group.add(new THREE.LineSegments(tlGeo, tlMat));
+							disposables.push(tlGeo, tlMat);
+						}
+
 						// True semantic + explicit-link constellation threads (clustered by category!)
 						if (memories.length > 1) {
 							const memEdges = buildMemoryConstellationEdges(
@@ -165,8 +251,6 @@ const plugin: ObservatoryPlugin = {
 								})),
 								0.22,
 							);
-							const idToPt = new Map<string, InstanceType<typeof THREE.Vector3>>();
-							for (let i = 0; i < memories.length; i++) idToPt.set(memories[i].id, pts[i]);
 							const linePts: number[] = [];
 							for (const edge of memEdges) {
 								const pa = idToPt.get(edge.fromId);
@@ -288,6 +372,8 @@ const plugin: ObservatoryPlugin = {
 				dispose() {
 					clear();
 					starGeo.dispose();
+					threadGeo.dispose();
+					threadHaloGeo.dispose();
 					beamGeo.dispose();
 					beamMat.dispose();
 					flareGeo.dispose();

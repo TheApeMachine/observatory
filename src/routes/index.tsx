@@ -3,6 +3,7 @@ import {
 	createEffect,
 	createMemo,
 	createSignal,
+	For,
 	onCleanup,
 	onMount,
 	Show,
@@ -55,12 +56,39 @@ import {
 	type RuntimeStatus,
 	SPECIAL_NODES,
 	shortModelName,
+	type CognitiveLens,
+	type CuriosityThread,
+	type EpistemicClaim,
+	type HolodeckSimulation,
+	type HolographicPlate,
+	type IdeaShard,
+	type PilotErgonomicsProfile,
+	type SpatialAttentionContext,
 	type TimeMachineCheckpoint,
 	type UplinkBeamEvent,
 	type VoiceSettings,
 	type WorldIntelItem,
 } from "../lib/graph-ir";
-import { inferMemoryTags, retrieveHybridMemories } from "../lib/memory-graph";
+import {
+	adaptCadenceFromSignal,
+	defaultPilotErgonomics,
+	formatErgonomicsForBrain,
+	recordPilotFriction,
+} from "../lib/ergonomics";
+import { TabletopGestureController } from "../lib/hand-gestures";
+import {
+	captureScreenGlance,
+	captureWebcamFrame,
+	type RoomLightingScene,
+	triggerRoomLightingBridge,
+} from "../lib/vision-glance";
+import {
+	createCuriosityThread,
+	inferMemoryTags,
+	matchCuriosityThreads,
+	pickPriorityThreadForIdle,
+	retrieveHybridMemories,
+} from "../lib/memory-graph";
 import {
 	appendCheckpoint,
 	checkpointToGhostProposal,
@@ -72,6 +100,7 @@ import {
 	analyzeVisionImageFn,
 	computeEmbeddingFn,
 	executeHttpSourceNode,
+	executeLlmTransformNode,
 } from "../server/runtime-bridge";
 import { protocols, sharedProtocols } from "../lib/mockup-catalog";
 import {
@@ -538,6 +567,33 @@ function ObservatoryHome() {
 	// Pillars 1-9 new interactive state
 	const [wiretapEdgeId, setWiretapEdgeId] = createSignal<string | null>(null);
 	const [openPortalNodeId, setOpenPortalNodeId] = createSignal<string | null>(null);
+	const [sculptingPortal, setSculptingPortal] = createSignal(false);
+	const [ideaShards, setIdeaShards] = createSignal<IdeaShard[]>([]);
+	const [threads, setThreads] = createSignal<CuriosityThread[]>([]);
+	const [plates, setPlates] = createSignal<HolographicPlate[]>([]);
+	const [activePlateId, setActivePlateId] = createSignal<string>("plate-command");
+	const [spatialAttention, setSpatialAttention] = createSignal<{
+		hoveredNodeId: string | null;
+		hoveredNodeLabel: string | null;
+		cameraCenterNodes: Array<{
+			id: string;
+			label: string;
+			status: string;
+			kind: string;
+		}>;
+	}>({ hoveredNodeId: null, hoveredNodeLabel: null, cameraCenterNodes: [] });
+	const [recentlyTouchedIds, setRecentlyTouchedIds] = createSignal<string[]>([]);
+	const [deskRevealItems, setDeskRevealItems] = createSignal<
+		Array<{ id: string; kind: string; title: string; at: number }>
+	>([]);
+	const [holodeck, setHolodeck] = createSignal<HolodeckSimulation | null>(null);
+	const [epistemicClaims, setEpistemicClaims] = createSignal<EpistemicClaim[]>([]);
+	const [cognitiveLens, setCognitiveLens] = createSignal<CognitiveLens>("default");
+	const [ergonomics, setErgonomics] = createSignal<PilotErgonomicsProfile>(
+		defaultPilotErgonomics(),
+	);
+	const [roomBridgeUrl, setRoomBridgeUrl] = createSignal<string>("");
+	const [handGesturesActive, setHandGesturesActive] = createSignal(false);
 	const [portalRecordsById, setPortalRecordsById] = createSignal<Record<string, WorldIntelItem[]>>({});
 	const [selectedMemoryId, setSelectedMemoryId] = createSignal<string | null>(null);
 	const [flamegraphOpen, setFlamegraphOpen] = createSignal(false);
@@ -1079,6 +1135,284 @@ function ObservatoryHome() {
 	const voiceBridge = new VoiceBridge(audioMixer);
 	const codingBridge = new CodingBridge();
 	const soundEngine = new ObservatorySoundEngine();
+	const gestureController = new TabletopGestureController((ev) => {
+		soundEngine.playDirectionalFoley("gesture_snap", ev.pan);
+		if (ev.gesture === "palm_freeze") {
+			stopVoiceSpeaking();
+			setCinemaCam(false);
+			logWhisper("✋ Hand Gesture: Palm Freeze — room & voice paused.");
+			reflectG2Hud("VOX", "PALM FREEZE", 3000);
+		} else if (ev.gesture === "pinch_commit") {
+			const candidate = ideaShards().filter((s) => s.stage !== "solid").at(-1);
+			if (candidate) {
+				soundEngine.playDirectionalFoley("shard_chime", ev.pan);
+				logWhisper(`🤏 Hand Gesture: ${commitShardToSolid(candidate, "portal")}`);
+			} else {
+				logWhisper("🤏 Hand Gesture: Pinch detected (no floating Idea Shard to commit).");
+			}
+		} else if (ev.gesture === "flick_dismiss") {
+			if (ghostProposal()) {
+				setGhostProposal(null);
+				logWhisper("👋 Hand Gesture: Flicked Ghost Proposal into the void.");
+			} else {
+				const last = ideaShards().filter((s) => s.stage !== "solid").at(-1);
+				if (last) {
+					setIdeaShards((prev) => prev.filter((x) => x.id !== last.id));
+					logWhisper(`👋 Hand Gesture: Flicked shard "${last.title}" away.`);
+				}
+			}
+		} else if (ev.gesture === "two_hand_spread") {
+			const portal = nodes().find((n) => !n.isGhost && n.specialKind === "app-portal");
+			const globe = nodes().find((n) => !n.isGhost && n.specialKind === "world-globe");
+			if (portal) {
+				setOpenPortalNodeId(portal.id);
+				soundEngine.playDirectionalFoley("artifact_click", 0);
+				logWhisper(`👐 Hand Gesture: Opened App Portal "${portal.label}".`);
+			} else if (globe) {
+				setExpandedGlobeId(globe.id);
+				soundEngine.playDirectionalFoley("artifact_click", 0);
+				logWhisper("👐 Hand Gesture: Expanded World Globe.");
+			}
+		}
+	});
+
+	const toggleHandGestures = async (enable?: boolean): Promise<string> => {
+		const target = enable !== undefined ? enable : !handGesturesActive();
+		if (!target) {
+			gestureController.stop();
+			setHandGesturesActive(false);
+			return "Tabletop hand gestures disabled.";
+		}
+		const res = await gestureController.start();
+		if (res.ok) {
+			setHandGesturesActive(true);
+			soundEngine.playDirectionalFoley("gesture_snap", 0);
+			logWhisper("✋ Minority Report tabletop gestures live (palm freeze · pinch commit · flick dismiss · spread open).");
+			return "Tabletop webcam hand gestures are now active.";
+		}
+		setHandGesturesActive(false);
+		return res.error ?? "Could not enable hand gestures.";
+	};
+
+	const runVisionGlance = async (
+		source: "camera" | "screen",
+		question = "Extract key structure, concepts, or diagrams.",
+		action: "inspect" | "shard" | "pipeline" = "shard",
+	): Promise<string> => {
+		logWhisper(`👁 Taking single-frame ${source} glance…`);
+		const shot =
+			source === "screen" ? await captureScreenGlance() : await captureWebcamFrame();
+		if (!shot.ok || !shot.imageDataUrl) {
+			return shot.error ?? `Could not capture ${source} frame.`;
+		}
+		const llm = primaryLlmNode();
+		const res = await analyzeVisionImageFn({
+			data: {
+				imageDataUrl: shot.imageDataUrl,
+				prompt: question,
+				baseUrl: llm?.config.baseUrl,
+				model: llm?.config.model,
+				apiKey: llm?.config.apiKey,
+			},
+		});
+		const summary =
+			(res.ok && res.analysis ? res.analysis.trim() : "") ||
+			`Captured ${source} frame (${shot.width}x${shot.height}); vision model unavailable for deep parsing.`;
+		soundEngine.playDirectionalFoley("shard_chime", -0.45);
+		if (action === "pipeline") {
+			enqueueUserGoal(
+				`Turn this ${source} sketch/screen capture into a live 3D pipeline on the board: ${summary}`,
+				{ fromVoice: true, speakReply: false, keepDuplexAlive: true },
+			);
+			return `Captured ${source} glance and handed it to Biscuit to build a 3D pipeline: ${summary.slice(0, 180)}`;
+		}
+		if (action === "shard") {
+			precipitateIdeaShards([
+				{
+					id: `shard-vis-${Date.now()}`,
+					title: `${source === "screen" ? "Screen" : "Sketch"} Glance`,
+					summary: summary.slice(0, 220),
+					stage: "vapor",
+					confidence: 0.92,
+					goal: question,
+					createdAt: Date.now(),
+					updatedAt: Date.now(),
+				},
+			]);
+		}
+		return summary.slice(0, 420);
+	};
+
+	const runHolodeckSimulation = async (
+		action: "start" | "poke_variable" | "status" | "clear",
+		question?: string,
+		variable?: string,
+		value?: string,
+	): Promise<string> => {
+		if (action === "clear") {
+			setHolodeck(null);
+			return "Cleared the Holodeck parallel timelines.";
+		}
+		if (action === "status") {
+			const cur = holodeck();
+			if (!cur || !cur.active) return "No Holodeck simulation is currently active.";
+			return cur.timelines
+				.map((t) => `${t.name} (stress ${Math.round(t.stressScore * 100)}%): ${t.summary}`)
+				.join("\n");
+		}
+		const cur = holodeck();
+		const q = (question || cur?.question || "Strategic decision").trim();
+		const vars: Record<string, string> = { ...(cur?.variables ?? {}) };
+		if (variable && value) vars[variable] = value;
+
+		const stressed = Object.keys(vars).length > 0;
+		let sim: HolodeckSimulation = {
+			id: cur?.id ?? `hd-${Date.now()}`,
+			question: q,
+			active: true,
+			variables: vars,
+			updatedAt: Date.now(),
+			timelines: [
+				{
+					id: "tl-base",
+					name: "Baseline",
+					kind: "baseline",
+					summary: `Steady execution on "${q}"${stressed ? ` under ${Object.entries(vars).map(([k, v]) => `${k}=${v}`).join(", ")}` : ""}.`,
+					stressScore: stressed ? 0.45 : 0.22,
+					nodes: [
+						{ label: "Core Delivery", status: "ok", note: "On schedule" },
+						{ label: "Resource Burn", status: stressed ? "warn" : "ok", note: stressed ? "Tightening" : "Nominal" },
+						{ label: "Risk Surface", status: "ok", note: "Contained" },
+					],
+				},
+				{
+					id: "tl-opt",
+					name: "Optimistic",
+					kind: "optimistic",
+					summary: `Accelerated upside for "${q}" with strong compounding momentum.`,
+					stressScore: stressed ? 0.25 : 0.12,
+					nodes: [
+						{ label: "Adoption", status: "ok", note: "Ahead of plan" },
+						{ label: "Runway", status: "ok", note: "Expanding" },
+						{ label: "Scale Load", status: "warn", note: "Needs capacity watch" },
+					],
+				},
+				{
+					id: "tl-adv",
+					name: "Warden Stress Test",
+					kind: "adversarial",
+					summary: `Adversarial breakdown of "${q}" targeting weakest assumptions first.`,
+					stressScore: stressed ? 0.88 : 0.68,
+					nodes: [
+						{ label: "Single Point of Failure", status: "crit", note: "Exposed under shock" },
+						{ label: "Dependency Bottleneck", status: stressed ? "crit" : "warn", note: "High sensitivity" },
+						{ label: "Fallback Plan", status: "warn", note: "Needs pre-commitment" },
+					],
+				},
+			],
+		};
+
+		const llm = primaryLlmNode();
+		if (llm?.config.baseUrl && llm.config.model) {
+			try {
+				const res = await executeLlmTransformNode({
+					data: {
+						providerKind: llm.config.providerKind,
+						apiSchema: llm.config.apiSchema,
+						baseUrl: llm.config.baseUrl,
+						model: llm.config.model,
+						apiKey: llm.config.apiKey,
+						apiKeyEnvVar: llm.config.apiKeyEnvVar,
+						promptTemplate: `Simulate 3 counterfactual futures (baseline, optimistic, adversarial) for: "${q}". Perturbed variables: ${JSON.stringify(vars)}. Return a JSON array of 3 objects: [{"name":"...","kind":"baseline|optimistic|adversarial","summary":"1 sentence","stressScore":0.5,"nodes":[{"label":"...","status":"ok|warn|crit","note":"..."}]}].`,
+						itemsJson: JSON.stringify([{ question: q, variables: vars }]),
+					},
+				});
+				if (res.ok && res.recordsJson) {
+					const parsed = JSON.parse(res.recordsJson) as Array<Partial<HolodeckSimulation["timelines"][number]>>;
+					if (Array.isArray(parsed) && parsed.length >= 3 && parsed[0]?.summary) {
+						sim = {
+							...sim,
+							timelines: parsed.slice(0, 3).map((tl, idx) => ({
+								id: `tl-${idx}`,
+								name: String(tl.name ?? sim.timelines[idx].name),
+								kind:
+									tl.kind === "baseline" || tl.kind === "optimistic" || tl.kind === "adversarial"
+										? tl.kind
+										: sim.timelines[idx].kind,
+								summary: String(tl.summary ?? sim.timelines[idx].summary),
+								stressScore: Math.max(0, Math.min(1, Number(tl.stressScore ?? sim.timelines[idx].stressScore))),
+								nodes:
+									Array.isArray(tl.nodes) && tl.nodes.length > 0
+										? tl.nodes.slice(0, 4).map((n) => ({
+												label: String(n.label ?? "Factor"),
+												status: n.status === "crit" || n.status === "warn" ? n.status : "ok",
+												note: String(n.note ?? ""),
+											}))
+										: sim.timelines[idx].nodes,
+							})),
+						};
+					}
+				}
+			} catch {
+				// Keep instant deterministic simulation
+			}
+		}
+
+		setHolodeck(sim);
+		soundEngine.playDirectionalFoley("artifact_click", 0.5);
+		flashCamSlate("HOLODECK · 3 PARALLEL TIMELINES");
+		return sim.timelines
+			.map((t) => `${t.name} (${Math.round(t.stressScore * 100)}% stress): ${t.summary}`)
+			.join(" ");
+	};
+
+	const applyCognitiveLens = (
+		mode: "rubber_duck" | "lens" | "steelman" | "reset",
+		lens?: CognitiveLens,
+		assumption?: string,
+	): string => {
+		if (mode === "reset") {
+			setCognitiveLens("default");
+			setVisualDensity("balanced");
+			return "Reset Cognitive Mirror back to default collaborative mode.";
+		}
+		if (mode === "rubber_duck") {
+			setCognitiveLens("socratic_rubber_duck");
+			setVisualDensity("minimal");
+			flashCamSlate("SOCRATIC RUBBER-DUCK · THINKING MIRROR");
+			return "Entered Socratic Rubber-Duck mode. Workers are paused; I'll ask one sharp question at a time and map your reasoning into floating shards.";
+		}
+		if (mode === "steelman") {
+			const target = assumption?.trim() || "the current workspace architecture";
+			soundEngine.playDirectionalFoley("gate_pulse", -0.4);
+			return `Warden is stepping forward to steelman the strongest counter-argument against: ${target}.`;
+		}
+		const chosen: CognitiveLens = lens ?? "security_auditor";
+		setCognitiveLens(chosen);
+		if (chosen === "dieter_rams") setVisualDensity("minimal");
+		flashCamSlate(`COGNITIVE LENS · ${chosen.replace(/_/g, " ").toUpperCase()}`);
+		soundEngine.playDirectionalFoley("shard_chime", 0.35);
+		return `Switched Cognitive Lens to ${chosen.replace(/_/g, " ")}. All critiques and annotations will now evaluate the board through that lens.`;
+	};
+
+	const synthesizeMicroTool = async (topic: string, patternSlug?: string): Promise<string> => {
+		const msg = await sculptAppPortal(
+			`Build a sleek, focused interactive micro-tool for: ${topic}. Include instant interactive controls, clear KPIs, and clean dark Observatory styling.`,
+			`Micro-Tool: ${topic.slice(0, 26)}`,
+		);
+		if (patternSlug) {
+			setErgonomics((prev) => ({
+				...prev,
+				frictionPatterns: prev.frictionPatterns.map((p) =>
+					p.slug === patternSlug
+						? { ...p, synthesizedPortalId: openPortalNodeId() ?? "synthesized" }
+						: p,
+				),
+			}));
+		}
+		soundEngine.playDirectionalFoley("artifact_click", 0.7);
+		return msg;
+	};
 
 	const reflectG2Hud = (tag: "VOX" | "ARCH", text: string, ttlMs = 6000) => {
 		const clean = text.replace(/[^\x20-\x7E]/g, " ").trim().slice(0, 48);
@@ -1092,7 +1426,422 @@ function ObservatoryHome() {
 	createEffect(() => {
 		const src = micSource() === "glasses" ? "glasses" : "mac";
 		void voiceBridge.setInputSource(src);
+		// Pillar 4: Desk Arrival Reveal when returning from G2 Walking Mode to desktop
+		if (src === "mac" && deskRevealItems().length > 0) {
+			const items = deskRevealItems();
+			const summary = items
+				.slice(-4)
+				.map((it) => `${it.kind}: ${it.title}`)
+				.join(" · ");
+			logWhisper(`✦ Desk Reveal (${items.length} materialized while walking): ${summary}`);
+			voiceBridge.sendOsEvent({
+				kind: "desk_reveal",
+				summary: `Materialized on the 3D desk while walking: ${summary}`,
+			});
+			setDeskRevealItems([]);
+		}
 	});
+
+	const recordDeskRevealIfAway = (kind: string, title: string) => {
+		if (micSource() === "glasses" || (typeof document !== "undefined" && document.hidden)) {
+			setDeskRevealItems((prev) => [
+				...prev.slice(-11),
+				{ id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, kind, title, at: Date.now() },
+			]);
+			reflectG2Hud("ARCH", `${kind.toUpperCase()}: ${title.slice(0, 22)}`, 5500);
+		}
+	};
+
+	const touchNodeAttention = (nodeId: string | null) => {
+		if (!nodeId) return;
+		setRecentlyTouchedIds((prev) => [
+			nodeId,
+			...prev.filter((x) => x !== nodeId),
+		].slice(0, 8));
+	};
+
+	// Pillar 1: Silent speculative Pathfinder recon (Vapor -> Liquid) with zero interruption
+	const enrichShardToLiquid = async (shard: IdeaShard): Promise<IdeaShard> => {
+		const query = (shard.goal || shard.title || shard.summary).trim();
+		const evidence: string[] = [];
+		// 1. Check live workspace intel first (zero latency)
+		const qLow = query.toLowerCase();
+		for (const item of intelFeed().slice(0, 20)) {
+			if (
+				item.title.toLowerCase().includes(qLow.split(" ")[0] ?? "") ||
+				(item.summary ?? "").toLowerCase().includes(qLow.split(" ")[0] ?? "")
+			) {
+				evidence.push(`${item.title} (${item.source ?? "live feed"})`);
+				if (evidence.length >= 2) break;
+			}
+		}
+		// 2. Silent DuckDuckGo instant recon
+		try {
+			const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
+			const res = await executeHttpSourceNode({ data: { url, method: "GET" } });
+			if (res.ok && res.payloadJson) {
+				const body = JSON.parse(res.payloadJson) as Record<string, unknown>;
+				if (typeof body.AbstractText === "string" && body.AbstractText.trim()) {
+					evidence.push(body.AbstractText.trim().slice(0, 220));
+				}
+				if (Array.isArray(body.RelatedTopics)) {
+					for (const rt of (body.RelatedTopics as Array<{ Text?: string }>).slice(0, 2)) {
+						if (typeof rt?.Text === "string" && rt.Text.trim()) {
+							evidence.push(rt.Text.trim().slice(0, 180));
+						}
+					}
+				}
+			}
+		} catch {
+			// Silent recon never surfaces disruptive errors
+		}
+
+		const updated: IdeaShard = {
+			...shard,
+			stage: "liquid",
+			evidence: evidence.length > 0 ? evidence : [`Monitored quietly: ${shard.summary}`],
+			updatedAt: Date.now(),
+		};
+		setIdeaShards((prev) => prev.map((s) => (s.id === shard.id ? updated : s)));
+		voiceBridge.sendOsEvent({
+			kind: "shard_liquid",
+			summary: `Pathfinder quietly enriched Idea Shard "${updated.title}" with ${updated.evidence?.length ?? 1} finding(s).`,
+		});
+		recordDeskRevealIfAway("SHARD", updated.title);
+		return updated;
+	};
+
+	const precipitateIdeaShards = (incoming: IdeaShard[]) => {
+		if (incoming.length === 0) return;
+		const added: IdeaShard[] = [];
+		setIdeaShards((prev) => {
+			const existingTitles = new Set(prev.map((s) => s.title.toLowerCase()));
+			const fresh = incoming.filter(
+				(s) => s.title && !existingTitles.has(s.title.toLowerCase()),
+			);
+			added.push(...fresh);
+			return [...prev, ...fresh].slice(-18);
+		});
+		for (const sh of added.slice(0, 2)) {
+			soundEngine.playDirectionalFoley("shard_chime", -0.55);
+			reflectG2Hud("ARCH", `SHARD: ${sh.title.slice(0, 24)}`, 4000);
+			// Kick off silent Pathfinder recon into Liquid stage after a calm beat
+			window.setTimeout(() => {
+				void enrichShardToLiquid(sh);
+			}, 1200);
+		}
+	};
+
+	const findOpenGridCell = (
+		existing: GraphNode[],
+		prefer: [number, number] = [2, 2],
+	): [number, number] => {
+		const used = new Set(existing.map((n) => `${n.grid[0]},${n.grid[1]}`));
+		for (let r = 0; r <= 6; r++) {
+			for (let dx = -r; dx <= r; dx++) {
+				for (let dz = -r; dz <= r; dz++) {
+					const gx = prefer[0] + dx;
+					const gz = prefer[1] + dz;
+					if (!used.has(`${gx},${gz}`)) return [gx, gz];
+				}
+			}
+		}
+		return [prefer[0] + 3, prefer[1] + 3];
+	};
+
+	const commitShardToSolid = (
+		shard: IdeaShard,
+		commitAs: "pipeline" | "portal" = "pipeline",
+	): string => {
+		setIdeaShards((prev) =>
+			prev.map((s) =>
+				s.id === shard.id ? { ...s, stage: "solid", updatedAt: Date.now() } : s,
+			),
+		);
+		recordDeskRevealIfAway(commitAs === "portal" ? "PORTAL" : "PIPELINE", shard.title);
+		if (commitAs === "portal") {
+			const safeTitle = shard.title.replace(/</g, "&lt;");
+			const evHtml = (shard.evidence ?? [shard.summary])
+				.map((e) => `<div class="row"><div>${e.replace(/</g, "&lt;")}</div></div>`)
+				.join("");
+			const html = `<!doctype html><html><head><meta charset="utf-8"/><style>body{margin:0;padding:18px;background:#070d18;color:#e2e8f0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}.card{background:rgba(15,23,42,.88);border:1px solid rgba(56,189,248,.3);border-radius:10px;padding:14px;margin-bottom:12px}.row{padding:10px;border-bottom:1px solid rgba(148,163,184,.16);line-height:1.45}.muted{color:#94a3b8;font-size:12px}</style></head><body><div class="card"><div class="muted">CRYSTALLIZED ARTIFACT · READY FOR LIVE SCULPTING</div><h2>${safeTitle}</h2><p>${shard.summary.replace(/</g, "&lt;")}</p></div><div class="card"><div class="muted">PATHFINDER EVIDENCE</div>${evHtml}</div></body></html>`;
+			const cell = findOpenGridCell(nodes(), [2, 2]);
+			const portalId = `app-portal-${Date.now()}`;
+			const portalNode: GraphNode = {
+				id: portalId,
+				componentId: SPECIAL_NODES["app-portal"].fallbackComponentId,
+				specialKind: "app-portal",
+				category: "display",
+				stateIndex: 0,
+				region: { label: "Observatory", lng: 0, lat: 0 },
+				label: shard.title.slice(0, 28),
+				grid: cell,
+				turn: 0,
+				typeIndex: 0,
+				config: { portalTitle: shard.title, portalHtml: html },
+				runtimeState: { status: "idle", metrics: {}, lastEvent: "Crystallized from Idea Shard" },
+			};
+			commitMutation([portalNode], [], [], [], [], "shard-commit");
+			setOpenPortalNodeId(portalId);
+			return `Crystallized "${shard.title}" into an interactive App Portal and opened it for live sculpting.`;
+		}
+		const goal = shard.goal || `Build a live 3D tracking pipeline for: ${shard.title} — ${shard.summary}`;
+		enqueueUserGoal(goal, {
+			fromVoice: true,
+			speakReply: false,
+			keepDuplexAlive: true,
+		});
+		return `Crystallized "${shard.title}" into a committed 3D pipeline mission for Biscuit.`;
+	};
+
+	// Pillar 3: Living Curiosity Thread Graph upsert + Memory Sky starlight reconnection
+	const upsertCuriosityThreads = (
+		incoming: Array<{
+			title: string;
+			summary: string;
+			lifecycle: CuriosityThread["lifecycle"];
+			nextQuestion?: string;
+		}>,
+	) => {
+		if (incoming.length === 0) return;
+		const now = Date.now();
+		setThreads((prev) => {
+			const next = [...prev];
+			for (const inc of incoming) {
+				const matches = matchCuriosityThreads(next, `${inc.title} ${inc.summary}`, 1);
+				if (matches[0] && matches[0].score >= 0.38) {
+					const idx = next.findIndex((t) => t.id === matches[0].thread.id);
+					if (idx >= 0) {
+						next[idx] = {
+							...next[idx],
+							summary: inc.summary || next[idx].summary,
+							lifecycle: inc.lifecycle || next[idx].lifecycle,
+							nextQuestion: inc.nextQuestion ?? next[idx].nextQuestion,
+							lastTouchedAt: now,
+						};
+						triggerMemoryRecall(next[idx].id, next[idx].title);
+						continue;
+					}
+				}
+				const relMems = retrieveHybridMemories(memories(), `${inc.title} ${inc.summary}`, {
+					limit: 3,
+					minScore: 0.2,
+				}).map((m) => m.entry.id);
+				const created = createCuriosityThread({
+					title: inc.title,
+					summary: inc.summary,
+					lifecycle: inc.lifecycle,
+					memoryIds: relMems,
+					nextQuestion: inc.nextQuestion,
+				});
+				next.push(created);
+				triggerMemoryRecall(created.id, created.title);
+				recordDeskRevealIfAway("THREAD", created.title);
+			}
+			return next.slice(-28);
+		});
+	};
+
+	// Pillar 5.1: Live Verbal Artifact Sculpting of Forge AppPortals
+	const sculptAppPortal = async (
+		instruction: string,
+		portalTitle?: string,
+	): Promise<string> => {
+		let targetId = openPortalNodeId();
+		if (!targetId) {
+			const portals = nodes().filter((n) => !n.isGhost && n.specialKind === "app-portal");
+			if (portalTitle) {
+				const hit = portals.find((p) =>
+					(p.config.portalTitle || p.label)
+						.toLowerCase()
+						.includes(portalTitle.toLowerCase()),
+				);
+				targetId = hit?.id ?? null;
+			} else {
+				targetId = portals[portals.length - 1]?.id ?? null;
+			}
+		}
+		if (!targetId) {
+			const cell = findOpenGridCell(nodes(), [2, 2]);
+			targetId = `app-portal-${Date.now()}`;
+			const title = portalTitle || "Live Sculpted Portal";
+			const portalNode: GraphNode = {
+				id: targetId,
+				componentId: SPECIAL_NODES["app-portal"].fallbackComponentId,
+				specialKind: "app-portal",
+				category: "display",
+				stateIndex: 0,
+				region: { label: "Observatory", lng: 0, lat: 0 },
+				label: title.slice(0, 28),
+				grid: cell,
+				turn: 0,
+				typeIndex: 0,
+				config: { portalTitle: title, portalHtml: "" },
+				runtimeState: { status: "idle", metrics: {}, lastEvent: "Sculpting…" },
+			};
+			commitMutation([portalNode], [], [], [], [], "portal-sculpt");
+			setOpenPortalNodeId(targetId);
+		} else {
+			setOpenPortalNodeId(targetId);
+		}
+
+		const targetNode = nodes().find((n) => n.id === targetId);
+		const llm = primaryLlmNode();
+		if (!llm?.config.baseUrl || !llm.config.model) {
+			return "Connect a local LLM node first to live-sculpt the App Portal.";
+		}
+		setSculptingPortal(true);
+		reflectG2Hud("ARCH", "FORGE: SCULPTING", 6000);
+		try {
+			const currentHtml = targetNode?.config.portalHtml?.trim() || "(empty starter dashboard)";
+			const prompt = [
+				"You are sculpting a live single-file HTML/CSS/JS interactive mini-app inside Observatory's sandboxed AppPortal iframe.",
+				"Return a JSON array with one object: [{\"title\":\"portal\",\"summary\":\"updated\",\"html\":\"<!doctype html>...</html>\"}].",
+				"Dark sci-fi slate aesthetic (#070d18 background, #e2e8f0 text, #38bdf8 accents). Preserve `window.addEventListener('message', ev => { if (ev.data?.type === 'observatory:records') ... })` so live board records keep streaming in.",
+				`OPERATOR SCULPT INSTRUCTION: ${instruction}`,
+			].join("\n");
+			const res = await executeLlmTransformNode({
+				data: {
+					providerKind: llm.config.providerKind,
+					apiSchema: llm.config.apiSchema,
+					baseUrl: llm.config.baseUrl,
+					model: llm.config.model,
+					apiKey: llm.config.apiKey,
+					apiKeyEnvVar: llm.config.apiKeyEnvVar,
+					promptTemplate: prompt,
+					itemsJson: JSON.stringify([{ currentHtml: currentHtml.slice(0, 12_000) }]),
+				},
+			});
+			let raw = (res.recordsJson ?? "").trim();
+			try {
+				const parsed = JSON.parse(raw) as Array<{ html?: string; summary?: string }>;
+				if (Array.isArray(parsed) && typeof parsed[0]?.html === "string") {
+					raw = parsed[0].html;
+				}
+			} catch {
+				// Fallback to raw HTML extraction
+			}
+			const htmlMatch = raw.match(/<!doctype html[\s\S]*<\/html>|<html[\s\S]*<\/html>/i);
+			const nextHtml = htmlMatch ? htmlMatch[0] : raw;
+			if (!res.ok || !nextHtml.includes("<")) {
+				return `Could not sculpt portal: ${res.error ?? "model returned non-HTML output"}`;
+			}
+			updateNodeConfig(targetId, { portalHtml: nextHtml });
+			setNodeStatus(targetId, "idle", `Sculpted: ${instruction.slice(0, 42)}`);
+			logWhisper(`✦ Live-sculpted App Portal "${targetNode?.config.portalTitle || targetNode?.label}"`);
+			recordDeskRevealIfAway("PORTAL", targetNode?.config.portalTitle || "Sculpted Portal");
+			return `Updated and hot-reloaded the App Portal with: ${instruction}`;
+		} catch (err) {
+			return `Portal sculpting failed: ${err instanceof Error ? err.message : "unknown error"}`;
+		} finally {
+			setSculptingPortal(false);
+		}
+	};
+
+	// Pillar 5.3: Multi-Table Workspaces ("Holographic Plates")
+	const activePlateName = createMemo(() => {
+		const cur = plates().find((p) => p.id === activePlateId());
+		return cur?.name ?? "Command Table";
+	});
+
+	const saveCurrentIntoPlates = (list: HolographicPlate[]): HolographicPlate[] => {
+		const curId = activePlateId();
+		const curNodes = nodes().filter((n) => !n.isGhost);
+		const curEdges = edges().filter((e) => !e.isGhost);
+		const curShards = ideaShards();
+		const idx = list.findIndex((p) => p.id === curId);
+		const snap: HolographicPlate = {
+			id: curId,
+			name: idx >= 0 ? list[idx].name : "Command Table",
+			description: idx >= 0 ? list[idx].description : "Primary Observatory workspace",
+			nodes: curNodes,
+			edges: curEdges,
+			ideaShards: curShards,
+			savedAt: Date.now(),
+		};
+		if (idx >= 0) {
+			const next = [...list];
+			next[idx] = snap;
+			return next;
+		}
+		return [snap, ...list];
+	};
+
+	const switchHolographicPlate = (
+		action: "list" | "switch" | "create" | "delete",
+		name?: string,
+		description?: string,
+	): string => {
+		const saved = saveCurrentIntoPlates(plates());
+		setPlates(saved);
+
+		if (action === "list") {
+			return `Holographic Plates (${saved.length}): ${saved.map((p) => `${p.name}${p.id === activePlateId() ? " [active]" : ""} (${p.nodes.length} nodes)`).join(", ")}`;
+		}
+		const cleanName = (name ?? "").trim();
+		if (!cleanName) return "Please specify a Holographic Plate name.";
+
+		if (action === "create") {
+			const existing = saved.find((p) => p.name.toLowerCase() === cleanName.toLowerCase());
+			if (existing) {
+				return switchHolographicPlate("switch", existing.name);
+			}
+			const newId = `plate-${Date.now()}`;
+			const starterNodes = createStarterNodes();
+			const starterEdges = createStarterEdges();
+			const newPlate: HolographicPlate = {
+				id: newId,
+				name: cleanName.slice(0, 40),
+				description: description?.trim(),
+				nodes: starterNodes,
+				edges: starterEdges,
+				ideaShards: [],
+				savedAt: Date.now(),
+			};
+			setPlates([...saved, newPlate]);
+			setActivePlateId(newId);
+			setNodes(starterNodes);
+			setEdges(starterEdges);
+			setIdeaShards([]);
+			setSelectedId(null);
+			setOpenPortalNodeId(null);
+			flashCamSlate(`HOLOGRAPHIC PLATE · ${cleanName.toUpperCase()}`);
+			logWhisper(`✦ Created & raised Holographic Plate "${cleanName}"`);
+			return `Created and switched to the "${cleanName}" Holographic Plate.`;
+		}
+
+		const target = saved.find((p) =>
+			p.name.toLowerCase().includes(cleanName.toLowerCase()),
+		);
+		if (!target) {
+			return `No Holographic Plate named "${cleanName}". Available plates: ${saved.map((p) => p.name).join(", ")}.`;
+		}
+
+		if (action === "delete") {
+			if (saved.length <= 1) return "Cannot delete the last remaining Holographic Plate.";
+			const remaining = saved.filter((p) => p.id !== target.id);
+			setPlates(remaining);
+			if (target.id === activePlateId()) {
+				const fallback = remaining[0];
+				setActivePlateId(fallback.id);
+				setNodes(fallback.nodes);
+				setEdges(fallback.edges);
+				setIdeaShards(fallback.ideaShards ?? []);
+			}
+			return `Deleted Holographic Plate "${target.name}".`;
+		}
+
+		// switch
+		setActivePlateId(target.id);
+		setNodes(target.nodes);
+		setEdges(target.edges);
+		setIdeaShards(target.ideaShards ?? []);
+		setSelectedId(null);
+		setOpenPortalNodeId(null);
+		flashCamSlate(`HOLOGRAPHIC PLATE · ${target.name.toUpperCase()}`);
+		logWhisper(`✦ Raised Holographic Plate "${target.name}" (${target.nodes.length} nodes)`);
+		return `Switched to the "${target.name}" Holographic Plate (${target.nodes.length} nodes).`;
+	};
 
 	createEffect(() => {
 		const vs = voiceSettings();
@@ -1280,6 +2029,15 @@ function ObservatoryHome() {
 			governanceMode: governanceMode(),
 			allowDemoFallback: allowDemoFallback(),
 			timeMachineCheckpoints: timeMachineCheckpoints(),
+			ideaShards: ideaShards(),
+			threads: threads(),
+			plates: saveCurrentIntoPlates(plates()),
+			activePlateId: activePlateId(),
+			epistemicClaims: epistemicClaims(),
+			holodeck: holodeck(),
+			cognitiveLens: cognitiveLens(),
+			ergonomics: ergonomics(),
+			roomBridgeUrl: roomBridgeUrl() || undefined,
 		};
 	};
 
@@ -1336,6 +2094,15 @@ function ObservatoryHome() {
 		} else {
 			recordCheckpoint("Initial Workspace", "hydrate");
 		}
+		if (ws.ideaShards) setIdeaShards(ws.ideaShards);
+		if (ws.threads) setThreads(ws.threads);
+		if (ws.plates && ws.plates.length > 0) setPlates(ws.plates);
+		if (ws.activePlateId) setActivePlateId(ws.activePlateId);
+		if (ws.epistemicClaims) setEpistemicClaims(ws.epistemicClaims);
+		if (ws.holodeck !== undefined) setHolodeck(ws.holodeck ?? null);
+		if (ws.cognitiveLens) setCognitiveLens(ws.cognitiveLens);
+		if (ws.ergonomics) setErgonomics(ws.ergonomics);
+		if (ws.roomBridgeUrl) setRoomBridgeUrl(ws.roomBridgeUrl);
 		setLastSavedAt(ws.savedAt);
 		nodeCounter = Math.max(nodeCounter, ws.nodes.length + 25);
 	};
@@ -1478,11 +2245,18 @@ function ObservatoryHome() {
 		role: "os" | "alert" = "os",
 		cooldownMs = 7000,
 	) => {
+		const clean = text.trim();
+		if (!clean) return;
+		// J.A.R.V.I.S. Social Timing Rule: Peripheral First, Interrupt Rarely.
+		// When a live voice session is active, never interrupt mid-thought —
+		// feed the update quietly into Master Core's working memory + G2 glint.
+		if (voiceBridge.isActive || listening() || duplexSpeaking() || audioMixer.isDuplexSpeaking) {
+			voiceBridge.sendOsEvent({ kind: role, summary: clean });
+			reflectG2Hud("ARCH", clean.slice(0, 36), 4500);
+			return;
+		}
 		if (
 			!voiceReplyEnabled() ||
-			listening() ||
-			duplexSpeaking() ||
-			audioMixer.isDuplexSpeaking ||
 			audioMixer.isAlertSpeaking ||
 			dreamStatus()?.quietVoiceActive
 		) {
@@ -1490,8 +2264,6 @@ function ObservatoryHome() {
 		}
 		const now = Date.now();
 		if (now - lastOsNarrationAt < cooldownMs) return;
-		const clean = text.trim();
-		if (!clean) return;
 		lastOsNarrationAt = now;
 		void audioMixer.playAlertAudio({
 			text: clean,
@@ -2429,8 +3201,29 @@ function ObservatoryHome() {
 		const curIncidents = incidents();
 		const curIntel = intelFeed();
 		const curMem = memories();
+		const curShards = ideaShards();
+		const curThreads = threads();
+		const curPlates = plates();
+		const curAttention = spatialAttention();
+		const curRecent = recentlyTouchedIds();
+		const curPortalId = openPortalNodeId();
+		const curPlateName = activePlateName();
 		const sel = selectedId();
 		const gov = governanceMode();
+		const selNodeObj = sel ? curNodes.find((n) => n.id === sel) : undefined;
+		const portalNodeObj = curPortalId ? curNodes.find((n) => n.id === curPortalId) : undefined;
+		const fullAttention: SpatialAttentionContext = {
+			hoveredNodeId: curAttention.hoveredNodeId,
+			hoveredNodeLabel: curAttention.hoveredNodeLabel,
+			selectedNodeId: sel,
+			selectedNodeLabel: selNodeObj?.label ?? null,
+			cameraCenterNodes: curAttention.cameraCenterNodes,
+			recentlyTouchedIds: curRecent,
+			activePortalId: curPortalId,
+			activePortalTitle: portalNodeObj?.config.portalTitle || portalNodeObj?.label || null,
+			g2SelectedNode: micSource() === "glasses" ? (selNodeObj?.label ?? null) : null,
+			activePlateName: curPlateName,
+		};
 		const timer = window.setTimeout(() => {
 			voiceBridge.sendOsContext({
 				nodes: curNodes.slice(0, 24).map((n) => ({
@@ -2504,6 +3297,33 @@ function ObservatoryHome() {
 				})),
 				selectedNode: sel,
 				governanceMode: gov,
+				spatialAttention: fullAttention,
+				ideaShards: curShards.slice(-8).map((s) => ({
+					id: s.id,
+					title: s.title,
+					summary: s.summary,
+					stage: s.stage,
+					evidenceCount: s.evidence?.length ?? 0,
+				})),
+				threads: curThreads.slice(-8).map((th) => ({
+					id: th.id,
+					title: th.title,
+					summary: th.summary,
+					lifecycle: th.lifecycle,
+					nextQuestion: th.nextQuestion,
+				})),
+				plates: curPlates.map((p) => ({ id: p.id, name: p.name })),
+				activePlateName: curPlateName,
+				cognitiveLens: cognitiveLens(),
+				holodeck: holodeck(),
+				epistemicClaims: epistemicClaims().slice(-12).map((c) => ({
+					id: c.id,
+					statement: c.statement,
+					source: c.source,
+					status: c.status,
+					contradictsIds: c.contradictsIds,
+				})),
+				pilotCadence: formatErgonomicsForBrain(ergonomics()),
 			});
 			void codingBridge.sendDreamContext({
 				nodeCount: curNodes.length,
@@ -2981,6 +3801,287 @@ function ObservatoryHome() {
 				voiceBridge.sendBriefingCommand(cue);
 				return `Briefing action '${cue}' triggered.`;
 			}
+			if (name === "os_crystallize_shard") {
+				const action = String(args.action ?? "list").toLowerCase();
+				if (action === "list") {
+					const list = ideaShards().filter((s) => s.stage !== "solid");
+					if (list.length === 0) return "No floating Idea Shards right now.";
+					return list
+						.map((s) => `[${s.stage.toUpperCase()}] ${s.title}: ${s.summary}${s.evidence?.length ? ` (${s.evidence.length} findings)` : ""}`)
+						.join("\n");
+				}
+				if (action === "create_vapor") {
+					const title = String(args.title ?? "New Idea").trim();
+					const summary = String(args.summary ?? title).trim();
+					const goal = typeof args.goal === "string" ? args.goal.trim() : undefined;
+					const sh: IdeaShard = {
+						id: `shard-${Date.now()}`,
+						title,
+						summary,
+						stage: "vapor",
+						confidence: 0.9,
+						goal,
+						createdAt: Date.now(),
+						updatedAt: Date.now(),
+					};
+					precipitateIdeaShards([sh]);
+					return `Precipitated Vapor Idea Shard "${title}". Pathfinder is quietly checking evidence in the background.`;
+				}
+				const q = String(args.shardIdOrTitle ?? args.title ?? "").trim().toLowerCase();
+				const hit =
+					ideaShards().find(
+						(s) => s.id.toLowerCase() === q || s.title.toLowerCase().includes(q),
+					) ?? ideaShards().filter((s) => s.stage !== "solid").at(-1);
+				if (!hit) return "No matching Idea Shard found.";
+				if (action === "dismiss") {
+					setIdeaShards((prev) => prev.filter((s) => s.id !== hit.id));
+					return `Dismissed Idea Shard "${hit.title}".`;
+				}
+				if (action === "enrich_liquid") {
+					const updated = await enrichShardToLiquid(hit);
+					return `Enriched "${updated.title}" to Liquid: ${(updated.evidence ?? []).join(" | ")}`;
+				}
+				if (action === "commit_solid") {
+					const commitAs = args.commitAs === "portal" ? "portal" : "pipeline";
+					return commitShardToSolid(hit, commitAs);
+				}
+				return `Unknown shard action: ${action}`;
+			}
+			if (name === "os_manage_thread") {
+				const action = String(args.action ?? "list").toLowerCase();
+				if (action === "list") {
+					const list = threads();
+					if (list.length === 0) return "No Curiosity Threads in Memory Sky yet.";
+					return list
+						.map((th) => `[${th.lifecycle}] ${th.title}: ${th.summary}${th.nextQuestion ? ` (Next: ${th.nextQuestion})` : ""}`)
+						.join("\n");
+				}
+				if (action === "match") {
+					const q = String(args.title ?? args.summary ?? "").trim();
+					const hits = matchCuriosityThreads(threads(), q, 4);
+					if (hits.length === 0) return `No existing Curiosity Threads match "${q}".`;
+					triggerMemoryRecall(hits[0].thread.id, hits[0].thread.title);
+					return hits
+						.map((h) => `[${h.thread.lifecycle}] ${h.thread.title}: ${h.thread.summary}`)
+						.join("\n");
+				}
+				const title = String(args.title ?? "Curiosity Thread").trim();
+				const summary = String(args.summary ?? title).trim();
+				const rawLc = String(args.lifecycle ?? (action === "advance" ? "active" : "spark")).toLowerCase();
+				const lifecycle = (
+					["spark", "exploring", "active", "waiting_on_you", "dormant"].includes(rawLc)
+						? rawLc
+						: "spark"
+				) as CuriosityThread["lifecycle"];
+				upsertCuriosityThreads([
+					{
+						title,
+						summary,
+						lifecycle,
+						nextQuestion: typeof args.nextQuestion === "string" ? args.nextQuestion : undefined,
+					},
+				]);
+				return `Updated Curiosity Thread "${title}" (${lifecycle}) in Memory Sky.`;
+			}
+			if (name === "os_sculpt_portal") {
+				const instruction = String(args.instruction ?? "").trim();
+				if (!instruction) return "Please tell me how you want to sculpt the App Portal.";
+				const portalTitle = typeof args.portalTitle === "string" ? args.portalTitle : undefined;
+				return await sculptAppPortal(instruction, portalTitle);
+			}
+			if (name === "os_switch_plate") {
+				const action = String(args.action ?? "list").toLowerCase() as "list" | "switch" | "create" | "delete";
+				return switchHolographicPlate(
+					action,
+					typeof args.name === "string" ? args.name : undefined,
+					typeof args.description === "string" ? args.description : undefined,
+				);
+			}
+			if (name === "os_forge_connector") {
+				const connector = String(args.connector ?? "mcp-connector").trim();
+				const spec = String(args.specification ?? "").trim();
+				if (!spec) return "Please describe what the connector should read or draft.";
+				void codingBridge.deployMission({
+					tier: "mcp_tool",
+					title: `MCP Connector: ${connector}`,
+					specification: `${spec}\nWarden Containment Rule: Read/research/draft operations may run autonomously; any send/delete/write/spend action MUST require explicit Warden approval.`,
+					userInitiated: true,
+				});
+				reflectG2Hud("ARCH", `FORGE MCP: ${connector.slice(0, 18)}`, 6000);
+				recordDeskRevealIfAway("MCP", connector);
+				return `Deployed Forge Tier 2 MCP connector mission for "${connector}" under Warden containment.`;
+			}
+			if (name === "os_vision_glance") {
+				const source = args.source === "screen" ? "screen" : "camera";
+				const question = typeof args.question === "string" ? args.question : undefined;
+				const action =
+					args.action === "pipeline" || args.action === "inspect"
+						? args.action
+						: "shard";
+				return await runVisionGlance(source, question, action);
+			}
+			if (name === "os_room_lighting") {
+				const scene = (
+					["eclipse", "warm_tungsten", "approval_pulse", "daylight", "midnight"].includes(
+						String(args.scene),
+					)
+						? String(args.scene)
+						: "warm_tungsten"
+				) as RoomLightingScene;
+				const dur = typeof args.durationMin === "number" ? args.durationMin : undefined;
+				if (scene === "eclipse") {
+					setVisualDensity("minimal");
+					setErgonomics((p) => adaptCadenceFromSignal(p, "eclipse"));
+					flashCamSlate(`FOCUS ECLIPSE${dur ? ` · ${dur} MIN` : ""}`);
+				} else if (scene === "approval_pulse") {
+					soundEngine.playDirectionalFoley("gate_pulse", 0);
+				}
+				const res = await triggerRoomLightingBridge(roomBridgeUrl(), scene, {
+					durationMin: dur,
+				});
+				return res.detail;
+			}
+			if (name === "os_holodeck_simulate") {
+				const action = (
+					["start", "poke_variable", "status", "clear"].includes(String(args.action))
+						? String(args.action)
+						: "start"
+				) as "start" | "poke_variable" | "status" | "clear";
+				return await runHolodeckSimulation(
+					action,
+					typeof args.question === "string" ? args.question : undefined,
+					typeof args.variable === "string" ? args.variable : undefined,
+					typeof args.value === "string" ? args.value : undefined,
+				);
+			}
+			if (name === "os_epistemic_map") {
+				const action = String(args.action ?? "list").toLowerCase();
+				if (action === "list" || action === "brief_changes") {
+					const list = epistemicClaims();
+					if (list.length === 0) return "No epistemic claims mapped yet.";
+					const contested = list.filter((c) => c.status === "contested");
+					const unknowns = list.filter((c) => c.status === "unknown");
+					return `${list.length} claims total. ${contested.length} contested friction arc(s): ${contested.slice(0, 3).map((c) => c.statement).join("; ") || "none"}. ${unknowns.length} hollow unknown pedestal(s): ${unknowns.slice(0, 3).map((c) => c.statement).join("; ") || "none"}.`;
+				}
+				const statement = String(args.statement ?? "").trim();
+				const source = String(args.source ?? "Conversation").trim();
+				if (action === "fill_gap") {
+					const gap =
+						epistemicClaims().find(
+							(c) =>
+								c.status === "unknown" &&
+								(!statement || c.statement.toLowerCase().includes(statement.toLowerCase())),
+						) ?? epistemicClaims().find((c) => c.status === "unknown");
+					if (!gap) return "No hollow unknown pedestals to fill.";
+					enqueueUserGoal(
+						`Send Pathfinder to verify and fill this epistemic unknown gap: "${gap.statement}"`,
+						{ fromVoice: true, speakReply: false, keepDuplexAlive: true },
+					);
+					return `Dispatched Pathfinder to verify unknown pedestal: "${gap.statement}".`;
+				}
+				if (!statement) return "Statement is required.";
+				const now = Date.now();
+				if (action === "add_unknown") {
+					const unk: EpistemicClaim = {
+						id: `claim-${now}`,
+						statement,
+						source,
+						confidence: 0,
+						status: "unknown",
+						createdAt: now,
+						updatedAt: now,
+					};
+					setEpistemicClaims((prev) => [...prev.slice(-39), unk]);
+					soundEngine.playDirectionalFoley("shard_chime", 0.3);
+					return `Placed hollow unknown pedestal: "${statement}".`;
+				}
+				if (action === "add_contradiction") {
+					const q = String(args.contradictsStatement ?? "").toLowerCase();
+					const target = epistemicClaims().find((c) =>
+						q ? c.statement.toLowerCase().includes(q) : true,
+					);
+					const newId = `claim-${now}`;
+					const contested: EpistemicClaim = {
+						id: newId,
+						statement,
+						source,
+						confidence: 0.7,
+						status: "contested",
+						contradictsIds: target ? [target.id] : [],
+						createdAt: now,
+						updatedAt: now,
+					};
+					setEpistemicClaims((prev) => [
+						...prev.map((c) =>
+							target && c.id === target.id
+								? {
+										...c,
+										status: "contested" as const,
+										contradictsIds: [...(c.contradictsIds ?? []), newId],
+										updatedAt: now,
+									}
+								: c,
+						),
+						contested,
+					].slice(-40));
+					soundEngine.playDirectionalFoley("gate_pulse", 0.4);
+					return `Wired glowing amber friction arc between "${statement}" (${source}) and "${target?.statement ?? "prior claim"}".`;
+				}
+				const claim: EpistemicClaim = {
+					id: `claim-${now}`,
+					statement,
+					source,
+					confidence: 0.85,
+					status: "verified",
+					createdAt: now,
+					updatedAt: now,
+				};
+				setEpistemicClaims((prev) => [...prev.slice(-39), claim]);
+				return `Added verified claim to Epistemic Observatory: "${statement}" (${source}).`;
+			}
+			if (name === "os_cognitive_mirror") {
+				const mode = (
+					["rubber_duck", "lens", "steelman", "reset"].includes(String(args.mode))
+						? String(args.mode)
+						: "lens"
+				) as "rubber_duck" | "lens" | "steelman" | "reset";
+				return applyCognitiveLens(
+					mode,
+					typeof args.lens === "string" ? (args.lens as CognitiveLens) : undefined,
+					typeof args.assumption === "string" ? args.assumption : undefined,
+				);
+			}
+			if (name === "os_hand_gestures") {
+				return await toggleHandGestures(Boolean(args.enabled));
+			}
+			if (name === "os_pilot_ergonomics") {
+				const action = String(args.action ?? "inspect").toLowerCase();
+				if (action === "inspect") {
+					return `Pilot Ergonomics: ${formatErgonomicsForBrain(ergonomics())}`;
+				}
+				if (action === "tune") {
+					setErgonomics((prev) => ({
+						...prev,
+						preferredVerbosity:
+							args.verbosity === "terse" ||
+							args.verbosity === "balanced" ||
+							args.verbosity === "expansive"
+								? args.verbosity
+								: prev.preferredVerbosity,
+						humorLevel:
+							typeof args.humor === "number"
+								? Math.max(0, Math.min(1, args.humor))
+								: prev.humorLevel,
+						updatedAt: Date.now(),
+					}));
+					return `Tuned pilot cadence: ${formatErgonomicsForBrain(ergonomics())}`;
+				}
+				const topic =
+					typeof args.topic === "string" && args.topic.trim()
+						? args.topic.trim()
+						: ergonomics().frictionPatterns[0]?.label || "Daily Comparison Dashboard";
+				return await synthesizeMicroTool(topic);
+			}
 			return `Unhandled tool: ${name}`;
 		});
 		voiceBridge.setCallbacks({
@@ -3005,6 +4106,7 @@ function ObservatoryHome() {
 			},
 			onBargeIn: () => {
 				setInterimTranscript("");
+				setErgonomics((p) => adaptCadenceFromSignal(p, "barge_in"));
 				reflectG2Hud("VOX", "LISTENING", 4000);
 			},
 			onAssistantToken: (tok) => {
@@ -3070,6 +4172,12 @@ function ObservatoryHome() {
 			},
 			onImplicitMemories: (entries) => {
 				upsertMemories(entries);
+			},
+			onIdeaShards: (shards) => {
+				precipitateIdeaShards(shards);
+			},
+			onThreadUpdates: (incomingThreads) => {
+				upsertCuriosityThreads(incomingThreads);
 			},
 			onTurnMetrics: (m) => {
 				const now = Date.now();
@@ -3487,6 +4595,7 @@ function ObservatoryHome() {
 			window.removeEventListener("unhandledrejection", onUnhandledRejection);
 			voiceBridge.dispose();
 			codingBridge.dispose();
+			gestureController.stop();
 			audioMixer.dispose();
 			voiceEngine.dispose();
 			soundEngine.dispose();
@@ -3963,6 +5072,16 @@ function ObservatoryHome() {
 	) => {
 		const clean = prompt.trim();
 		if (!clean) return;
+		// Leap 6: Learn recurring friction patterns for Invisible Micro-Tool Synthesis
+		const { next: nextErg, readyForMicroTool } = recordPilotFriction(ergonomics(), clean);
+		setErgonomics(nextErg);
+		if (readyForMicroTool) {
+			voiceBridge.sendOsEvent({
+				kind: "micro_tool_ready",
+				summary: `Pilot repeated "${readyForMicroTool.label}" ${readyForMicroTool.count}x — synthesizing a bespoke micro-tool quietly.`,
+			});
+			void synthesizeMicroTool(readyForMicroTool.label, readyForMicroTool.slug);
+		}
 		const low = clean.toLowerCase();
 
 		// Local Director voice/text shortcuts (zero-latency spatial camera & atmosphere control)
@@ -4128,6 +5247,35 @@ function ObservatoryHome() {
 
 	const triggerIdleMissionNow = async () => {
 		if (schedulerBusy() || hasOpenUserGoals(tasks())) return;
+		// Pillar 3: Steer Idle Mind toward real open Curiosity Threads before generic exploration!
+		const openThread = pickPriorityThreadForIdle(threads());
+		if (openThread) {
+			const agent = pickAgentForTask(nodes(), undefined, "idle_daemon", false);
+			if (agent) {
+				setThreads((prev) =>
+					prev.map((t) =>
+						t.id === openThread.id
+							? { ...t, lifecycle: "exploring", lastTouchedAt: Date.now() }
+							: t,
+					),
+				);
+				const task = createOsTask({
+					title: `Thread: ${openThread.title.slice(0, 32)}`,
+					goal: `Advance the user's living Curiosity Thread "${openThread.title}": ${openThread.summary}. ${openThread.nextQuestion ? `Investigate: ${openThread.nextQuestion}` : "Gather fresh real-world data or build a concise App Portal summary without interrupting the user."}`,
+					kind: "idle_daemon",
+					priority: "background",
+					agent,
+					speakReply: false, // J.A.R.V.I.S. Social Timing: peripheral first, never interrupt
+				});
+				setTasks((prev) => [...prev.slice(-29), task]);
+				voiceBridge.sendOsEvent({
+					kind: "thread_advance",
+					summary: `Idle Mind quietly started advancing Curiosity Thread "${openThread.title}".`,
+				});
+				void pumpTaskQueue();
+				return;
+			}
+		}
 		const directive = createIdleArchitectDirective(
 			nodes(),
 			edges(),
@@ -5154,6 +6302,11 @@ function ObservatoryHome() {
 						.map((p) => ({ id: p.nodeId!, pendingCount: 1 }))}
 					councilState={councilState()}
 					highlightedNodeId={highlightedNodeId()}
+					ideaShards={ideaShards()}
+					threads={threads()}
+					holodeck={holodeck()}
+					epistemicClaims={epistemicClaims()}
+					onSpatialAttention={setSpatialAttention}
 					onSpeakingNodePan={(pan) => audioMixer.setAlertPan(pan)}
 					getLipSyncMetrics={() => audioMixer.getLipSyncMetrics()}
 					onSpeakToggle={(txt) => {
@@ -5172,6 +6325,7 @@ function ObservatoryHome() {
 					selectedId={selectedId()}
 					onSelect={(id) => {
 						setSelectedId(id);
+						touchNodeAttention(id);
 						if (!id) setPopover(null);
 						else setTargetCell(null);
 					}}
@@ -5827,6 +6981,170 @@ function ObservatoryHome() {
 					}}
 				</Show>
 
+				{/* Ambient Workshop Strip: Holographic Plates, Cognitive Lens, Holodeck, Epistemic Tension, Hand Gestures & Idea Shards */}
+				<div
+					style={{
+						position: "fixed",
+						left: "18px",
+						bottom: "86px",
+						"z-index": "42",
+						display: "flex",
+						"flex-direction": "column",
+						gap: "6px",
+						"max-width": "340px",
+						"pointer-events": "auto",
+					}}
+				>
+					<div
+						style={{
+							display: "flex",
+							gap: "4px",
+							"flex-wrap": "wrap",
+							background: "rgba(7,13,24,0.78)",
+							border: "1px solid rgba(56,189,248,0.22)",
+							"border-radius": "10px",
+							padding: "4px 6px",
+							"backdrop-filter": "blur(12px)",
+						}}
+					>
+						<button
+							type="button"
+							class="iso-speech-bubble__btn"
+							onClick={() => void runVisionGlance("camera", "Extract structure or sketch from camera.", "shard").then((r) => logWhisper(`👁 ${r.slice(0, 120)}`))}
+							title="Napkin-to-Hologram: grab a single webcam/Continuity Camera frame"
+						>
+							👁 Glance
+						</button>
+						<button
+							type="button"
+							class="iso-speech-bubble__btn"
+							onClick={() => void runVisionGlance("screen", "Check what is on my monitor.", "shard").then((r) => logWhisper(`🖥 ${r.slice(0, 120)}`))}
+							title="Screen-as-Peripheral-Context: glance at another monitor"
+						>
+							🖥 Screen
+						</button>
+						<button
+							type="button"
+							class="iso-speech-bubble__btn"
+							style={{ opacity: handGesturesActive() ? "1" : "0.7" }}
+							onClick={() => void toggleHandGestures().then((m) => logWhisper(m))}
+							title="Toggle opt-in webcam Minority Report tabletop hand gestures"
+						>
+							{handGesturesActive() ? "✋ Gestures: ON" : "✋ Gestures"}
+						</button>
+						<Show when={cognitiveLens() !== "default"}>
+							<button
+								type="button"
+								class="iso-speech-bubble__btn"
+								onClick={() => logWhisper(applyCognitiveLens("reset"))}
+								title="Click to reset Cognitive Mirror lens"
+							>
+								◈ {cognitiveLens().replace(/_/g, " ")} ✕
+							</button>
+						</Show>
+						<Show when={holodeck()?.active}>
+							<button
+								type="button"
+								class="iso-speech-bubble__btn"
+								onClick={() => void runHolodeckSimulation("clear").then((m) => logWhisper(m))}
+								title="Clear active 3-timeline Holodeck simulation"
+							>
+								◰ Holodeck ✕
+							</button>
+						</Show>
+						<Show when={epistemicClaims().length > 0}>
+							<span style={{ "font-size": "11px", color: "#fbbf24", padding: "2px 4px" }}>
+								⚡ {epistemicClaims().filter((c) => c.status === "contested").length} tension · {epistemicClaims().filter((c) => c.status === "unknown").length} gaps
+							</span>
+						</Show>
+					</div>
+					<Show when={plates().length > 1}>
+						<div
+							style={{
+								display: "flex",
+								gap: "4px",
+								"flex-wrap": "wrap",
+								background: "rgba(7,13,24,0.78)",
+								border: "1px solid rgba(56,189,248,0.22)",
+								"border-radius": "10px",
+								padding: "4px 6px",
+								"backdrop-filter": "blur(12px)",
+							}}
+						>
+							<For each={plates()}>
+								{(pl) => (
+									<button
+										type="button"
+										class="iso-speech-bubble__btn"
+										style={{
+											opacity: pl.id === activePlateId() ? "1" : "0.6",
+											"font-weight": pl.id === activePlateId() ? "700" : "400",
+										}}
+										onClick={() => switchHolographicPlate("switch", pl.name)}
+									>
+										◫ {pl.name}
+									</button>
+								)}
+							</For>
+						</div>
+					</Show>
+					<For each={ideaShards().filter((s) => s.stage !== "solid").slice(-3)}>
+						{(sh) => (
+							<div
+								style={{
+									background: "rgba(10,16,30,0.82)",
+									border:
+										sh.stage === "liquid"
+											? "1px solid rgba(34,211,238,0.42)"
+											: "1px solid rgba(167,139,250,0.34)",
+									"border-radius": "10px",
+									padding: "7px 10px",
+									"backdrop-filter": "blur(14px)",
+									"font-size": "12px",
+									color: "#e2e8f0",
+								}}
+							>
+								<div style={{ display: "flex", "justify-content": "space-between", gap: "8px", "align-items": "center" }}>
+									<span style={{ "font-weight": "600" }}>
+										{sh.stage === "liquid" ? "◈" : "◇"} {sh.title}
+									</span>
+									<span style={{ "font-size": "10px", opacity: "0.7", "text-transform": "uppercase" }}>
+										{sh.stage}
+									</span>
+								</div>
+								<div style={{ opacity: "0.78", "margin-top": "2px", "line-height": "1.3" }}>
+									{sh.evidence?.[0] ?? sh.summary}
+								</div>
+								<div style={{ display: "flex", gap: "5px", "margin-top": "6px" }}>
+									<button
+										type="button"
+										class="iso-speech-bubble__btn"
+										onClick={() => logWhisper(commitShardToSolid(sh, "pipeline"))}
+									>
+										⚡ Pipeline
+									</button>
+									<button
+										type="button"
+										class="iso-speech-bubble__btn"
+										onClick={() => logWhisper(commitShardToSolid(sh, "portal"))}
+									>
+										▣ Portal
+									</button>
+									<button
+										type="button"
+										class="iso-speech-bubble__btn"
+										onClick={() =>
+											setIdeaShards((prev) => prev.filter((x) => x.id !== sh.id))
+										}
+									>
+										✕
+									</button>
+								</div>
+							</div>
+						)}
+					</For>
+				</div>
+
 				{/* Data-Wired Sandboxed App Portal Modal (Pillar 5) */}
 				<Show when={openPortalNodeId()}>
 					{(pid) => {
@@ -5837,6 +7155,10 @@ function ObservatoryHome() {
 									<AppPortalModal
 										node={node()}
 										records={portalRecordsById()[pid()] ?? []}
+										sculpting={sculptingPortal()}
+										onSculpt={(instruction) => {
+											void sculptAppPortal(instruction).then((msg) => logWhisper(msg));
+										}}
 										onClose={() => setOpenPortalNodeId(null)}
 										onPortalEvent={(ev) => {
 											logWhisper(`Portal event: ${String(ev.title ?? ev.action ?? "interaction")}`);

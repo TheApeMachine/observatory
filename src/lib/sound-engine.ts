@@ -372,6 +372,70 @@ export class ObservatorySoundEngine {
 		}
 	}
 
+	/**
+	 * Leap 5 — True Directional Workshop Foley (-1 left flank .. +1 right flank).
+	 * Soft mechanical/glass cues panned in stereo space so the operator builds
+	 * spatial muscle memory for where teammates finish work before looking.
+	 */
+	playDirectionalFoley(
+		kind: "artifact_click" | "shard_chime" | "gate_pulse" | "gesture_snap",
+		pan = 0,
+	) {
+		const ctx = this.ensureCtx();
+		if (!ctx || !this.dryBus || !this.wetSend) return;
+		const now = ctx.currentTime;
+		const osc = ctx.createOscillator();
+		const g = ctx.createGain();
+		const clampedPan = Math.max(-1, Math.min(1, pan));
+		const panner =
+			typeof ctx.createStereoPanner === "function"
+				? ctx.createStereoPanner()
+				: null;
+		if (panner) panner.pan.setValueAtTime(clampedPan, now);
+
+		if (kind === "artifact_click") {
+			osc.type = "triangle";
+			osc.frequency.setValueAtTime(1480, now);
+			osc.frequency.exponentialRampToValueAtTime(620, now + 0.055);
+			g.gain.setValueAtTime(0.0001, now);
+			g.gain.exponentialRampToValueAtTime(0.045, now + 0.006);
+			g.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+		} else if (kind === "shard_chime") {
+			osc.type = "sine";
+			osc.frequency.setValueAtTime(880, now);
+			osc.frequency.exponentialRampToValueAtTime(1318.5, now + 0.14);
+			g.gain.setValueAtTime(0.0001, now);
+			g.gain.exponentialRampToValueAtTime(0.032, now + 0.015);
+			g.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+		} else if (kind === "gate_pulse") {
+			osc.type = "sine";
+			osc.frequency.setValueAtTime(440, now);
+			osc.frequency.exponentialRampToValueAtTime(329.6, now + 0.16);
+			g.gain.setValueAtTime(0.0001, now);
+			g.gain.exponentialRampToValueAtTime(0.038, now + 0.02);
+			g.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+		} else {
+			osc.type = "triangle";
+			osc.frequency.setValueAtTime(1120, now);
+			osc.frequency.exponentialRampToValueAtTime(1760, now + 0.06);
+			g.gain.setValueAtTime(0.0001, now);
+			g.gain.exponentialRampToValueAtTime(0.036, now + 0.008);
+			g.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+		}
+
+		osc.connect(g);
+		if (panner) {
+			g.connect(panner);
+			panner.connect(this.dryBus);
+			panner.connect(this.wetSend);
+		} else {
+			g.connect(this.dryBus);
+			g.connect(this.wetSend);
+		}
+		osc.start(now);
+		osc.stop(now + 0.25);
+	}
+
 	dispose() {
 		try {
 			this.ambientOscA?.stop();

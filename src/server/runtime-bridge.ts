@@ -118,6 +118,10 @@ export interface AgentTurnRequest {
 	/** When true, runs exactly ONE Responses API turn so the 3D scene can animate each beat live */
 	stepMode?: boolean;
 	stepTurn?: number;
+	/** True when this directive was directly initiated by the human operator (false for idle/autonomous runs) */
+	userInitiated?: boolean;
+	isIdle?: boolean;
+	contextWindow?: number;
 	inputItems?: ResponsesInputItem[];
 	connectedMcpServers?: ConnectedMcpServerRef[];
 	liveTelemetry?: {
@@ -195,6 +199,9 @@ interface ParsedModelTurn {
 		argumentsRaw: string;
 	}>;
 	tokens: number;
+	promptTokens?: number;
+	finishReason?: string;
+	incomplete?: boolean;
 }
 
 const AGENT_PRESET_CATALOG = [
@@ -2107,6 +2114,8 @@ async function callModelTurn(params: {
 		}
 
 		const json = (await res.json()) as {
+			status?: string;
+			incomplete_details?: { reason?: string };
 			output_text?: string;
 			output?: Array<{
 				type?: string;
@@ -2152,9 +2161,14 @@ async function callModelTurn(params: {
 		}
 
 		const text = textChunks.join("\n").trim() || json.output_text?.trim() || "";
+		const promptTokens = json.usage?.input_tokens ?? 0;
 		const tokens =
 			json.usage?.total_tokens ??
-			(json.usage?.input_tokens ?? 0) + (json.usage?.output_tokens ?? 0);
+			promptTokens + (json.usage?.output_tokens ?? 0);
+		const isIncomplete =
+			json.status === "incomplete" ||
+			json.incomplete_details?.reason === "max_output_tokens" ||
+			json.incomplete_details?.reason === "length";
 
 		return {
 			kind: "ok",
@@ -2164,6 +2178,9 @@ async function callModelTurn(params: {
 				text,
 				functionCalls,
 				tokens,
+				promptTokens,
+				finishReason: isIncomplete ? "length" : "stop",
+				incomplete: isIncomplete,
 			},
 		};
 	};
@@ -2247,6 +2264,7 @@ async function callModelTurn(params: {
 
 		const json = (await res.json()) as {
 			choices?: Array<{
+				finish_reason?: string | null;
 				message?: {
 					content?: string | null;
 					tool_calls?: Array<{
@@ -2255,10 +2273,16 @@ async function callModelTurn(params: {
 					}>;
 				};
 			}>;
-			usage?: { total_tokens?: number };
+			usage?: {
+				prompt_tokens?: number;
+				completion_tokens?: number;
+				total_tokens?: number;
+			};
 		};
 
-		const msg = json.choices?.[0]?.message;
+		const choice = json.choices?.[0];
+		const msg = choice?.message;
+		const finishReason = (choice?.finish_reason ?? "stop").toLowerCase();
 		const functionCalls: ParsedModelTurn["functionCalls"] = (
 			msg?.tool_calls ?? []
 		).map((tc, i) => ({
@@ -2266,13 +2290,19 @@ async function callModelTurn(params: {
 			name: tc.function?.name ?? "",
 			argumentsRaw: tc.function?.arguments ?? "{}",
 		}));
+		const promptTokens = json.usage?.prompt_tokens ?? 0;
 
 		return {
 			wireProtocol: "chat-completions",
 			endpoint,
 			text: (msg?.content ?? "").trim(),
 			functionCalls,
-			tokens: json.usage?.total_tokens ?? 0,
+			tokens:
+				json.usage?.total_tokens ??
+				promptTokens + (json.usage?.completion_tokens ?? 0),
+			promptTokens,
+			finishReason,
+			incomplete: finishReason === "length" || finishReason === "max_tokens",
 		};
 	};
 
@@ -2287,6 +2317,193 @@ async function callModelTurn(params: {
 		return await tryChatCompletions();
 	}
 	throw new Error(primary.detail);
+}
+
+export function estimateResponsesInputTokens(
+	inputItems: ReadonlyArray<ResponsesInputItem>,
+	instructions = "",
+	lastPromptTokens = 0,
+): number {
+	let chars = instructions.length;
+	for (const item of inputItems) {
+		chars += 16;
+		if (item.content) chars += item.content.length;
+		if (item.name) chars += item.name.length;
+		if (item.arguments) chars += item.arguments.length;
+		if (item.output) chars += item.output.length;
+	}
+	return Math.max(Math.ceil(chars / 3.5), lastPromptTokens || 0);
+}
+
+/**
+ * Prunes older `function_call` argument blobs and `function_call_output` bodies
+ * beyond the recent `keepRecentTurns` turns, and compacts middle history into a
+ * structured `<compacted_state>` summary when token usage exceeds ~75% of the
+ * model's context window or when `force === true` (e.g. after a context-overflow HTTP 400).
+ */
+export async function compactResponsesInput(
+	inputItems: ResponsesInputItem[],
+	opts?: {
+		keepRecentTurns?: number;
+		contextWindow?: number;
+		promptTokens?: number;
+		instructions?: string;
+		force?: boolean;
+		summarizeFn?: (transcript: string) => Promise<string>;
+	},
+): Promise<{
+	items: ResponsesInputItem[];
+	compacted: boolean;
+	estimatedTokens: number;
+}> {
+	const keepRecentTurns = opts?.keepRecentTurns ?? 4;
+	const contextWindow = Math.max(4096, opts?.contextWindow ?? 32_768);
+	const instructions = opts?.instructions ?? "";
+
+	// Identify turn boundaries via `function_call_output` items
+	const outputIndices: number[] = [];
+	for (let i = 0; i < inputItems.length; i++) {
+		if (inputItems[i]?.type === "function_call_output") {
+			outputIndices.push(i);
+		}
+	}
+
+	let pruneCutoff = 0;
+	if (outputIndices.length > keepRecentTurns) {
+		pruneCutoff = outputIndices[outputIndices.length - keepRecentTurns];
+		// Back up so we keep the matching `function_call` items for that recent turn
+		while (
+			pruneCutoff > 0 &&
+			inputItems[pruneCutoff - 1]?.type === "function_call"
+		) {
+			pruneCutoff--;
+		}
+	}
+
+	// Tier A: prune large old function_call arguments & function_call_output bodies
+	const pruned: ResponsesInputItem[] = inputItems.map((item, idx) => {
+		if (idx >= pruneCutoff) return { ...item };
+		if (
+			item.type === "function_call" &&
+			typeof item.arguments === "string" &&
+			item.arguments.length > 340
+		) {
+			return {
+				...item,
+				arguments: JSON.stringify({
+					_compactedTool: item.name ?? "tool",
+					compactedBytes: item.arguments.length,
+					note: "[Older tool arguments compacted]",
+				}),
+			};
+		}
+		if (
+			item.type === "function_call_output" &&
+			typeof item.output === "string" &&
+			item.output.length > 420
+		) {
+			return {
+				...item,
+				output: `[Compacted ${item.output.length} chars from ${item.call_id ?? "tool"}: ${item.output.slice(0, 140)}…]`,
+			};
+		}
+		return { ...item };
+	});
+
+	const estimated = estimateResponsesInputTokens(
+		pruned,
+		instructions,
+		opts?.promptTokens ?? 0,
+	);
+	const threshold = Math.floor(contextWindow * 0.75);
+
+	if (!opts?.force && estimated < threshold) {
+		return { items: pruned, compacted: false, estimatedTokens: estimated };
+	}
+
+	// Tier B: summarize middle span while keeping initial user prompt(s) and recent tail
+	let headEnd = 1;
+	while (
+		headEnd < pruned.length &&
+		headEnd < 3 &&
+		pruned[headEnd]?.type === "message"
+	) {
+		headEnd++;
+	}
+	const tailStart =
+		pruneCutoff > headEnd
+			? pruneCutoff
+			: Math.max(headEnd, pruned.length - Math.min(4, pruned.length - headEnd));
+	let safeTailStart = tailStart;
+	while (
+		safeTailStart < pruned.length &&
+		pruned[safeTailStart]?.type === "function_call_output"
+	) {
+		safeTailStart++;
+	}
+
+	if (safeTailStart <= headEnd) {
+		return { items: pruned, compacted: false, estimatedTokens: estimated };
+	}
+
+	const head = pruned.slice(0, headEnd);
+	const middle = pruned.slice(headEnd, safeTailStart);
+	const tail = pruned.slice(safeTailStart);
+
+	const toolCounts = new Map<string, number>();
+	const notes: string[] = [];
+	for (const m of middle) {
+		if (m.type === "function_call" && m.name) {
+			toolCounts.set(m.name, (toolCounts.get(m.name) ?? 0) + 1);
+		} else if (m.type === "message" && m.content) {
+			notes.push(`${m.role ?? "user"}: ${m.content.slice(0, 160)}`);
+		} else if (m.type === "function_call_output" && m.output) {
+			notes.push(`output(${m.call_id ?? ""}): ${m.output.slice(0, 140)}`);
+		}
+	}
+
+	let summaryBlock = "";
+	if (opts?.summarizeFn) {
+		try {
+			const rawSummary = await opts.summarizeFn(notes.join("\n").slice(0, 8000));
+			if (rawSummary.trim()) {
+				summaryBlock = rawSummary.includes("<compacted_state>")
+					? rawSummary.trim()
+					: `<compacted_state>\n${rawSummary.trim()}\n</compacted_state>`;
+			}
+		} catch {
+			// deterministic fallback
+		}
+	}
+
+	if (!summaryBlock) {
+		const toolsDesc =
+			[...toolCounts.entries()].map(([k, v]) => `${k}×${v}`).join(", ") ||
+			"none";
+		summaryBlock = [
+			"<compacted_state>",
+			`Compacted Middle Items: ${middle.length} (${toolsDesc})`,
+			`Key History: ${notes.slice(-4).join(" | ") || "Prior exploration completed"}`,
+			"Next Step: Continue from the recent turns below without repeating completed tool calls.",
+			"</compacted_state>",
+		].join("\n");
+	}
+
+	const compactedItems: ResponsesInputItem[] = [
+		...head,
+		{
+			type: "message",
+			role: "user",
+			content: summaryBlock,
+		},
+		...tail,
+	];
+
+	return {
+		items: compactedItems,
+		compacted: true,
+		estimatedTokens: estimateResponsesInputTokens(compactedItems, instructions),
+	};
 }
 
 /**
@@ -4148,27 +4365,39 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 							});
 						}
 					}
+					const isUserInitiated = data.isIdle
+						? false
+						: typeof data.userInitiated === "boolean"
+							? data.userInitiated
+							: typeof cleanArgs.userInitiated === "boolean"
+								? cleanArgs.userInitiated
+								: false;
+					const sidecarHeaders = new Headers({ "Content-Type": "application/json" });
+					const sidecarBearer = getServerEnv("OBSERVATORY_SIDECAR_TOKEN");
+					if (sidecarBearer) {
+						sidecarHeaders.set("Authorization", `Bearer ${sidecarBearer}`);
+					}
 					const resp = await fetchWithTimeout(
 						`${codingBase}/api/missions`,
 						{
 							method: "POST",
-							headers: { "Content-Type": "application/json" },
+							headers: sidecarHeaders,
 							body: JSON.stringify({
 								tier,
 								title,
 								specification,
 								targetFiles: cleanArgs.targetFiles,
 								autoConnectToNodeId: cleanArgs.autoConnectToNodeId,
-								userInitiated: true,
+								userInitiated: isUserInitiated,
 							}),
 						},
 						6000,
 					);
-					const data = (await resp.json()) as Record<string, unknown>;
+					const respData = (await resp.json()) as Record<string, unknown>;
 					return {
 						category: "os_graph",
 						ok: resp.ok,
-						result: data,
+						result: respData,
 					};
 				} catch (err) {
 					return {
@@ -4234,11 +4463,11 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 						},
 						10_000,
 					);
-					const data = (await resp.json()) as Record<string, unknown>;
+					const respData = (await resp.json()) as Record<string, unknown>;
 					return {
 						category: "os_graph",
 						ok: resp.ok,
-						result: data,
+						result: respData,
 					};
 				} catch (err) {
 					return {
@@ -4261,12 +4490,14 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 
 		// Execute the real multi-turn OpenAI Responses API agentic loop (or a single live step when stepMode=true)
 		let totalTokens = 0;
+		let lastPromptTokens = 0;
 		let turns = 0;
 		let finished = false;
 		let lastProtocol: "openai-responses" | "chat-completions" =
 			"openai-responses";
 		let lastEndpoint = `${v1Base}/responses`;
 		let finalReply = "";
+		let effectiveContextWindow = data.contextWindow ?? 32_768;
 		const startStep = data.stepTurn ?? 1;
 		const endStep = data.stepMode ? startStep : startStep + maxTurns - 1;
 
@@ -4280,24 +4511,98 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 					break;
 				}
 				turns = step;
-				const turnResult = await callModelTurn({
-					v1Base,
-					apiSchema,
-					model,
-					apiKey,
-					reasoningEffort: data.reasoningEffort,
+
+				// Prune old tool payloads and auto-compact if approaching ~75% of contextWindow
+				const compacted = await compactResponsesInput(input, {
+					keepRecentTurns: 4,
+					contextWindow: effectiveContextWindow,
+					promptTokens: lastPromptTokens,
 					instructions,
-					input,
-					tools,
 				});
+				input.splice(0, input.length, ...compacted.items);
+				if (compacted.compacted) {
+					lastPromptTokens = 0;
+				}
+
+				let turnResult: ParsedModelTurn;
+				try {
+					turnResult = await callModelTurn({
+						v1Base,
+						apiSchema,
+						model,
+						apiKey,
+						reasoningEffort: data.reasoningEffort,
+						instructions,
+						input,
+						tools,
+					});
+				} catch (turnErr) {
+					const errMsg =
+						turnErr instanceof Error ? turnErr.message : String(turnErr);
+					if (
+						/HTTP\s*400[\s\S]*(context|token|too\s+long|n_ctx|maximum\s+context|exceeded|length)/i.test(
+							errMsg,
+						)
+					) {
+						effectiveContextWindow = Math.max(
+							4096,
+							Math.floor(effectiveContextWindow * 0.8),
+						);
+						const forced = await compactResponsesInput(input, {
+							keepRecentTurns: 2,
+							contextWindow: effectiveContextWindow,
+							promptTokens: lastPromptTokens,
+							instructions,
+							force: true,
+						});
+						input.splice(0, input.length, ...forced.items);
+						lastPromptTokens = 0;
+						turnResult = await callModelTurn({
+							v1Base,
+							apiSchema,
+							model,
+							apiKey,
+							reasoningEffort: data.reasoningEffort,
+							instructions,
+							input,
+							tools,
+						});
+					} else {
+						throw turnErr;
+					}
+				}
 
 				lastProtocol = turnResult.wireProtocol;
 				lastEndpoint = turnResult.endpoint;
 				totalTokens += turnResult.tokens;
+				if (turnResult.promptTokens && turnResult.promptTokens > 0) {
+					lastPromptTokens = turnResult.promptTokens;
+				}
 				recordTokenUsage(turnResult.tokens);
 				if (turnResult.text) finalReply = turnResult.text;
 
 				if (turnResult.functionCalls.length === 0) {
+					if (
+						turnResult.incomplete ||
+						turnResult.finishReason === "length" ||
+						turnResult.finishReason === "max_tokens"
+					) {
+						if (turnResult.text) {
+							input.push({
+								type: "message",
+								role: "assistant",
+								content: turnResult.text,
+							});
+						}
+						input.push({
+							type: "message",
+							role: "user",
+							content:
+								"Your previous output was truncated (status=incomplete / finish_reason=length). Continue directly from where you left off or invoke the needed OS tool.",
+						});
+						finished = false;
+						continue;
+					}
 					finished = true;
 					break;
 				}
@@ -5345,7 +5650,6 @@ export const analyzeVisionImageFn = createServerFn({ method: "POST" })
 						headers,
 						body: JSON.stringify({
 							model,
-							max_tokens: 450,
 							messages: [
 								{
 									role: "user",

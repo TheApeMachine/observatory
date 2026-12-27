@@ -575,15 +575,21 @@ export async function verifyAndPromoteTier3({
 	}
 	for (const relPath of stagedPaths) {
 		let nextContent;
+		let prevContent = "";
 		if (path.basename(relPath) === "package.json") {
 			const showRes = await runCommandBounded(`git show :${JSON.stringify(relPath)}`, {
 				cwd: wtDir,
 				timeoutMs: 5000,
 			});
 			if (showRes.exitCode === 0) nextContent = showRes.stdout;
+			const headShowRes = await runCommandBounded(`git show HEAD:${JSON.stringify(relPath)}`, {
+				cwd: wtDir,
+				timeoutMs: 5000,
+			});
+			if (headShowRes.exitCode === 0) prevContent = headShowRes.stdout;
 		}
 		try {
-			assertWritablePath(wtDir, relPath, "self_evolution", nextContent);
+			assertWritablePath(wtDir, relPath, "self_evolution", nextContent, prevContent);
 		} catch (err) {
 			await runCommandBounded("git reset -q", { cwd: wtDir, timeoutMs: 10_000 });
 			return {

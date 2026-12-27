@@ -16,6 +16,14 @@ import { LogLevel, PipecatClient, RTVIEvent } from "@pipecat-ai/client-js";
 import { WebSocketTransport } from "@pipecat-ai/websocket-transport";
 import type { ObservatoryAudioMixer } from "../lib/audio-mixer";
 import { resolvePocketVoice } from "../lib/audio-mixer";
+import type {
+	CognitiveLens,
+	CuriosityThread,
+	EpistemicClaim,
+	HolodeckSimulation,
+	IdeaShard,
+	SpatialAttentionContext,
+} from "../lib/graph-ir";
 import { AnswerGate } from "../lib/voice/answer-gate";
 import { buildObservatoryVoicePrompt } from "../lib/voice/voice-prompt";
 import {
@@ -104,6 +112,33 @@ export interface ObservatoryOsContext {
 	}>;
 	selectedNode?: string | null;
 	governanceMode: "autonomous" | "approval";
+	spatialAttention?: SpatialAttentionContext;
+	ideaShards?: Array<{
+		id: string;
+		title: string;
+		summary: string;
+		stage: string;
+		evidenceCount?: number;
+	}>;
+	threads?: Array<{
+		id: string;
+		title: string;
+		summary: string;
+		lifecycle: string;
+		nextQuestion?: string;
+	}>;
+	plates?: Array<{ id: string; name: string }>;
+	activePlateName?: string;
+	cognitiveLens?: CognitiveLens;
+	holodeck?: HolodeckSimulation | null;
+	epistemicClaims?: Array<{
+		id: string;
+		statement: string;
+		source: string;
+		status: EpistemicClaim["status"];
+		contradictsIds?: string[];
+	}>;
+	pilotCadence?: string;
 }
 
 export interface VoiceOsActionEvent {
@@ -145,6 +180,15 @@ export interface VoiceBridgeCallbacks {
 	onOsAction?: (ev: VoiceOsActionEvent) => void;
 	onImplicitAction?: (ev: VoiceImplicitActionEvent) => void;
 	onImplicitMemories?: (entries: VoiceMemoryEntry[]) => void;
+	onIdeaShards?: (shards: IdeaShard[]) => void;
+	onThreadUpdates?: (
+		threads: Array<{
+			title: string;
+			summary: string;
+			lifecycle: CuriosityThread["lifecycle"];
+			nextQuestion?: string;
+		}>,
+	) => void;
 	onTurnMetrics?: (metrics: {
 		turnId?: number;
 		asrMs: number;
@@ -566,6 +610,17 @@ export class VoiceBridge {
 				}
 			} else if (type === "os_memory" && Array.isArray(msg.entries)) {
 				this.cb.onImplicitMemories?.(msg.entries as VoiceMemoryEntry[]);
+			} else if (type === "os_idea_shard" && Array.isArray(msg.shards)) {
+				this.cb.onIdeaShards?.(msg.shards as IdeaShard[]);
+			} else if (type === "os_thread_update" && Array.isArray(msg.threads)) {
+				this.cb.onThreadUpdates?.(
+					msg.threads as Array<{
+						title: string;
+						summary: string;
+						lifecycle: CuriosityThread["lifecycle"];
+						nextQuestion?: string;
+					}>,
+				);
 			} else if (type === "os_implicit_action" && typeof msg.goal === "string") {
 				this.cb.onImplicitAction?.({
 					mode: msg.mode === "execute" ? "execute" : "suggest",

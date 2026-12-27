@@ -15,6 +15,7 @@ import {
 	appendFileSync,
 	existsSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	writeFileSync,
 } from "node:fs";
@@ -287,7 +288,37 @@ export class DreamEngine {
 
 	writeRoadmap(items) {
 		this._ensureDirs();
-		writeFileSync(this.roadmapPath, JSON.stringify(items, null, 2), "utf8");
+		const normalized = Array.isArray(items) ? items : [];
+		writeFileSync(this.roadmapPath, JSON.stringify(normalized, null, 2), "utf8");
+		return normalized;
+	}
+
+	getRepoInventory() {
+		const pluginsDir = path.join(this.repoRoot, "src", "lib", "extensions", "plugins");
+		let repoPlugins = [];
+		if (existsSync(pluginsDir)) {
+			try {
+				repoPlugins = readdirSync(pluginsDir)
+					.filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts"))
+					.sort()
+					.map((f) => `src/lib/extensions/plugins/${f}`);
+			} catch {
+				// ignore
+			}
+		}
+		const mcpDir = path.join(this.repoRoot, "workspace", "mcp-tools");
+		let mcpTools = [];
+		if (existsSync(mcpDir)) {
+			try {
+				mcpTools = readdirSync(mcpDir, { withFileTypes: true })
+					.filter((e) => e.isDirectory())
+					.map((e) => `workspace/mcp-tools/${e.name}`)
+					.sort();
+			} catch {
+				// ignore
+			}
+		}
+		return { repoPlugins, mcpTools };
 	}
 
 	shouldSuppressVoice() {
@@ -377,17 +408,44 @@ export class DreamEngine {
 	}
 
 	async _askLlmProposals(cycleMode, journal) {
-		if (this.chatFn) {
-			return this.chatFn({ cycleMode, journal, osContext: this.osContext });
-		}
-		const cfg = this.getLlmConfig?.();
-		const url = normalizeChatUrl(cfg?.baseUrl ?? "");
-		if (!url || !cfg?.model) return [];
-
+		const roadmap = this.readRoadmap();
+		const { repoPlugins, mcpTools } = this.getRepoInventory();
 		const recentSummary = journal
 			.slice(-15)
 			.map((j) => `- [${j.status}] ${j.cycleType}/${j.tier}: ${j.title}`)
 			.join("\n");
+		const roadmapText =
+			roadmap.length > 0
+				? roadmap
+						.slice(0, 12)
+						.map((item, idx) =>
+							typeof item === "string"
+								? `${idx + 1}. ${item}`
+								: `${idx + 1}. [${item.priority ?? "normal"}/${item.tier ?? "any"}] ${item.title ?? "Untitled"}: ${item.specification ?? item.description ?? ""}`,
+						)
+						.join("\n")
+				: "(no prioritized roadmap items)";
+		const userPrompt =
+			`RECENT JOURNAL:\n${recentSummary || "(empty)"}\n\n` +
+			`PRIORITIZED ROADMAP (roadmap.json):\n${roadmapText}\n\n` +
+			`EXISTING REPO PLUGINS (src/lib/extensions/plugins/*.ts):\n${repoPlugins.join(", ") || "(none)"}\n\n` +
+			`EXISTING MCP TOOLS (workspace/mcp-tools/*):\n${mcpTools.join(", ") || "(none)"}\n\n` +
+			`OS CONTEXT:\n${JSON.stringify(this.osContext).slice(0, 1400)}`;
+
+		if (this.chatFn) {
+			return this.chatFn({
+				cycleMode,
+				journal,
+				osContext: this.osContext,
+				roadmap,
+				repoPlugins,
+				mcpTools,
+				userPrompt,
+			});
+		}
+		const cfg = this.getLlmConfig?.();
+		const url = normalizeChatUrl(cfg?.baseUrl ?? "");
+		if (!url || !cfg?.model) return [];
 
 		const system =
 			`You are Observatory OS Dreamer. Current anti-entropy cycle mode: ${cycleMode.toUpperCase()}.\n` +
@@ -398,9 +456,24 @@ export class DreamEngine {
 					: cycleMode === "visual"
 						? "Propose tasteful 3D/spatial visual upgrades (prefer src/lib/extensions/plugins/*.ts!)."
 						: "Propose focused functional, pipeline, diagnostics, or glasses improvements.") +
+			"\nPrioritize pending items from PRIORITIZED ROADMAP when compatible with the cycle mode, and reference real paths from EXISTING REPO PLUGINS / EXISTING MCP TOOLS instead of guessing filenames blind." +
 			"\nReturn ONLY a JSON array of 3 proposals: " +
 			'[{"tier":"artifact|mcp_tool|self_evolution","title":"...","specification":"...","targetFiles":[],"addsNewFeature":false,"impact":8,"simplicity":8,"novelty":7,"risk":3,"estimatedDiffLines":80}]';
 
+		const V = {
+			model: cfg.model,
+			temperature: 0.5,
+			...(typeof cfg.maxTokens === "number" && cfg.maxTokens > 0
+				? { max_tokens: cfg.maxTokens }
+				: {}),
+			messages: [
+				{ role: "system", content: system },
+				{
+					role: "user",
+					content: userPrompt,
+				},
+			],
+		};
 		const resp = await fetch(url, {
 			method: "POST",
 			headers: {
@@ -408,20 +481,7 @@ export class DreamEngine {
 				...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
 			},
 			signal: AbortSignal.timeout(45_000),
-			body: JSON.stringify({
-				model: cfg.model,
-				temperature: 0.5,
-				max_tokens: 900,
-				messages: [
-					{ role: "system", content: system },
-					{
-						role: "user",
-						content:
-							`RECENT JOURNAL:\n${recentSummary || "(empty)"}\n\n` +
-							`OS CONTEXT:\n${JSON.stringify(this.osContext).slice(0, 1400)}`,
-					},
-				],
-			}),
+			body: JSON.stringify(V),
 		});
 		if (!resp.ok) return [];
 		const body = await resp.json();

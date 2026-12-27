@@ -29,18 +29,46 @@ import {
 	verifyTier1Artifact,
 	verifyTier2McpTool,
 } from "./verifier.mjs";
+import { captureShadowScreenshot } from "./visual-gate.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(__dirname, "..");
 
-const CORS_HEADERS = {
-	"Access-Control-Allow-Origin": "*",
-	"Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-	"Access-Control-Allow-Headers": "Content-Type, Authorization",
-};
+const LOCALHOST_ORIGIN_RE = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i;
 
-function sendJson(res, status, payload) {
-	res.writeHead(status, { ...CORS_HEADERS, "Content-Type": "application/json" });
+function resolveCorsForRequest(req) {
+	const rawOrigin = String(req?.headers?.origin ?? "").trim();
+	if (rawOrigin) {
+		if (!LOCALHOST_ORIGIN_RE.test(rawOrigin)) {
+			return { allowed: false, headers: {} };
+		}
+		return {
+			allowed: true,
+			headers: {
+				"Access-Control-Allow-Origin": rawOrigin,
+				Vary: "Origin",
+				"Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+				"Access-Control-Allow-Headers": "Content-Type, Authorization",
+			},
+		};
+	}
+	return {
+		allowed: true,
+		headers: {
+			"Access-Control-Allow-Origin": "http://127.0.0.1:3000",
+			"Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+			"Access-Control-Allow-Headers": "Content-Type, Authorization",
+		},
+	};
+}
+
+function sendJson(res, status, payload, corsHeaders) {
+	const hdrs = corsHeaders ?? {
+		"Access-Control-Allow-Origin": "http://127.0.0.1:3000",
+		"Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+		"Access-Control-Allow-Headers": "Content-Type, Authorization",
+	};
+	res.writeHead(status, { ...hdrs, "Content-Type": "application/json" });
 	res.end(JSON.stringify(payload));
 }
 
@@ -56,8 +84,11 @@ export function createCodingSidecar(opts = {}) {
 		opts.repoRoot ?? process.env.OBSERVATORY_REPO_ROOT ?? DEFAULT_REPO_ROOT,
 	);
 	const statePath = path.join(repoRoot, ".observatory-coding-state.json");
-	const canaryTimeoutMs = Number(opts.canaryTimeoutMs ?? 15_000);
+	const canaryTimeoutMs = Number(
+		opts.canaryTimeoutMs ?? process.env.OBSERVATORY_CANARY_TIMEOUT_MS ?? 45_000,
+	);
 	const autoEvoCooldownMs = Number(opts.autoEvoCooldownMs ?? 90_000);
+	const appUrl = opts.appUrl ?? process.env.OBSERVATORY_APP_URL ?? "";
 	const chatFn = opts.chatFn;
 	const dreamChatFn = opts.dreamChatFn;
 	const visionChatFn = opts.visionChatFn;
@@ -84,6 +115,7 @@ export function createCodingSidecar(opts = {}) {
 	};
 	let pendingCanary = null;
 	let canaryTimer = null;
+	let headlessCanaryTimer = null;
 	let tier3Active = false;
 	let lastAutoEvoAt = 0;
 
@@ -236,6 +268,10 @@ export function createCodingSidecar(opts = {}) {
 			clearTimeout(canaryTimer);
 			canaryTimer = null;
 		}
+		if (headlessCanaryTimer) {
+			clearTimeout(headlessCanaryTimer);
+			headlessCanaryTimer = null;
+		}
 		const ref =
 			targetRef ||
 			state.rollbackPoints.find((r) => r.status === "good")?.ref ||
@@ -282,8 +318,104 @@ export function createCodingSidecar(opts = {}) {
 		return { ok: res.ok, ref, error: res.error };
 	};
 
+	const promotePendingCanary = (commitHash) => {
+		if (!pendingCanary || (commitHash && pendingCanary.commitHash !== commitHash)) {
+			return null;
+		}
+		const done = pendingCanary;
+		pendingCanary = null;
+		if (canaryTimer) {
+			clearTimeout(canaryTimer);
+			canaryTimer = null;
+		}
+		if (headlessCanaryTimer) {
+			clearTimeout(headlessCanaryTimer);
+			headlessCanaryTimer = null;
+		}
+		const m = state.missions.find((x) => x.id === done.missionId);
+		if (m) {
+			m.stages = { ...(m.stages ?? {}), canary: "passed" };
+			updateMission(m, { phase: "completed" });
+		}
+		dreamEngine.updateJournalEntry(done.missionId, {
+			status: "promoted",
+			commitHash: done.commitHash,
+			rollbackTag: done.preMergeRef,
+			visualScore: m?.visualScore ?? null,
+			visualVerdict: m?.visualVerdict ?? null,
+			snapshotFile: m?.snapshotFile ?? null,
+			filesChanged: m?.files ?? [],
+		});
+		emit("self_evolution_promoted", {
+			missionId: done.missionId,
+			commitHash: done.commitHash,
+		});
+		return done;
+	};
+
+	const runHeadlessCanaryProbe = async (mission, commitHash, preMergeRef) => {
+		if (!pendingCanary || pendingCanary.commitHash !== commitHash) return;
+		if (sseClients.size > 0) return;
+
+		const explicitTarget =
+			appUrl || process.env.OBSERVATORY_APP_URL || "";
+		const probeUrl = explicitTarget || "http://127.0.0.1:3000/";
+		try {
+			const res = await fetch(probeUrl, {
+				method: "GET",
+				signal: AbortSignal.timeout(4000),
+			});
+			const bodyText = await res.text().catch(() => "");
+			if (!res.ok || !bodyText.includes("<")) {
+				await executeRollback(
+					preMergeRef,
+					`headless_canary_http_${res.status}`,
+					mission.id,
+				);
+				return;
+			}
+			if (
+				opts.headlessPlaywrightCheck === true ||
+				process.env.OBSERVATORY_HEADLESS_PLAYWRIGHT === "1"
+			) {
+				const outSnap = path.join(
+					repoRoot,
+					".observatory-evolution",
+					"snapshots",
+					`canary-${mission.id}.png`,
+				);
+				const shot = await captureShadowScreenshot(probeUrl, outSnap);
+				if (
+					shot.available &&
+					(shot.pageErrors.length > 0 ||
+						shot.webglErrors.length > 0 ||
+						shot.blankCanvas)
+				) {
+					await executeRollback(
+						preMergeRef,
+						`headless_canary_render_error:${shot.pageErrors[0] ?? shot.webglErrors[0] ?? "blank_canvas"}`,
+						mission.id,
+					);
+					return;
+				}
+			}
+			promotePendingCanary(commitHash);
+		} catch {
+			// If an explicit appUrl was configured and failed to answer, roll back immediately;
+			// otherwise let the main canaryTimer await browser reconnection or timeout.
+			if (explicitTarget) {
+				await executeRollback(
+					preMergeRef,
+					"headless_canary_unreachable",
+					mission.id,
+				);
+			}
+		}
+	};
+
 	const armCanaryWatchdog = (mission, commitHash, preMergeRef) => {
 		if (canaryTimer) clearTimeout(canaryTimer);
+		if (headlessCanaryTimer) clearTimeout(headlessCanaryTimer);
 		const deadlineAt = Date.now() + canaryTimeoutMs;
 		pendingCanary = { missionId: mission.id, commitHash, preMergeRef, deadlineAt };
 		emit("self_evolution_merged", {
@@ -300,6 +432,17 @@ export function createCodingSidecar(opts = {}) {
 			}
 		}, canaryTimeoutMs);
 		canaryTimer.unref?.();
+
+		if (sseClients.size === 0 && opts.headlessCanary !== false) {
+			const settleMs = Number(
+				opts.headlessCanaryDelayMs ??
+					Math.min(1500, Math.max(80, Math.floor(canaryTimeoutMs * 0.45))),
+			);
+			headlessCanaryTimer = setTimeout(() => {
+				void runHeadlessCanaryProbe(mission, commitHash, preMergeRef);
+			}, settleMs);
+			headlessCanaryTimer.unref?.();
+		}
 	};
 
 	const runMission = async (mission) => {
@@ -562,11 +705,41 @@ export function createCodingSidecar(opts = {}) {
 	const server = http.createServer(async (req, res) => {
 		const url = new URL(req.url ?? "/", "http://127.0.0.1");
 		const pathname = url.pathname;
+		const cors = resolveCorsForRequest(req);
+		if (!cors.allowed) {
+			res.writeHead(403, { "Content-Type": "application/json" });
+			res.end(
+				JSON.stringify({
+					ok: false,
+					error: "Forbidden: coding-sidecar only accepts localhost origins",
+				}),
+			);
+			return;
+		}
+		const CORS_HEADERS = cors.headers;
 
 		if (req.method === "OPTIONS") {
 			res.writeHead(204, CORS_HEADERS);
 			res.end();
 			return;
+		}
+
+		const requiredBearer = (
+			opts.sidecarAuth ??
+			process.env.OBSERVATORY_SIDECAR_TOKEN ??
+			""
+		).trim();
+		if (requiredBearer) {
+			const headerVal = String(req.headers.authorization ?? "").trim();
+			const expected = `Bearer ${requiredBearer}`;
+			if (headerVal !== expected) {
+				return sendJson(
+					res,
+					401,
+					{ ok: false, error: "Unauthorized sidecar request" },
+					CORS_HEADERS,
+				);
+			}
 		}
 
 		try {
@@ -582,7 +755,7 @@ export function createCodingSidecar(opts = {}) {
 					pendingCanary,
 					lastKnownGoodRef:
 						rollbackPoints[0]?.ref ?? state.rollbackPoints[0]?.ref ?? null,
-				});
+				}, CORS_HEADERS);
 			}
 
 			if (req.method === "GET" && pathname === "/api/events") {
@@ -609,38 +782,69 @@ export function createCodingSidecar(opts = {}) {
 					ok: true,
 					llmConfigured: Boolean(llmConfig.baseUrl && llmConfig.model),
 					model: llmConfig.model,
-				});
+				}, CORS_HEADERS);
 			}
 
 			if (req.method === "GET" && pathname === "/api/missions") {
-				return sendJson(res, 200, { ok: true, missions: state.missions });
+				return sendJson(res, 200, { ok: true, missions: state.missions }, CORS_HEADERS);
 			}
 
 			if (req.method === "POST" && pathname === "/api/missions") {
 				const body = await readJsonBody(req);
 				if (body.userInitiated) dreamEngine.markUserActive();
 				const r = await deployInternalMission(body);
-				return sendJson(res, r.status ?? (r.ok ? 202 : 400), r);
+				return sendJson(res, r.status ?? (r.ok ? 202 : 400), r, CORS_HEADERS);
 			}
 
 			if (req.method === "GET" && pathname === "/api/dream/status") {
-				return sendJson(res, 200, { ok: true, ...dreamEngine.getStatus() });
+				return sendJson(res, 200, { ok: true, ...dreamEngine.getStatus() }, CORS_HEADERS);
 			}
 
 			if (req.method === "POST" && pathname === "/api/dream/config") {
 				const body = await readJsonBody(req);
-				return sendJson(res, 200, { ok: true, ...dreamEngine.updateConfig(body) });
+				return sendJson(res, 200, { ok: true, ...dreamEngine.updateConfig(body) }, CORS_HEADERS);
 			}
 
 			if (req.method === "POST" && pathname === "/api/dream/context") {
 				const body = await readJsonBody(req);
+				if (body.userActive) dreamEngine.markUserActive();
 				dreamEngine.setOsContext(body.context ?? body);
-				return sendJson(res, 200, { ok: true });
+				return sendJson(res, 200, { ok: true }, CORS_HEADERS);
+			}
+
+			if (req.method === "POST" && pathname === "/api/dream/user-activity") {
+				dreamEngine.markUserActive();
+				return sendJson(
+					res,
+					200,
+					{ ok: true, lastUserActivityAt: dreamEngine.lastUserActivityAt },
+					CORS_HEADERS,
+				);
+			}
+
+			if (req.method === "GET" && pathname === "/api/dream/roadmap") {
+				return sendJson(
+					res,
+					200,
+					{ ok: true, items: dreamEngine.readRoadmap() },
+					CORS_HEADERS,
+				);
+			}
+
+			if (req.method === "POST" && pathname === "/api/dream/roadmap") {
+				const body = await readJsonBody(req);
+				const items = Array.isArray(body)
+					? body
+					: Array.isArray(body?.items)
+						? body.items
+						: [];
+				const saved = dreamEngine.writeRoadmap(items);
+				return sendJson(res, 200, { ok: true, items: saved }, CORS_HEADERS);
 			}
 
 			if (req.method === "POST" && pathname === "/api/dream/trigger-now") {
 				const r = await dreamEngine.runCycle({ manual: true });
-				return sendJson(res, r.ok ? 200 : 409, r);
+				return sendJson(res, r.ok ? 200 : 409, r, CORS_HEADERS);
 			}
 
 			if (req.method === "GET" && pathname === "/api/dream/journal") {
@@ -651,7 +855,7 @@ export function createCodingSidecar(opts = {}) {
 						? `/api/dream/snapshots/${encodeURIComponent(e.snapshotFile)}`
 						: null,
 				}));
-				return sendJson(res, 200, { ok: true, entries });
+				return sendJson(res, 200, { ok: true, entries }, CORS_HEADERS);
 			}
 
 			if (req.method === "GET" && pathname === "/api/dream/briefing") {
@@ -659,7 +863,7 @@ export function createCodingSidecar(opts = {}) {
 				return sendJson(res, 200, {
 					ok: true,
 					...buildMorningBriefing(dreamEngine.readJournal(0), since),
-				});
+				}, CORS_HEADERS);
 			}
 
 			const snapMatch = pathname.match(/^\/api\/dream\/snapshots\/([^/]+)$/);
@@ -667,7 +871,7 @@ export function createCodingSidecar(opts = {}) {
 				const safeName = path.basename(decodeURIComponent(snapMatch[1])).replace(/[^a-zA-Z0-9._-]/g, "");
 				const full = path.join(repoRoot, ".observatory-evolution", "snapshots", safeName);
 				if (!safeName || !existsSync(full)) {
-					return sendJson(res, 404, { ok: false, error: "Snapshot not found" });
+					return sendJson(res, 404, { ok: false, error: "Snapshot not found" }, CORS_HEADERS);
 				}
 				const buf = readFileSync(full);
 				res.writeHead(200, { ...CORS_HEADERS, "Content-Type": "image/png" });
@@ -678,28 +882,28 @@ export function createCodingSidecar(opts = {}) {
 			const mMatch = pathname.match(/^\/api\/missions\/([^/]+)(\/cancel)?$/);
 			if (mMatch) {
 				const mission = state.missions.find((m) => m.id === mMatch[1]);
-				if (!mission) return sendJson(res, 404, { ok: false, error: "Mission not found" });
+				if (!mission) return sendJson(res, 404, { ok: false, error: "Mission not found" }, CORS_HEADERS);
 				if (req.method === "GET" && !mMatch[2]) {
-					return sendJson(res, 200, { ok: true, mission });
+					return sendJson(res, 200, { ok: true, mission }, CORS_HEADERS);
 				}
 				if (req.method === "POST" && mMatch[2] === "/cancel") {
 					const ctrl = activeControllers.get(mission.id);
 					if (ctrl) ctrl.abort();
-					return sendJson(res, 200, { ok: true, cancelling: Boolean(ctrl) });
+					return sendJson(res, 200, { ok: true, cancelling: Boolean(ctrl) }, CORS_HEADERS);
 				}
 			}
 
 			if (req.method === "GET" && pathname === "/api/tools") {
-				return sendJson(res, 200, { ok: true, tools: state.tools });
+				return sendJson(res, 200, { ok: true, tools: state.tools }, CORS_HEADERS);
 			}
 
 			const tMatch = pathname.match(/^\/api\/tools\/([^/]+)(\/restart)?$/);
 			if (tMatch) {
 				const tool = state.tools.find((t) => t.id === tMatch[1]);
-				if (!tool) return sendJson(res, 404, { ok: false, error: "Tool not found" });
+				if (!tool) return sendJson(res, 404, { ok: false, error: "Tool not found" }, CORS_HEADERS);
 				if (req.method === "POST" && tMatch[2] === "/restart") {
 					const r = await startToolProcess(tool);
-					return sendJson(res, r.ok ? 200 : 500, r);
+					return sendJson(res, r.ok ? 200 : 500, r, CORS_HEADERS);
 				}
 				if (req.method === "DELETE" && !tMatch[2]) {
 					const running = managedProcs.get(tool.id);
@@ -710,75 +914,52 @@ export function createCodingSidecar(opts = {}) {
 					}
 					state.tools = state.tools.filter((t) => t.id !== tool.id);
 					saveState();
-					return sendJson(res, 200, { ok: true });
+					return sendJson(res, 200, { ok: true }, CORS_HEADERS);
 				}
 			}
 
 			if (req.method === "GET" && pathname === "/api/canary/pending") {
-				return sendJson(res, 200, { ok: true, pending: pendingCanary });
+				return sendJson(res, 200, { ok: true, pending: pendingCanary }, CORS_HEADERS);
 			}
 
 			if (req.method === "POST" && pathname === "/api/canary/heartbeat") {
 				const body = await readJsonBody(req);
 				if (!pendingCanary) {
-					return sendJson(res, 200, { ok: true, status: "no_pending_canary" });
+					return sendJson(res, 200, { ok: true, status: "no_pending_canary" }, CORS_HEADERS);
 				}
 				if (body.commitHash && body.commitHash !== pendingCanary.commitHash) {
-					return sendJson(res, 200, { ok: true, status: "commit_mismatch" });
+					return sendJson(res, 200, { ok: true, status: "commit_mismatch" }, CORS_HEADERS);
 				}
 				if (body.ok) {
-					const done = pendingCanary;
-					pendingCanary = null;
-					if (canaryTimer) {
-						clearTimeout(canaryTimer);
-						canaryTimer = null;
-					}
-					const m = state.missions.find((x) => x.id === done.missionId);
-					if (m) {
-						m.stages = { ...(m.stages ?? {}), canary: "passed" };
-						updateMission(m, { phase: "completed" });
-					}
-					dreamEngine.updateJournalEntry(done.missionId, {
-						status: "promoted",
-						commitHash: done.commitHash,
-						rollbackTag: done.preMergeRef,
-						visualScore: m?.visualScore ?? null,
-						visualVerdict: m?.visualVerdict ?? null,
-						snapshotFile: m?.snapshotFile ?? null,
-						filesChanged: m?.files ?? [],
-					});
-					emit("self_evolution_promoted", {
-						missionId: done.missionId,
-						commitHash: done.commitHash,
-					});
-					return sendJson(res, 200, { ok: true, status: "promoted" });
+					promotePendingCanary(pendingCanary.commitHash);
+					return sendJson(res, 200, { ok: true, status: "promoted" }, CORS_HEADERS);
 				}
 				const rb = await executeRollback(
 					pendingCanary.preMergeRef,
 					body.error || "browser_heartbeat_failed",
 					pendingCanary.missionId,
 				);
-				return sendJson(res, 200, { ok: true, status: "rolled_back", rollback: rb });
+				return sendJson(res, 200, { ok: true, status: "rolled_back", rollback: rb }, CORS_HEADERS);
 			}
 
 			if (req.method === "GET" && pathname === "/api/rollback-points") {
 				const gitTags = await listGitRollbackPoints(repoRoot).catch(() => []);
 				const merged = gitTags.length > 0 ? gitTags : state.rollbackPoints;
-				return sendJson(res, 200, { ok: true, rollbackPoints: merged });
+				return sendJson(res, 200, { ok: true, rollbackPoints: merged }, CORS_HEADERS);
 			}
 
 			if (req.method === "POST" && pathname === "/api/rollback") {
 				const body = await readJsonBody(req);
 				const rb = await executeRollback(body.ref, "manual_rollback");
-				return sendJson(res, rb.ok ? 200 : 400, rb);
+				return sendJson(res, rb.ok ? 200 : 400, rb, CORS_HEADERS);
 			}
 
-			return sendJson(res, 404, { ok: false, error: `Unknown route: ${pathname}` });
+			return sendJson(res, 404, { ok: false, error: `Unknown route: ${pathname}` }, CORS_HEADERS);
 		} catch (err) {
 			return sendJson(res, 500, {
 				ok: false,
 				error: err instanceof Error ? err.message : String(err),
-			});
+			}, CORS_HEADERS);
 		}
 	});
 
@@ -801,6 +982,10 @@ export function createCodingSidecar(opts = {}) {
 		if (canaryTimer) {
 			clearTimeout(canaryTimer);
 			canaryTimer = null;
+		}
+		if (headlessCanaryTimer) {
+			clearTimeout(headlessCanaryTimer);
+			headlessCanaryTimer = null;
 		}
 		for (const ctrl of activeControllers.values()) ctrl.abort();
 		for (const { proc, port } of managedProcs.values()) {

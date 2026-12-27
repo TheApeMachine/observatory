@@ -94,7 +94,6 @@ export async function classifyUtteranceIntent(
 			body: JSON.stringify({
 				model,
 				temperature: 0,
-				max_tokens: 8,
 				messages: [
 					{
 						role: "system",
@@ -109,11 +108,16 @@ export async function classifyUtteranceIntent(
 		const json = (await res.json()) as {
 			choices?: Array<{ message?: { content?: string } }>;
 		};
-		const label = (json.choices?.[0]?.message?.content ?? "").trim().toUpperCase();
-		if (label.startsWith("GOAL")) {
+		const rawContent = json.choices?.[0]?.message?.content ?? "";
+		const stripped = rawContent
+			.replace(/<think>[\s\S]*?<\/think>/gi, "")
+			.replace(/<think>[\s\S]*$/gi, "")
+			.trim();
+		const label = stripped.toUpperCase();
+		if (label.startsWith("GOAL") || /\bGOAL\b/.test(label)) {
 			return { intent: "goal", confidence: 0.88, reason: `llm:${model}` };
 		}
-		if (label.startsWith("CHAT")) {
+		if (label.startsWith("CHAT") || /\bCHAT\b/.test(label)) {
 			return { intent: "chat", confidence: 0.88, reason: `llm:${model}` };
 		}
 		return fast;

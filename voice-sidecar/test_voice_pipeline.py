@@ -176,6 +176,42 @@ class TestBrainAndBriefing(unittest.TestCase):
         nxt = session.advance()
         self.assertEqual(nxt["title"], "Seismic M5.2 Japan")
 
+    def test_spatial_deixis_idea_shards_and_threads(self) -> None:
+        from brain import ImplicitObserverDeduper, parse_and_gate_observer_json
+
+        b = CollaborativeBrain()
+        b.update_os_context(
+            {
+                "spatialAttention": {
+                    "activePlateName": "Robotics Table",
+                    "hoveredNodeLabel": "ArXiv Feed",
+                    "openPortalTitle": "Battery Calculator",
+                    "cameraCenterNodes": [{"label": "World Globe", "status": "streaming"}],
+                },
+                "ideaShards": [
+                    {"id": "s1", "title": "Solar Battery ROI", "summary": "Home battery payback in northern Italy", "stage": "liquid"}
+                ],
+                "threads": [
+                    {"id": "t1", "title": "Home Energy Storage", "summary": "Comparing LFP prices", "lifecycle": "exploring"}
+                ],
+                "plates": [{"id": "p1", "name": "Robotics Table"}],
+            }
+        )
+        brief = b.format_briefing()
+        self.assertIn("SPATIAL ATTENTION:", brief)
+        self.assertIn("pointing_at=ArXiv Feed", brief)
+        self.assertIn("Solar Battery ROI [liquid]", brief)
+        self.assertIn("Home Energy Storage [exploring]", brief)
+        self.assertIn("Robotics Table", brief)
+
+        deduper = ImplicitObserverDeduper()
+        raw = '{"memories":[],"idea_shards":[{"title":"Battery ROI","summary":"Check northern Italy solar payback","confidence":0.85}],"threads":[{"title":"Home Energy","summary":"Solar + battery economics","lifecycle":"spark","confidence":0.82}],"implicit_actions":[]}'
+        res = parse_and_gate_observer_json(raw, deduper)
+        self.assertEqual(len(res.idea_shards), 1)
+        self.assertEqual(res.idea_shards[0]["stage"], "vapor")
+        self.assertEqual(len(res.threads), 1)
+        self.assertEqual(res.threads[0]["lifecycle"], "spark")
+
 
 class TestHttpContracts(unittest.TestCase):
     def setUp(self) -> None:

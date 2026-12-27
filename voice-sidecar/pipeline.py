@@ -822,6 +822,14 @@ def build_worker(
                     await rtvi.send_server_message(
                         {"type": "os_memory", "entries": res.memories}
                     )
+                if res.idea_shards:
+                    await rtvi.send_server_message(
+                        {"type": "os_idea_shard", "shards": res.idea_shards}
+                    )
+                if res.threads:
+                    await rtvi.send_server_message(
+                        {"type": "os_thread_update", "threads": res.threads}
+                    )
                 for act in res.execute_actions:
                     await rtvi.send_server_message(
                         {

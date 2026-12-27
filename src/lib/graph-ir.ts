@@ -628,6 +628,142 @@ export interface VoiceSettings {
 	ttsApiKey?: string;
 }
 
+/** Pillar 1: Conversational Crystallization (Vapor -> Liquid -> Solid). */
+export type ShardStage = "vapor" | "liquid" | "solid";
+
+export interface IdeaShard {
+	id: string;
+	title: string;
+	summary: string;
+	stage: ShardStage;
+	confidence: number;
+	goal?: string;
+	evidence?: string[];
+	portalHtml?: string;
+	threadId?: string;
+	createdAt: number;
+	updatedAt: number;
+}
+
+/** Pillar 3: Living Thread & Curiosity Graph bridging conversations across days. */
+export type ThreadLifecycle =
+	| "spark"
+	| "exploring"
+	| "active"
+	| "waiting_on_you"
+	| "dormant";
+
+export interface CuriosityThread {
+	id: string;
+	title: string;
+	summary: string;
+	lifecycle: ThreadLifecycle;
+	tags: string[];
+	memoryIds: string[];
+	shardIds: string[];
+	nextQuestion?: string;
+	createdAt: number;
+	lastTouchedAt: number;
+}
+
+/** Pillar 2: Spatial Deixis ("Look, Point & Talk"). */
+export interface SpatialAttentionContext {
+	hoveredNodeId?: string | null;
+	hoveredNodeLabel?: string | null;
+	selectedNodeId?: string | null;
+	selectedNodeLabel?: string | null;
+	cameraCenterNodes: Array<{
+		id: string;
+		label: string;
+		status: string;
+		kind: string;
+	}>;
+	recentlyTouchedIds: string[];
+	activePortalId?: string | null;
+	activePortalTitle?: string | null;
+	g2SelectedNode?: string | null;
+	activePlateName?: string;
+}
+
+/** Pillar 5: Multi-Table Workspaces ("Holographic Plates"). */
+export interface HolographicPlate {
+	id: string;
+	name: string;
+	description?: string;
+	nodes: GraphNode[];
+	edges: GraphEdge[];
+	ideaShards?: IdeaShard[];
+	savedAt: number;
+}
+
+/** Leap 2: Counterfactual "Holodeck" Scenarios (Parallel Future Simulation). */
+export interface HolodeckTimelineNode {
+	label: string;
+	status: "ok" | "warn" | "crit";
+	note: string;
+}
+
+export interface HolodeckTimeline {
+	id: string;
+	name: string;
+	kind: "baseline" | "optimistic" | "adversarial";
+	summary: string;
+	stressScore: number; // 0 (calm) .. 1 (breaking)
+	nodes: HolodeckTimelineNode[];
+}
+
+export interface HolodeckSimulation {
+	id: string;
+	question: string;
+	active: boolean;
+	variables: Record<string, string>;
+	timelines: HolodeckTimeline[];
+	updatedAt: number;
+}
+
+/** Leap 3: Epistemic Observatory (Claim Constellations, Contradictions & Unknown Pedestals). */
+export interface EpistemicClaim {
+	id: string;
+	statement: string;
+	source: string;
+	confidence: number;
+	status: "verified" | "contested" | "unknown";
+	contradictsIds?: string[];
+	createdAt: number;
+	updatedAt: number;
+}
+
+/** Leap 4: Anti-Sycophantic Cognitive Mirrors & Swappable Lenses. */
+export type CognitiveLens =
+	| "default"
+	| "security_auditor"
+	| "dieter_rams"
+	| "skeptical_investor"
+	| "systems_architect"
+	| "socratic_rubber_duck";
+
+/** Leap 6: Self-Evolving Ergonomics (Pilot Cadence & Invisible Micro-Tool Synthesis). */
+export interface PilotFrictionPattern {
+	slug: string;
+	label: string;
+	count: number;
+	lastSeenAt: number;
+	samplePrompts: string[];
+	synthesizedPortalId?: string;
+}
+
+export interface PilotErgonomicsProfile {
+	frictionPatterns: PilotFrictionPattern[];
+	bargeInCount: number;
+	morningReelSkips: number;
+	deepBrainstormTurns: number;
+	eclipseSessions: number;
+	preferredVerbosity: "terse" | "balanced" | "expansive";
+	proactivity: "quiet" | "balanced" | "proactive";
+	humorLevel: number; // 0..1
+	updatedAt: number;
+}
+
 /**
  * Strips noisy Markdown syntax (`**`, `###`, backticks) into clean, cinematic prose
  * for in-world 3D speech bubbles.

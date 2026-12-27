@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
@@ -62,11 +62,84 @@ export function resolveContainedPath(rootDir, relPath) {
 	return { resolved, rel: normalizeRel(rel) };
 }
 
+const BLOCKED_SCRIPT_HOOKS = new Set([
+	"preinstall",
+	"postinstall",
+	"install",
+	"prepare",
+	"preprepare",
+	"postprepare",
+	"prepublish",
+	"prepack",
+]);
+
+const PROTECTED_EXEC_SCRIPTS = new Set(["build", "dev", "test"]);
+
+const STRIPPED_ENV_KEYS = new Set([
+	"OPENAI_API_KEY",
+	"OPENROUTER_API_KEY",
+	"OBSERVATORY_LLM_API_KEY",
+	"ANTHROPIC_API_KEY",
+	"OBSERVATORY_SIDECAR_TOKEN",
+]);
+
+export function sanitizeSpawnEnv(extraEnv = {}) {
+	const clean = {};
+	for (const [k, v] of Object.entries(process.env)) {
+		if (v === undefined) continue;
+		if (STRIPPED_ENV_KEYS.has(k) || k.startsWith("OBSERVATORY_SECRET_")) {
+			continue;
+		}
+		clean[k] = v;
+	}
+	for (const [k, v] of Object.entries(extraEnv ?? {})) {
+		if (v === undefined) continue;
+		clean[k] = String(v);
+	}
+	return clean;
+}
+
+export function buildSeatbeltProfile(rootDir) {
+	const absRoot = path.resolve(rootDir || process.cwd());
+	let realRoot = absRoot;
+	try {
+		realRoot = realpathSync(absRoot);
+	} catch {
+		// keep absRoot
+	}
+	const esc = (p) => String(p).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+	return [
+		"(version 1)",
+		"(allow default)",
+		"(deny file-write*)",
+		"(allow file-write*",
+		`  (subpath "${esc(absRoot)}")`,
+		`  (subpath "${esc(realRoot)}")`,
+		'  (subpath "/tmp")',
+		'  (subpath "/private/tmp")',
+		'  (subpath "/var/folders")',
+		'  (subpath "/private/var/folders")',
+		'  (subpath "/dev"))',
+		"(deny file-read-data",
+		'  (regex #"/.observatory/\\.vault\\.key$")',
+		'  (regex #"/\\.env(\\..+)?$"))',
+		"(allow file-read*",
+		`  (subpath "${esc(absRoot)}")`,
+		`  (subpath "${esc(realRoot)}"))`,
+	].join("\n");
+}
+
 /**
  * Hard-enforces Immutable Kernel Guard for Tier 3 self-evolution writes and
- * blocks `package.json` install lifecycle hooks (`preinstall`/`postinstall`).
+ * blocks `package.json` lifecycle hooks & `scripts` tampering (`build`/`dev`/`test`).
  */
-export function assertWritablePath(rootDir, relPath, tier, nextContent) {
+export function assertWritablePath(
+	rootDir,
+	relPath,
+	tier,
+	nextContent,
+	prevContent,
+) {
 	const { resolved, rel } = resolveContainedPath(rootDir, relPath);
 	if (!rel) {
 		throw new Error("Refusing to overwrite mission root directory");
@@ -80,24 +153,71 @@ export function assertWritablePath(rootDir, relPath, tier, nextContent) {
 			}
 		}
 	}
-	// Block dangerous package.json lifecycle hooks in Tier 3
+	// Block dangerous package.json lifecycle hooks and scripts tampering in Tier 3
 	if (
 		tier === "self_evolution" &&
 		path.basename(rel) === "package.json" &&
 		typeof nextContent === "string"
 	) {
+		let pkg;
 		try {
-			const pkg = JSON.parse(nextContent);
-			const scripts = pkg?.scripts ?? {};
-			if (scripts.preinstall || scripts.postinstall || scripts.prepare) {
+			pkg = JSON.parse(nextContent);
+		} catch {
+			throw new Error(
+				"Immutable Kernel Guard blocked invalid JSON in package.json",
+			);
+		}
+		const scripts =
+			pkg?.scripts && typeof pkg.scripts === "object" ? pkg.scripts : {};
+		for (const hook of BLOCKED_SCRIPT_HOOKS) {
+			if (hook in scripts && scripts[hook]) {
 				throw new Error(
-					"Immutable Kernel Guard blocked lifecycle hook (preinstall/postinstall/prepare) in package.json",
+					`Immutable Kernel Guard blocked lifecycle hook (${hook}) in package.json`,
 				);
 			}
-		} catch (err) {
-			if (err && String(err.message).includes("Immutable Kernel Guard")) {
-				throw err;
+		}
+
+		let baselineScripts = {};
+		const rawPrev =
+			typeof prevContent === "string"
+				? prevContent
+				: existsSync(resolved)
+					? (() => {
+							try {
+								return readFileSync(resolved, "utf8");
+							} catch {
+								return null;
+							}
+						})()
+					: null;
+		if (rawPrev) {
+			try {
+				const prevPkg = JSON.parse(rawPrev);
+				if (prevPkg?.scripts && typeof prevPkg.scripts === "object") {
+					baselineScripts = prevPkg.scripts;
+				}
+			} catch {
+				// ignore corrupt baseline
 			}
+		}
+
+		for (const key of PROTECTED_EXEC_SCRIPTS) {
+			if (
+				key in scripts &&
+				scripts[key] !== baselineScripts[key]
+			) {
+				throw new Error(
+					`Immutable Kernel Guard blocked lifecycle hook / scripts.${key} tampering in package.json`,
+				);
+			}
+		}
+		if (
+			rawPrev !== null &&
+			JSON.stringify(scripts) !== JSON.stringify(baselineScripts)
+		) {
+			throw new Error(
+				"Immutable Kernel Guard blocked lifecycle hook / scripts modification in package.json",
+			);
 		}
 	}
 	return { resolved, rel };
@@ -143,7 +263,7 @@ export function isPortFree(port, host = "127.0.0.1") {
 export function spawnManaged(command, args, opts = {}) {
 	return spawn(command, args, {
 		cwd: opts.cwd,
-		env: { ...process.env, ...(opts.env ?? {}) },
+		env: sanitizeSpawnEnv(opts.env),
 		stdio: opts.stdio ?? ["ignore", "pipe", "pipe"],
 		detached: process.platform !== "win32",
 		shell: opts.shell ?? false,
@@ -195,7 +315,19 @@ export function runCommandBounded(command, opts = {}) {
 		let timedOut = false;
 		let aborted = false;
 
-		const proc = spawnManaged("bash", ["-lc", command], { cwd, env });
+		const useSandbox =
+			Boolean(opts.sandbox) &&
+			process.platform === "darwin" &&
+			process.env.OBSERVATORY_DISABLE_SANDBOX !== "1" &&
+			existsSync("/usr/bin/sandbox-exec");
+
+		const proc = useSandbox
+			? spawnManaged(
+					"/usr/bin/sandbox-exec",
+					["-p", buildSeatbeltProfile(cwd), "bash", "-lc", command],
+					{ cwd, env },
+				)
+			: spawnManaged("bash", ["-lc", command], { cwd, env });
 		opts.onSpawn?.(proc);
 
 		const appendCap = (cur, chunk, max = 32_000) => {

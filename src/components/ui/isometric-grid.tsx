@@ -234,6 +234,44 @@ interface IsometricGridProps {
 	selectedIds?: string[];
 	onToggleMultiSelect?: (nodeId: string) => void;
 	onPromoteArtifact?: (artifactId: string, title: string) => void;
+	ideaShards?: Array<{
+		id: string;
+		title: string;
+		stage: "vapor" | "liquid" | "solid";
+		confidence?: number;
+	}>;
+	threads?: Array<{
+		id: string;
+		title: string;
+		lifecycle: "spark" | "exploring" | "active" | "waiting_on_you" | "dormant";
+		memoryIds?: string[];
+	}>;
+	holodeck?: {
+		active: boolean;
+		timelines: Array<{
+			id: string;
+			name: string;
+			kind: "baseline" | "optimistic" | "adversarial";
+			stressScore: number;
+			nodes: Array<{ label: string; status: "ok" | "warn" | "crit" }>;
+		}>;
+	} | null;
+	epistemicClaims?: Array<{
+		id: string;
+		statement: string;
+		status: "verified" | "contested" | "unknown";
+		contradictsIds?: string[];
+	}>;
+	onSpatialAttention?: (attention: {
+		hoveredNodeId: string | null;
+		hoveredNodeLabel: string | null;
+		cameraCenterNodes: Array<{
+			id: string;
+			label: string;
+			status: string;
+			kind: string;
+		}>;
+	}) => void;
 }
 
 interface ProjectedMemoryTag {
@@ -734,6 +772,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		const cursorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.5);
 		const cursorWorld = new THREE.Vector3();
 		let cursorWorldValid = false;
+		let lastSpatialEmitAt = 0;
+		let lastSpatialSig = "";
 		let lastCursorMoveAt = 0;
 		let latestMemoryStars: Array<{
 			id: string;
@@ -4577,6 +4617,58 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					}
 				}
 
+				if (props.onSpatialAttention && now - lastSpatialEmitAt >= 500) {
+					lastSpatialEmitAt = now;
+					let hoveredNodeId: string | null = null;
+					let hoveredNodeLabel: string | null = null;
+					let bestHoverDist = 2.1;
+					const centerCandidates: Array<{
+						dist: number;
+						id: string;
+						label: string;
+						status: string;
+						kind: string;
+					}> = [];
+					for (const r of rigs.values()) {
+						if (r.isGhost) continue;
+						if (cursorWorldValid && now - lastCursorMoveAt < 4000) {
+							const hd = Math.hypot(
+								cursorWorld.x - r.holder.position.x,
+								cursorWorld.z - r.holder.position.z,
+							);
+							if (hd < bestHoverDist) {
+								bestHoverDist = hd;
+								hoveredNodeId = r.node.id;
+								hoveredNodeLabel = r.node.label;
+							}
+						}
+						const cd = Math.hypot(
+							controls.target.x - r.holder.position.x,
+							controls.target.z - r.holder.position.z,
+						);
+						centerCandidates.push({
+							dist: cd,
+							id: r.node.id,
+							label: r.node.label,
+							status: r.node.runtimeState.status,
+							kind: r.node.specialKind ?? r.node.componentId,
+						});
+					}
+					centerCandidates.sort((a, b) => a.dist - b.dist);
+					const cameraCenterNodes = centerCandidates
+						.slice(0, 3)
+						.map(({ id, label, status, kind }) => ({ id, label, status, kind }));
+					const sig = `${hoveredNodeId ?? ""}|${cameraCenterNodes.map((c) => `${c.id}:${c.status}`).join(",")}`;
+					if (sig !== lastSpatialSig) {
+						lastSpatialSig = sig;
+						props.onSpatialAttention({
+							hoveredNodeId,
+							hoveredNodeLabel,
+							cameraCenterNodes,
+						});
+					}
+				}
+
 				extensionRuntime.tickAll(t, dt, {
 					mood: headMood,
 					filmStock: stock,
@@ -4635,6 +4727,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					pinArcEvent: lastPinArcEvent ?? undefined,
 					memories: props.memories ?? [],
 					memoryRecall: props.memoryRecall ?? undefined,
+					ideaShards: props.ideaShards ?? [],
+					threads: props.threads ?? [],
+					holodeck: props.holodeck ?? undefined,
+					epistemicClaims: props.epistemicClaims ?? [],
 					onMemoryStars: (stars: typeof latestMemoryStars) => {
 						latestMemoryStars = stars;
 					},

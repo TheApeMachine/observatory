@@ -31,6 +31,10 @@ export interface OpenAiToolSpec {
 export const LONG_RUNNING_VOICE_TOOLS: readonly string[] = [
 	"os_delegate_goal",
 	"os_web_search",
+	"os_sculpt_portal",
+	"os_forge_connector",
+	"os_vision_glance",
+	"os_holodeck_simulate",
 ];
 
 export const OBSERVATORY_VOICE_TOOLS: OpenAiToolSpec[] = [
@@ -216,6 +220,276 @@ export const OBSERVATORY_VOICE_TOOLS: OpenAiToolSpec[] = [
 						description: "Briefing action.",
 					},
 				},
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "os_crystallize_shard",
+			description:
+				"Conversational Crystallization (Vapor -> Liquid -> Solid): create a floating Vapor Idea Shard, silently enrich it to Liquid with Pathfinder recon, or commit a shard to Solid (wired 3D pipeline or interactive AppPortal).",
+			parameters: {
+				type: "object",
+				properties: {
+					action: {
+						type: "string",
+						enum: ["create_vapor", "enrich_liquid", "commit_solid", "list", "dismiss"],
+					},
+					shardIdOrTitle: {
+						type: "string",
+						description: "Shard ID or partial title for enrich/commit/dismiss.",
+					},
+					title: { type: "string", description: "Short title for a new Vapor shard." },
+					summary: { type: "string", description: "One-sentence summary of the idea." },
+					goal: { type: "string", description: "Optional research or build directive." },
+					commitAs: {
+						type: "string",
+						enum: ["pipeline", "portal"],
+						description: "When committing to Solid: build a 3D pipeline or spawn an interactive AppPortal.",
+					},
+				},
+				required: ["action"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "os_manage_thread",
+			description:
+				"Manage Living Curiosity Threads in Memory Sky across days (spark -> exploring -> active -> waiting_on_you -> dormant).",
+			parameters: {
+				type: "object",
+				properties: {
+					action: {
+						type: "string",
+						enum: ["list", "create", "advance", "match"],
+					},
+					title: { type: "string", description: "Thread title or search query." },
+					summary: { type: "string", description: "Thread summary." },
+					lifecycle: {
+						type: "string",
+						enum: ["spark", "exploring", "active", "waiting_on_you", "dormant"],
+					},
+					nextQuestion: { type: "string", description: "Open question to investigate." },
+				},
+				required: ["action"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "os_sculpt_portal",
+			description:
+				"Live verbal sculpting of an interactive Forge AppPortal: modify layout, add sliders, charts, filters, or bind live data to the currently open or named AppPortal and hot-reload it immediately.",
+			parameters: {
+				type: "object",
+				properties: {
+					instruction: {
+						type: "string",
+						description: "Natural language edit instruction for the AppPortal UI/logic.",
+					},
+					portalTitle: {
+						type: "string",
+						description: "Optional portal title if none is currently open (creates one if missing).",
+					},
+				},
+				required: ["instruction"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "os_switch_plate",
+			description:
+				"Multi-Table Workspaces ('Holographic Plates'): list, switch to, create, or delete named 3D project tables so different projects stay cleanly separated.",
+			parameters: {
+				type: "object",
+				properties: {
+					action: {
+						type: "string",
+						enum: ["list", "switch", "create", "delete"],
+					},
+					name: {
+						type: "string",
+						description: "Name of the Holographic Plate (e.g. 'Robotics', 'Solar Research', 'Command Table').",
+					},
+					description: { type: "string" },
+				},
+				required: ["action"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "os_forge_connector",
+			description:
+				"Deploy a Warden-gated Tier 2 MCP real-world connector via Forge (e.g. Obsidian vault, local git repo, calendar, email drafts, issue tracker, home devices).",
+			parameters: {
+				type: "object",
+				properties: {
+					connector: {
+						type: "string",
+						description: "Connector name/type (e.g. 'obsidian-notes', 'local-git', 'calendar-read').",
+					},
+					specification: {
+						type: "string",
+						description: "What read/draft capabilities the MCP tool should expose.",
+					},
+				},
+				required: ["connector", "specification"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "os_vision_glance",
+			description:
+				"Napkin-to-Hologram: grab a single opt-in frame from webcam/Continuity Camera or another monitor, analyze it, and optionally drop an Idea Shard or build a 3D pipeline from a sketch.",
+			parameters: {
+				type: "object",
+				properties: {
+					source: { type: "string", enum: ["camera", "screen"] },
+					question: { type: "string", description: "What to inspect or verify in the frame." },
+					action: {
+						type: "string",
+						enum: ["inspect", "shard", "pipeline"],
+						description: "Inspect only, precipitate an Idea Shard, or turn a sketch into a 3D pipeline.",
+					},
+				},
+				required: ["source"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "os_room_lighting",
+			description:
+				"Couple Observatory's 3D dome lighting & optional Matter/Home Assistant/Hue physical room bridge.",
+			parameters: {
+				type: "object",
+				properties: {
+					scene: {
+						type: "string",
+						enum: ["eclipse", "warm_tungsten", "approval_pulse", "daylight", "midnight"],
+					},
+					durationMin: { type: "number", description: "Optional eclipse focus duration in minutes." },
+				},
+				required: ["scene"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "os_holodeck_simulate",
+			description:
+				"Counterfactual Holodeck: launch or poke 3 parallel Ghost Timelines (Baseline, Optimistic, Warden Adversarial Stress Test) to see where a decision bends.",
+			parameters: {
+				type: "object",
+				properties: {
+					action: {
+						type: "string",
+						enum: ["start", "poke_variable", "status", "clear"],
+					},
+					question: { type: "string", description: "Decision or architecture question to simulate." },
+					variable: { type: "string", description: "Variable name to perturb (e.g. 'adoption_rate', 'supplier')." },
+					value: { type: "string", description: "Perturbed value (e.g. '3x slower', 'primary flakes')." },
+				},
+				required: ["action"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "os_epistemic_map",
+			description:
+				"Epistemic Observatory: add structured claims, wire glowing amber contradictions between sources, create hollow unknown pedestals, dispatch Pathfinder to fill a gap, or brief what changed.",
+			parameters: {
+				type: "object",
+				properties: {
+					action: {
+						type: "string",
+						enum: ["add_claim", "add_contradiction", "add_unknown", "fill_gap", "brief_changes", "list"],
+					},
+					statement: { type: "string", description: "Claim or unknown gap statement." },
+					source: { type: "string", description: "Source attribution." },
+					contradictsStatement: { type: "string", description: "Partial text of the contradicting claim." },
+				},
+				required: ["action"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "os_cognitive_mirror",
+			description:
+				"Anti-Sycophantic Cognitive Mirror: switch mental-model lens (security_auditor, dieter_rams, skeptical_investor, systems_architect), enter Socratic Rubber-Duck mode, or trigger Warden steelmanning.",
+			parameters: {
+				type: "object",
+				properties: {
+					mode: {
+						type: "string",
+						enum: ["rubber_duck", "lens", "steelman", "reset"],
+					},
+					lens: {
+						type: "string",
+						enum: [
+							"default",
+							"security_auditor",
+							"dieter_rams",
+							"skeptical_investor",
+							"systems_architect",
+							"socratic_rubber_duck",
+						],
+					},
+					assumption: { type: "string", description: "Assumption for Warden to stress-test/steelman." },
+				},
+				required: ["mode"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "os_hand_gestures",
+			description:
+				"Toggle zero-hardware webcam Minority Report tabletop hand gestures (palm freeze, pinch-commit shard, flick dismiss, two-hand spread).",
+			parameters: {
+				type: "object",
+				properties: {
+					enabled: { type: "boolean" },
+				},
+				required: ["enabled"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "os_pilot_ergonomics",
+			description:
+				"Self-Evolving Ergonomics: inspect learned recurring friction patterns, synthesize a bespoke Tier-1 AppPortal micro-tool, or tune verbosity/humor cadence.",
+			parameters: {
+				type: "object",
+				properties: {
+					action: {
+						type: "string",
+						enum: ["inspect", "synthesize_micro_tool", "tune"],
+					},
+					topic: { type: "string", description: "Optional micro-tool topic to synthesize." },
+					verbosity: { type: "string", enum: ["terse", "balanced", "expansive"] },
+					humor: { type: "number", description: "Humor/wit level from 0.0 to 1.0." },
+				},
+				required: ["action"],
 			},
 		},
 	},

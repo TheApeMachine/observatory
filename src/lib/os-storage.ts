@@ -1,12 +1,19 @@
 import {
 	type AgentChatMessage,
+	type CognitiveLens,
+	type CuriosityThread,
+	type EpistemicClaim,
 	type GraphEdge,
 	type GraphNode,
+	type HolodeckSimulation,
+	type HolographicPlate,
 	type HttpSinkDeliveryRecord,
+	type IdeaShard,
 	isPipelinePrimitiveKind,
 	type OsIncident,
 	type OsMemoryEntry,
 	type OsTask,
+	type PilotErgonomicsProfile,
 	SPECIAL_NODES,
 	type TimeMachineCheckpoint,
 	type VoiceSettings,
@@ -44,6 +51,15 @@ export interface PersistedOsWorkspace {
 	governanceMode?: "autonomous" | "approval";
 	allowDemoFallback?: boolean;
 	timeMachineCheckpoints?: TimeMachineCheckpoint[];
+	ideaShards?: IdeaShard[];
+	threads?: CuriosityThread[];
+	plates?: HolographicPlate[];
+	activePlateId?: string;
+	epistemicClaims?: EpistemicClaim[];
+	holodeck?: HolodeckSimulation | null;
+	cognitiveLens?: CognitiveLens;
+	ergonomics?: PilotErgonomicsProfile;
+	roomBridgeUrl?: string;
 }
 
 function sanitizePersistedNode(n: GraphNode): GraphNode {
@@ -218,6 +234,25 @@ export function sanitizePersistedWorkspace(
 		timeMachineCheckpoints: Array.isArray(parsed.timeMachineCheckpoints)
 			? (parsed.timeMachineCheckpoints as TimeMachineCheckpoint[]).slice(-40)
 			: undefined,
+		ideaShards: Array.isArray(parsed.ideaShards)
+			? (parsed.ideaShards as IdeaShard[]).slice(-24)
+			: undefined,
+		threads: Array.isArray(parsed.threads)
+			? (parsed.threads as CuriosityThread[]).slice(-32)
+			: undefined,
+		plates: Array.isArray(parsed.plates)
+			? (parsed.plates as HolographicPlate[]).slice(0, 12)
+			: undefined,
+		activePlateId:
+			typeof parsed.activePlateId === "string" ? parsed.activePlateId : undefined,
+		epistemicClaims: Array.isArray(parsed.epistemicClaims)
+			? (parsed.epistemicClaims as EpistemicClaim[]).slice(-40)
+			: undefined,
+		holodeck: parsed.holodeck ?? undefined,
+		cognitiveLens: parsed.cognitiveLens,
+		ergonomics: parsed.ergonomics,
+		roomBridgeUrl:
+			typeof parsed.roomBridgeUrl === "string" ? parsed.roomBridgeUrl : undefined,
 	};
 }
 

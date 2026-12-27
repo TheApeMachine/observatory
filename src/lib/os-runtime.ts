@@ -937,6 +937,7 @@ export interface ExecuteAgentDirectiveCallbacks {
 	onConveneCouncil?: (topic: string, roles: string[]) => void;
 	onRecordMemoryRecall?: (query: string) => void;
 	shouldPreempt?: () => boolean;
+	isUserInitiated?: () => boolean;
 	onPulseEdge: (edgeId: string) => void;
 	onBeam: (beam: ConstructionBeamEvent) => void;
 	onUplink?: (uplink: UplinkBeamEvent) => void;
@@ -1139,9 +1140,12 @@ export async function executeAgentDirective(
 	const convertMutations = (calls: AgentToolCall[]) =>
 		materializeAgentToolCalls(calls, virtualNodes, virtualEdges, agent);
 
-	const MAX_STEPS = 10;
+	const MAX_STEPS = 30;
 	let inputItems: ResponsesInputItem[] | undefined;
 	let autoRepairRounds = 0;
+	let consecutiveFailStreak = 0;
+	let lastFailSignature = "";
+	let stallNudgesIssued = 0;
 
 	for (let step = 1; step <= MAX_STEPS; step++) {
 		if (step > 1 && cb.shouldPreempt?.()) {
@@ -1192,6 +1196,7 @@ export async function executeAgentDirective(
 				history: step === 1 ? priorMessages : undefined,
 				stepMode: true,
 				stepTurn: step,
+				userInitiated: cb.isUserInitiated ? cb.isUserInitiated() : true,
 				inputItems,
 				providerKind: providerNode?.config.providerKind ?? "ollama",
 				apiSchema: providerNode?.config.apiSchema ?? "openai-responses",
@@ -1589,6 +1594,38 @@ export async function executeAgentDirective(
 		) {
 			break;
 		}
+
+		// Progress-aware stall detection on repeated identical failing tool traces
+		const turnTraces = response.trace;
+		if (turnTraces.length > 0 && turnTraces.every((t) => !t.ok)) {
+			const sig = turnTraces
+				.map((t) => `${t.name}:${t.argsJson.slice(0, 120)}`)
+				.join("|");
+			if (sig === lastFailSignature) {
+				consecutiveFailStreak += 1;
+			} else {
+				lastFailSignature = sig;
+				consecutiveFailStreak = 1;
+			}
+			if (consecutiveFailStreak >= 2) {
+				if (stallNudgesIssued >= 1) {
+					cb.onLog(
+						`[Stall Guard] Stopping directive after repeated identical failing tool calls (${turnTraces[0]?.name}).`,
+					);
+					break;
+				}
+				stallNudgesIssued += 1;
+				nextItems.push({
+					type: "message",
+					role: "user",
+					content: `[Supervisor Nudge] Tool call '${turnTraces[0]?.name}' failed repeatedly with identical arguments. Change approach or summarize current findings instead of repeating the failing call.`,
+				});
+			}
+		} else if (turnTraces.some((t) => t.ok) || committedMutationsThisTurn) {
+			consecutiveFailStreak = 0;
+			lastFailSignature = "";
+		}
+
 		inputItems = nextItems;
 		// Brief cinematic beat between turns so users see each action land cleanly on stage
 		if (!committedMutationsThisTurn) {

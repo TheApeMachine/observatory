@@ -223,6 +223,8 @@ class ImplicitObserverResult:
     memories: list[dict[str, str]] = field(default_factory=list)
     execute_actions: list[dict[str, Any]] = field(default_factory=list)
     suggest_actions: list[dict[str, Any]] = field(default_factory=list)
+    idea_shards: list[dict[str, Any]] = field(default_factory=list)
+    threads: list[dict[str, Any]] = field(default_factory=list)
 
 
 class ImplicitObserverDeduper:
@@ -348,6 +350,54 @@ def parse_and_gate_observer_json(
             deduper.mark(sig, now)
             out.suggest_actions.append(item)
 
+    # Pillar 1: Conversational Crystallization (Vapor Idea Shards)
+    for shard in data.get("idea_shards", []) or []:
+        if not isinstance(shard, dict):
+            continue
+        conf = float(shard.get("confidence", 0.0) or 0.0)
+        title = str(shard.get("title", "")).strip()
+        summary = str(shard.get("summary", "")).strip()
+        goal = str(shard.get("goal", "")).strip()
+        if conf >= 0.58 and title and summary:
+            sig = f"shard:{title}"
+            if not deduper.is_duplicate(sig, now):
+                deduper.mark(sig, now)
+                out.idea_shards.append(
+                    {
+                        "id": f"shard-{int(time.time() * 1000)}-{re.sub(r'[^a-z0-9]+', '', title.lower())[:10]}",
+                        "title": title[:64],
+                        "summary": summary[:220],
+                        "stage": "vapor",
+                        "confidence": round(conf, 2),
+                        "goal": goal[:320] if goal else None,
+                        "createdAt": int(time.time() * 1000),
+                        "updatedAt": int(time.time() * 1000),
+                    }
+                )
+
+    # Pillar 3: Living Thread & Curiosity Graph
+    for th in data.get("threads", []) or []:
+        if not isinstance(th, dict):
+            continue
+        conf = float(th.get("confidence", 0.0) or 0.0)
+        title = str(th.get("title", "")).strip()
+        summary = str(th.get("summary", "")).strip()
+        lifecycle = str(th.get("lifecycle", "spark")).strip().lower()
+        if lifecycle not in ("spark", "exploring", "active", "waiting_on_you", "dormant"):
+            lifecycle = "spark"
+        if conf >= 0.62 and title and summary:
+            sig = f"thread:{title}"
+            if not deduper.is_duplicate(sig, now):
+                deduper.mark(sig, now)
+                out.threads.append(
+                    {
+                        "title": title[:72],
+                        "summary": summary[:240],
+                        "lifecycle": lifecycle,
+                        "nextQuestion": str(th.get("nextQuestion", "")).strip()[:160] or None,
+                    }
+                )
+
     return out
 
 
@@ -405,6 +455,32 @@ class CollaborativeBrain:
     def format_briefing(self) -> str:
         ctx = self.os_context
         lines: list[str] = []
+        # Pillar 2: Spatial Deixis ("Look, Point & Talk") at top of context
+        sa = ctx.get("spatialAttention")
+        if isinstance(sa, dict):
+            sa_parts: list[str] = []
+            if sa.get("activePlateName"):
+                sa_parts.append(f"plate={sa['activePlateName']}")
+            if sa.get("hoveredNodeLabel"):
+                sa_parts.append(f"pointing_at={sa['hoveredNodeLabel']}")
+            if sa.get("selectedNodeLabel"):
+                sa_parts.append(f"selected={sa['selectedNodeLabel']}")
+            if sa.get("activePortalTitle"):
+                sa_parts.append(f"open_portal={sa['activePortalTitle']}")
+            if sa.get("g2SelectedNode"):
+                sa_parts.append(f"g2_focus={sa['g2SelectedNode']}")
+            center = sa.get("cameraCenterNodes") or []
+            if center:
+                sa_parts.append(
+                    "in_view="
+                    + ", ".join(
+                        f"{c.get('label')} [{c.get('status', 'idle')}]"
+                        for c in center[:3]
+                    )
+                )
+            if sa_parts:
+                lines.append("SPATIAL ATTENTION: " + " | ".join(sa_parts))
+
         nodes = ctx.get("nodes") or []
         if nodes:
             brief_nodes = [
@@ -467,17 +543,64 @@ class CollaborativeBrain:
             )
         if ctx.get("selectedNode"):
             lines.append(f"Selected: {ctx['selectedNode']}")
+        shards = ctx.get("ideaShards") or []
+        if shards:
+            lines.append(
+                "Idea Shards: "
+                + "; ".join(
+                    f"{s.get('title')} [{s.get('stage', 'vapor')}]"
+                    for s in shards[:6]
+                )
+            )
+        threads = ctx.get("threads") or []
+        if threads:
+            lines.append(
+                "Curiosity Threads: "
+                + "; ".join(
+                    f"{t.get('title')} [{t.get('lifecycle', 'spark')}]"
+                    for t in threads[:6]
+                )
+            )
+        plates = ctx.get("plates") or []
+        if plates:
+            lines.append(
+                "Holographic Plates: "
+                + ", ".join(str(p.get("name", "")) for p in plates[:8])
+            )
+        lens = ctx.get("cognitiveLens")
+        if lens and lens != "default":
+            lines.append(f"ACTIVE COGNITIVE LENS: {lens}")
+        hd = ctx.get("holodeck")
+        if isinstance(hd, dict) and hd.get("active"):
+            tls = hd.get("timelines") or []
+            tl_str = "; ".join(
+                f"{tl.get('name')} ({tl.get('kind')}, stress={tl.get('stressScore', 0)})"
+                for tl in tls[:3]
+            )
+            lines.append(f"HOLODECK SIMULATION ({hd.get('question', '')}): {tl_str}")
+        claims = ctx.get("epistemicClaims") or []
+        if claims:
+            contested = [c for c in claims if c.get("status") == "contested"]
+            unknowns = [c for c in claims if c.get("status") == "unknown"]
+            lines.append(
+                f"EPISTEMIC MAP: {len(claims)} claims, {len(contested)} contested friction arcs, {len(unknowns)} hollow unknowns"
+            )
+        cadence = ctx.get("pilotCadence")
+        if isinstance(cadence, str) and cadence.strip():
+            lines.append(f"PILOT CADENCE: {cadence.strip()}")
         if self.recent_events:
             ev_txt = "; ".join(
-                f"{e.get('kind')}: {e.get('summary')}" for e in self.recent_events[-4:]
+                f"{e.get('kind')}: {e.get('summary')}" for e in self.recent_events[-5:]
             )
-            lines.append(f"Recent events: {ev_txt}")
+            lines.append(
+                f"Peripheral updates (mention naturally at next breath if relevant): {ev_txt}"
+            )
         if self.pending_suggestions:
             sug = self.pending_suggestions[-1]
             lines.append(
                 f"Optional suggestion to mention naturally if relevant: {sug.get('title')} ({sug.get('rationale')})"
             )
-        return "\n".join(lines)[:1600]
+        return "\n".join(lines)[:2600]
 
     def _headers(self) -> dict[str, str]:
         h = {"Content-Type": "application/json"}
@@ -606,11 +729,14 @@ class CollaborativeBrain:
             "You are the background Implicit-Intent Observer for Observatory OS.\n"
             "Analyze the recent human-AI conversation and live workspace briefing to extract:\n"
             "1. Worthwhile long-term memories (preferences, ongoing interests, watches, facts).\n"
-            "2. Implicit collaborative actions (e.g. spinning up a live feed/tracker Biscuit could build, "
-            "investigating a topic, repairing a node) even if the user only mused casually.\n"
+            "2. Vapor `idea_shards` for casual brainstorming/musings (lightweight ideas that should float near Master Core for silent Pathfinder recon without interrupting the user).\n"
+            "3. Living `threads` (ongoing multi-day curiosity arcs with lifecycle `spark` or `exploring`).\n"
+            "4. Implicit collaborative actions only when confidence is very high.\n"
             "Never suggest deleting nodes or sending external webhooks implicitly.\n"
             "Reply with STRICT JSON only matching:\n"
             '{"memories":[{"key":"short_slug","value":"concise","category":"preference|watch|fact|finding","confidence":0.9}],'
+            '"idea_shards":[{"title":"Short shard","summary":"What the user mused about","goal":"Optional recon/build query","confidence":0.8}],'
+            '"threads":[{"title":"Short thread","summary":"Curiosity arc","lifecycle":"spark|exploring","nextQuestion":"Open question","confidence":0.8}],'
             '"implicit_actions":[{"kind":"build_pipeline|investigate|focus_node|poll_node|repair","title":"Short title","goal":"Concrete directive for Biscuit","confidence":0.85,"autonomy":"execute_quietly|propose_naturally","rationale":"Why this helps"}]}\n'
             "Return empty arrays if nothing genuinely worthwhile emerged."
         )
@@ -618,7 +744,6 @@ class CollaborativeBrain:
             "model": self.model,
             "stream": False,
             "temperature": 0.2,
-            "max_tokens": 500,
             "messages": [
                 {"role": "system", "content": system},
                 {
@@ -705,9 +830,25 @@ class CollaborativeBrain:
             if "task" in q or (tokens and any(t in text for t in tokens)):
                 hits.append(f"[TASK:{tk.get('status','')}] {tk.get('title','')}")
 
+        # 6. Idea Shards (Vapor / Liquid)
+        for sh in self.os_context.get("ideaShards") or []:
+            text = f"{sh.get('title','')} {sh.get('summary','')} {sh.get('stage','')}".lower()
+            if "shard" in q or "idea" in q or (tokens and any(t in text for t in tokens)):
+                hits.append(
+                    f"[SHARD:{sh.get('stage','vapor')}] {sh.get('title','')}: {sh.get('summary','')}"
+                )
+
+        # 7. Living Curiosity Threads
+        for th in self.os_context.get("threads") or []:
+            text = f"{th.get('title','')} {th.get('summary','')} {th.get('lifecycle','')}".lower()
+            if "thread" in q or "earlier" in q or "monday" in q or (tokens and any(t in text for t in tokens)):
+                hits.append(
+                    f"[THREAD:{th.get('lifecycle','spark')}] {th.get('title','')}: {th.get('summary','')}"
+                )
+
         if not hits:
             return ""
-        return "\n".join(hits[:10])
+        return "\n".join(hits[:12])
 
 
 class SpokenBriefingSession:

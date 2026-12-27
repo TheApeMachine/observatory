@@ -93,7 +93,9 @@ async function defaultVisionCall({ llmConfig, messages }) {
 		body: JSON.stringify({
 			model: llmConfig.model,
 			temperature: 0.1,
-			max_tokens: 450,
+			...(typeof llmConfig.maxTokens === "number" && llmConfig.maxTokens > 0
+				? { max_tokens: llmConfig.maxTokens }
+				: {}),
 			messages,
 		}),
 	});

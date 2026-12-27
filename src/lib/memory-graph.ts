@@ -1,4 +1,8 @@
-import type { OsMemoryEntry } from "./graph-ir";
+import type {
+	CuriosityThread,
+	OsMemoryEntry,
+	ThreadLifecycle,
+} from "./graph-ir";
 
 /**
  * Hybrid Semantic + Graph Memory Engine (Pillar 3).
@@ -195,4 +199,79 @@ export function inferMemoryTags(entry: Pick<OsMemoryEntry, "key" | "value" | "ca
 			.slice(0, 3)
 			.map(([t]) => t),
 	].filter((v, i, arr) => arr.indexOf(v) === i);
+}
+
+/** Match live Curiosity Threads against a spoken or typed query for cross-day recall. */
+export function matchCuriosityThreads(
+	threads: CuriosityThread[],
+	query: string,
+	limit = 4,
+): Array<{ thread: CuriosityThread; score: number }> {
+	if (threads.length === 0 || !query.trim()) return [];
+	const qToks = new Set(tokenizeMemoryText(query));
+	if (qToks.size === 0) return [];
+	const scored = threads.map((th) => {
+		const tToks = new Set(
+			tokenizeMemoryText(`${th.title} ${th.summary} ${th.tags.join(" ")} ${th.nextQuestion ?? ""}`),
+		);
+		let inter = 0;
+		for (const tok of qToks) {
+			if (tToks.has(tok)) inter++;
+		}
+		const union = qToks.size + tToks.size - inter;
+		let score = union > 0 ? inter / union : 0;
+		if (th.lifecycle === "active" || th.lifecycle === "waiting_on_you") score += 0.08;
+		return { thread: th, score: Math.min(1, score) };
+	});
+	return scored
+		.filter((s) => s.score >= 0.14)
+		.sort((a, b) => b.score - a.score)
+		.slice(0, limit);
+}
+
+/** Pick the highest-priority open Curiosity Thread for Idle Mind / Dream Mode to advance. */
+export function pickPriorityThreadForIdle(
+	threads: CuriosityThread[],
+): CuriosityThread | null {
+	const candidates = threads.filter(
+		(t) => t.lifecycle === "spark" || t.lifecycle === "exploring" || t.lifecycle === "active",
+	);
+	if (candidates.length === 0) return null;
+	const rank: Record<ThreadLifecycle, number> = {
+		exploring: 3,
+		spark: 2,
+		active: 1,
+		waiting_on_you: 0,
+		dormant: 0,
+	};
+	return [...candidates].sort((a, b) => {
+		const dr = rank[b.lifecycle] - rank[a.lifecycle];
+		if (dr !== 0) return dr;
+		return b.lastTouchedAt - a.lastTouchedAt;
+	})[0] ?? null;
+}
+
+export function createCuriosityThread(input: {
+	title: string;
+	summary: string;
+	lifecycle?: ThreadLifecycle;
+	tags?: string[];
+	memoryIds?: string[];
+	shardIds?: string[];
+	nextQuestion?: string;
+}): CuriosityThread {
+	const now = Date.now();
+	const inferred = tokenizeMemoryText(`${input.title} ${input.summary}`).slice(0, 4);
+	return {
+		id: `thread-${now}-${Math.random().toString(36).slice(2, 6)}`,
+		title: input.title.trim().slice(0, 80),
+		summary: input.summary.trim().slice(0, 280),
+		lifecycle: input.lifecycle ?? "spark",
+		tags: Array.from(new Set([...(input.tags ?? []), ...inferred])).slice(0, 6),
+		memoryIds: input.memoryIds ?? [],
+		shardIds: input.shardIds ?? [],
+		nextQuestion: input.nextQuestion,
+		createdAt: now,
+		lastTouchedAt: now,
+	};
 }

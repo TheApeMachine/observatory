@@ -12,6 +12,15 @@ import {
 	resolveContainedPath,
 	runCommandBounded,
 } from "./guard.mjs";
+import {
+	autoCompactMessages,
+	hashToolArgs,
+	isContextOverflowError,
+	probeContextWindow,
+	pruneStructuralPayloads,
+	shrinkContextWindow,
+	StallTracker,
+} from "./context-manager.mjs";
 
 const SKIP_DIRS = new Set([
 	"node_modules",
@@ -25,8 +34,8 @@ const SKIP_DIRS = new Set([
 	".tanstack",
 ]);
 
-const MAX_TURNS = 24;
-const MAX_VERIFY_CYCLES = 3;
+const DEFAULT_MAX_TOTAL_TURNS = 80;
+const MAX_VERIFY_CYCLES = 4;
 
 export function stripThinkBlocks(text) {
 	if (typeof text !== "string") return "";
@@ -281,26 +290,11 @@ export function parseFallbackToolCalls(content) {
 }
 
 /**
- * Keep the most recent 6 tool turns verbatim; compact older large fs_read /
- * exec_cmd outputs to short summaries to keep local 35B-A3B fast.
+ * Tier A structural payload pruning: keeps recent 6 turns verbatim and
+ * compacts both older tool outputs and older fs_write/fs_edit tool_call args.
  */
-function compactMessages(messages) {
-	const toolIndices = [];
-	for (let i = 0; i < messages.length; i++) {
-		if (messages[i].role === "tool") toolIndices.push(i);
-	}
-	if (toolIndices.length <= 6) return messages;
-	const cutoff = toolIndices[toolIndices.length - 6];
-	return messages.map((m, idx) => {
-		if (idx < cutoff && m.role === "tool" && typeof m.content === "string" && m.content.length > 420) {
-			const firstLine = m.content.split("\n")[0]?.slice(0, 120) ?? "";
-			return {
-				...m,
-				content: `[Compacted ${m.content.length} chars from ${m.name ?? "tool"}: ${firstLine}…]`,
-			};
-		}
-		return m;
-	});
+export function compactMessages(messages) {
+	return pruneStructuralPayloads(messages, { keepRecentTurns: 6 });
 }
 
 function listTree(rootDir, relDir = ".", maxDepth = 3) {
@@ -464,6 +458,7 @@ export async function runCodingTool({
 			cwd: rootDir,
 			timeoutMs: Number(args.timeoutMs ?? 45_000),
 			signal,
+			sandbox: true,
 		});
 		const combined = [
 			`exitCode=${res.exitCode}${res.timedOut ? " (TIMED OUT)" : ""}`,
@@ -485,32 +480,79 @@ export async function runCodingTool({
 	return { ok: false, output: `Unknown tool: ${toolName}` };
 }
 
-async function defaultCallLlm({ llmConfig, messages, signal }) {
+async function defaultCallLlm({ llmConfig, messages, signal, omitTools = false }) {
 	const url = normalizeChatUrl(llmConfig.baseUrl);
 	if (!url || !llmConfig.model) {
 		throw new Error("No LLM configured for coding-sidecar (set primaryLlmNode or OBSERVATORY_LLM_BASE_URL/MODEL).");
 	}
 	const headers = { "Content-Type": "application/json" };
 	if (llmConfig.apiKey) headers.Authorization = `Bearer ${llmConfig.apiKey}`;
+	const reqPayload = {
+		model: llmConfig.model,
+		temperature: 0.2,
+		...(typeof llmConfig.maxTokens === "number" && llmConfig.maxTokens > 0
+			? { max_tokens: llmConfig.maxTokens }
+			: {}),
+		...(omitTools
+			? {}
+			: {
+					tools: CODING_TOOLS,
+					tool_choice: "auto",
+				}),
+		messages,
+	};
 	const resp = await fetch(url, {
 		method: "POST",
 		headers,
 		signal,
-		body: JSON.stringify({
-			model: llmConfig.model,
-			temperature: 0.2,
-			max_tokens: 2048,
-			tools: CODING_TOOLS,
-			tool_choice: "auto",
-			messages,
-		}),
+		body: JSON.stringify(reqPayload),
 	});
 	if (!resp.ok) {
 		const errText = await resp.text().catch(() => "");
 		throw new Error(`LLM HTTP ${resp.status}: ${errText.slice(0, 240)}`);
 	}
 	const body = await resp.json();
-	return body?.choices?.[0]?.message ?? { role: "assistant", content: "" };
+	const choice = body?.choices?.[0] ?? {};
+	return {
+		message: choice.message ?? { role: "assistant", content: "" },
+		finishReason: choice.finish_reason ?? choice.finishReason ?? "stop",
+		usage: body?.usage ?? null,
+	};
+}
+
+/**
+ * Normalizes both production `defaultCallLlm` responses (`{ message, finishReason, usage }`)
+ * and unit-test `chatFn` mocks that return a raw `{ role, content, tool_calls }` message.
+ */
+export function normalizeLlmTurnResponse(raw) {
+	if (!raw || typeof raw !== "object") {
+		return {
+			message: { role: "assistant", content: "" },
+			finishReason: "stop",
+			usage: null,
+		};
+	}
+	if (raw.message && typeof raw.message === "object") {
+		return {
+			message: raw.message,
+			finishReason:
+				raw.finishReason ?? raw.finish_reason ?? raw.message.finish_reason ?? "stop",
+			usage: raw.usage ?? null,
+		};
+	}
+	if (Array.isArray(raw.choices) && raw.choices[0]) {
+		const ch = raw.choices[0];
+		return {
+			message: ch.message ?? { role: "assistant", content: "" },
+			finishReason: ch.finish_reason ?? ch.finishReason ?? "stop",
+			usage: raw.usage ?? null,
+		};
+	}
+	return {
+		message: raw,
+		finishReason: raw.finishReason ?? raw.finish_reason ?? "stop",
+		usage: raw.usage ?? null,
+	};
 }
 
 export async function runCodingAgentLoop({
@@ -519,15 +561,41 @@ export async function runCodingAgentLoop({
 	llmConfig,
 	signal,
 	chatFn,
+	summaryChatFn,
 	onVerify,
 	onStep,
 	onLog,
 }) {
 	const callLlm = chatFn ?? defaultCallLlm;
+	const callSummaryLlm =
+		summaryChatFn ??
+		(chatFn
+			? null
+			: (opts) => defaultCallLlm({ ...opts, omitTools: true }));
 	const touchedFiles = new Set();
 	let verifyCycles = 0;
+	let compactionsCount = 0;
+	let lastPromptTokens = 0;
 
-	const messages = [
+	const maxTotalTurns = Math.max(
+		4,
+		Number(
+			mission?.maxTurns ??
+				process.env.OBSERVATORY_CODING_MAX_TURNS ??
+				DEFAULT_MAX_TOTAL_TURNS,
+		) || DEFAULT_MAX_TOTAL_TURNS,
+	);
+
+	const stallTracker = new StallTracker({
+		nudgeAfterFailures: mission?.stallNudgeFailures ?? 3,
+		terminateAfterNoProgressTurns: mission?.stallTerminateTurns ?? 6,
+	});
+
+	let contextWindow = await probeContextWindow(llmConfig, {
+		skipNetwork: Boolean(chatFn && !llmConfig?.contextWindow),
+	});
+
+	let messages = [
 		{ role: "system", content: buildSystemPrompt(mission) },
 		{
 			role: "user",
@@ -540,17 +608,84 @@ export async function runCodingAgentLoop({
 		},
 	];
 
-	for (let turn = 1; turn <= MAX_TURNS; turn++) {
+	for (let turn = 1; turn <= maxTotalTurns; turn++) {
 		if (signal?.aborted) {
-			return { ok: false, cancelled: true, summary: "Mission cancelled", files: [...touchedFiles] };
+			return {
+				ok: false,
+				cancelled: true,
+				summary: "Mission cancelled",
+				files: [...touchedFiles],
+			};
 		}
-		onStep?.({ turn, label: `Turn ${turn}/${MAX_TURNS}` });
-		const msg = await callLlm({
+		onStep?.({ turn, label: `Turn ${turn}/${maxTotalTurns}` });
+
+		// Tier A + B + C: Prune old payloads every turn, and auto-compact with git re-anchor at >=78% window
+		const compactedRes = await autoCompactMessages({
+			messages,
+			rootDir,
 			llmConfig,
-			messages: compactMessages(messages),
+			callSummaryLlm,
+			touchedFiles: [...touchedFiles],
+			lastPromptTokens,
+			contextWindow,
 			signal,
-			turn,
+			onLog,
 		});
+		messages = compactedRes.messages;
+		if (compactedRes.compacted) {
+			compactionsCount++;
+			lastPromptTokens = 0;
+		}
+
+		let turnResp;
+		let overflowRetries = 0;
+		while (true) {
+			try {
+				const raw = await callLlm({
+					llmConfig,
+					messages,
+					signal,
+					turn,
+				});
+				turnResp = normalizeLlmTurnResponse(raw);
+				break;
+			} catch (err) {
+				if (isContextOverflowError(err) && overflowRetries < 2) {
+					overflowRetries++;
+					contextWindow = shrinkContextWindow(llmConfig, 0.8);
+					onLog?.(
+						`HTTP 400 context overflow on turn ${turn} — shrunk contextWindow to ${contextWindow} and forcing compaction (retry ${overflowRetries}/2)`,
+					);
+					const forced = await autoCompactMessages({
+						messages,
+						rootDir,
+						llmConfig,
+						callSummaryLlm,
+						touchedFiles: [...touchedFiles],
+						lastPromptTokens,
+						contextWindow,
+						signal,
+						force: true,
+						keepTailTurns: Math.max(2, 4 - overflowRetries),
+						onLog,
+					});
+					messages = forced.messages;
+					compactionsCount++;
+					lastPromptTokens = 0;
+					continue;
+				}
+				throw err;
+			}
+		}
+
+		const msg = turnResp.message;
+		const finishReason = String(turnResp.finishReason ?? "stop").toLowerCase();
+		const promptTok = Number(
+			turnResp.usage?.prompt_tokens ?? turnResp.usage?.input_tokens ?? 0,
+		);
+		if (Number.isFinite(promptTok) && promptTok > 0) {
+			lastPromptTokens = promptTok;
+		}
 
 		const content = typeof msg.content === "string" ? msg.content : "";
 		let toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
@@ -567,17 +702,50 @@ export async function runCodingAgentLoop({
 		});
 
 		if (toolCalls.length === 0) {
+			if (finishReason === "length" || finishReason === "max_tokens") {
+				onLog?.(
+					`Turn ${turn} hit finish_reason=length without completed tool call; requesting continuation.`,
+				);
+				messages.push({
+					role: "user",
+					content:
+						"Your previous output was truncated (finish_reason=length) before a complete tool call was emitted. Continue directly by invoking the needed coding tool (`fs_edit` or smaller `fs_write` chunks) without repeating long reasoning.",
+				});
+				continue;
+			}
 			messages.push({
 				role: "user",
 				content:
 					"Use the coding tools to make your changes, then call verify_and_finish(summary, ...).",
 			});
+			const stallNoTool = stallTracker.recordTurn({
+				toolRecords: [],
+				madeProgress: false,
+			});
+			if (stallNoTool.action === "terminate") {
+				return {
+					ok: false,
+					stalled: true,
+					summary: stallNoTool.reason,
+					files: [...touchedFiles],
+					compactions: compactionsCount,
+				};
+			}
 			continue;
 		}
 
+		const turnToolRecords = [];
+		let madeProgressThisTurn = false;
+		const filesBeforeTurn = touchedFiles.size;
+
 		for (const tc of toolCalls) {
 			if (signal?.aborted) {
-				return { ok: false, cancelled: true, summary: "Mission cancelled", files: [...touchedFiles] };
+				return {
+					ok: false,
+					cancelled: true,
+					summary: "Mission cancelled",
+					files: [...touchedFiles],
+				};
 			}
 			const toolName = tc.function?.name;
 			let args = {};
@@ -587,18 +755,32 @@ export async function runCodingAgentLoop({
 						? JSON.parse(tc.function.arguments || "{}")
 						: (tc.function?.arguments ?? {});
 			} catch (err) {
+				const truncHint =
+					finishReason === "length" || finishReason === "max_tokens"
+						? " Tool arguments were truncated at output token limit (finish_reason=length). Prefer surgical `fs_edit` replacements or write files in smaller modular chunks."
+						: "";
+				const errMsg = `Invalid JSON arguments: ${err.message}.${truncHint}`;
 				messages.push({
 					role: "tool",
 					tool_call_id: tc.id,
 					name: toolName,
-					content: `Invalid JSON arguments: ${err.message}`,
+					content: errMsg,
+				});
+				turnToolRecords.push({
+					toolName: toolName || "unknown",
+					argsHash: hashToolArgs(toolName || "unknown", String(tc.function?.arguments ?? "").slice(0, 120)),
+					ok: false,
+					output: errMsg,
 				});
 				continue;
 			}
 
 			if (toolName === "verify_and_finish") {
 				verifyCycles++;
-				onLog?.(`VERIFY cycle ${verifyCycles}/${MAX_VERIFY_CYCLES}: ${args.summary ?? ""}`);
+				madeProgressThisTurn = true;
+				onLog?.(
+					`VERIFY cycle ${verifyCycles}/${MAX_VERIFY_CYCLES}: ${args.summary ?? ""}`,
+				);
 				const vRes = await onVerify({
 					args,
 					files: [...touchedFiles],
@@ -610,6 +792,7 @@ export async function runCodingAgentLoop({
 						summary: String(args.summary || "Completed"),
 						files: [...touchedFiles],
 						verify: vRes,
+						compactions: compactionsCount,
 					};
 				}
 				if (vRes.terminal) {
@@ -618,6 +801,7 @@ export async function runCodingAgentLoop({
 						summary: vRes.error || "Verification stopped",
 						files: [...touchedFiles],
 						verify: vRes,
+						compactions: compactionsCount,
 					};
 				}
 				if (verifyCycles >= MAX_VERIFY_CYCLES) {
@@ -626,6 +810,7 @@ export async function runCodingAgentLoop({
 						summary: `Verification failed after ${MAX_VERIFY_CYCLES} cycles: ${vRes.error}`,
 						files: [...touchedFiles],
 						verify: vRes,
+						compactions: compactionsCount,
 					};
 				}
 				messages.push({
@@ -646,12 +831,39 @@ export async function runCodingAgentLoop({
 					tier: mission.tier,
 					signal,
 					onLog,
-					onFileTouch: (rel) => touchedFiles.add(rel),
+					onFileTouch: (rel) => {
+						touchedFiles.add(rel);
+						madeProgressThisTurn = true;
+					},
 				});
 			} catch (err) {
-				toolRes = { ok: false, output: err instanceof Error ? err.message : String(err) };
+				toolRes = {
+					ok: false,
+					output: err instanceof Error ? err.message : String(err),
+				};
 				onLog?.(`BLOCKED/ERR ${toolName}: ${toolRes.output}`);
 			}
+			if (
+				toolRes.ok &&
+				(toolName === "fs_write" ||
+					toolName === "fs_edit" ||
+					(toolName === "exec_cmd" && turn <= 4) ||
+					(toolName === "fs_read" && turn <= 3) ||
+					(toolName === "fs_list" && turn <= 2) ||
+					(toolName === "fs_search" && turn <= 3))
+			) {
+				madeProgressThisTurn = true;
+			}
+			if (touchedFiles.size > filesBeforeTurn) {
+				madeProgressThisTurn = true;
+			}
+			turnToolRecords.push({
+				toolName,
+				args,
+				argsHash: hashToolArgs(toolName, args),
+				ok: toolRes.ok,
+				output: toolRes.output,
+			});
 			messages.push({
 				role: "tool",
 				tool_call_id: tc.id,
@@ -659,11 +871,33 @@ export async function runCodingAgentLoop({
 				content: toolRes.output,
 			});
 		}
+
+		const stallVerdict = stallTracker.recordTurn({
+			toolRecords: turnToolRecords,
+			madeProgress: madeProgressThisTurn,
+		});
+		if (stallVerdict.action === "nudge") {
+			onLog?.(`STALL NUDGE: ${stallVerdict.reason}`);
+			messages.push({
+				role: "user",
+				content: `[SUPERVISOR STRATEGY NUDGE] ${stallVerdict.reason}`,
+			});
+		} else if (stallVerdict.action === "terminate") {
+			onLog?.(`STALL TERMINATED: ${stallVerdict.reason}`);
+			return {
+				ok: false,
+				stalled: true,
+				summary: stallVerdict.reason,
+				files: [...touchedFiles],
+				compactions: compactionsCount,
+			};
+		}
 	}
 
 	return {
 		ok: false,
-		summary: `Reached max turns (${MAX_TURNS}) without passing verification.`,
+		summary: `Reached max turns (${maxTotalTurns}) without passing verification.`,
 		files: [...touchedFiles],
+		compactions: compactionsCount,
 	};
 }
