@@ -3,11 +3,11 @@
  *
  * Strictly zero macOS `say` / `window.speechSynthesis` fallback.
  * All spoken sub-agent & autonomous alert audio routes through `alertGain`
- * (fed by local Kokoro-82M `mlx-audio` via `POST http://127.0.0.1:8765/tts`
+ * (fed by local Kyutai Pocket TTS via `POST http://127.0.0.1:8765/tts`
  * or an explicitly configured neural TTS endpoint), while Master OS
- * `duplex_cascade` (Qwen3-TTS / Kokoro) streaming audio routes through a
- * dedicated `pcm-24k-playback-processor` AudioWorklet ring buffer into
- * `duplexGain` for silky-smooth, zero-chop playback.
+ * Pipecat full-duplex streaming audio routes through a dedicated
+ * `pcm-24k-playback-processor` AudioWorklet ring buffer into `duplexGain`
+ * for silky-smooth, zero-chop playback.
  *
  * Both buses feed real-time multi-band FFT analysers driving the Floating
  * Master OS Head's 52 ARKit blendshapes.
@@ -17,36 +17,88 @@ import { toSpokenText } from "./graph-ir";
 
 export const DEFAULT_LOCAL_TTS_URL = "http://127.0.0.1:8765/tts";
 
-/** Distinct Kokoro-82M presets per sub-agent/role (distinct from Master OS voice). */
-export const KOKORO_ROLE_PRESETS: Record<string, string> = {
-	biscuit: "am_adam", // Graph Builder — warm energetic male engineer
-	"graph-builder": "am_adam",
-	architect: "am_adam",
-	warden: "bm_george", // Policy Guard — authoritative British guard
-	"warden-guard": "bm_george",
-	alert: "bf_emma", // Critical / autonomous alerts — crisp British announcer
-	critical: "bf_emma",
-	seismic: "bf_emma",
-	"audio-output": "bf_emma",
-	vesper: "af_sky",
-	pathfinder: "af_sky",
-	sparky: "am_michael",
-	zeta: "am_michael",
-	kestrel: "am_michael",
-	paladin: "am_michael",
-	subagent: "af_sky",
-	os: "af_heart",
-	default: "af_heart",
+/** All 15 English voices supported by Kyutai Pocket TTS (local CPU). */
+export const POCKET_VOICES = [
+	"alba",
+	"anna",
+	"azelma",
+	"charles",
+	"eponine",
+	"eve",
+	"fantine",
+	"george",
+	"jane",
+	"javert",
+	"marius",
+	"mary",
+	"michael",
+	"paul",
+	"vera",
+] as const;
+
+export type PocketVoice = (typeof POCKET_VOICES)[number];
+
+/** Distinct Kyutai Pocket TTS presets per Observatory agent/role. */
+export const POCKET_ROLE_PRESETS: Record<string, PocketVoice> = {
+	biscuit: "charles",
+	"graph-builder": "charles",
+	architect: "charles",
+	warden: "george",
+	"warden-guard": "george",
+	alert: "eve",
+	critical: "eve",
+	seismic: "eve",
+	"audio-output": "eve",
+	vesper: "jane",
+	pathfinder: "jane",
+	sparky: "michael",
+	zeta: "michael",
+	kestrel: "michael",
+	paladin: "michael",
+	subagent: "jane",
+	os: "alba",
+	default: "alba",
 };
 
-export function resolveKokoroVoice(role?: string, explicitVoice?: string): string {
-	if (explicitVoice?.trim()) return explicitVoice.trim();
+const LEGACY_KOKORO_TO_POCKET: Record<string, PocketVoice> = {
+	af_heart: "alba",
+	am_adam: "charles",
+	bm_george: "george",
+	bf_emma: "eve",
+	af_sky: "jane",
+	am_michael: "michael",
+};
+
+/** Backwards-compatible alias pointing to Pocket TTS role presets. */
+export const KOKORO_ROLE_PRESETS: Record<string, string> = POCKET_ROLE_PRESETS;
+
+export function resolvePocketVoice(
+	role?: string,
+	explicitVoice?: string,
+): PocketVoice {
+	const raw = (explicitVoice ?? "").trim().toLowerCase();
+	if (raw) {
+		if ((POCKET_VOICES as readonly string[]).includes(raw)) {
+			return raw as PocketVoice;
+		}
+		if (LEGACY_KOKORO_TO_POCKET[raw]) {
+			return LEGACY_KOKORO_TO_POCKET[raw];
+		}
+	}
 	const key = (role ?? "").trim().toLowerCase();
-	if (key && KOKORO_ROLE_PRESETS[key]) return KOKORO_ROLE_PRESETS[key];
-	for (const [k, v] of Object.entries(KOKORO_ROLE_PRESETS)) {
+	if (key && POCKET_ROLE_PRESETS[key]) return POCKET_ROLE_PRESETS[key];
+	for (const [k, v] of Object.entries(POCKET_ROLE_PRESETS)) {
 		if (key.includes(k)) return v;
 	}
-	return KOKORO_ROLE_PRESETS.default;
+	return POCKET_ROLE_PRESETS.default;
+}
+
+/** Backwards-compatible alias delegating to `resolvePocketVoice`. */
+export function resolveKokoroVoice(
+	role?: string,
+	explicitVoice?: string,
+): string {
+	return resolvePocketVoice(role, explicitVoice);
 }
 
 export interface LipSyncMetrics {
@@ -393,10 +445,10 @@ export class ObservatoryAudioMixer {
 			}
 		}
 
-		// 2. Local Kokoro-82M (mlx-audio) sidecar POST /tts
+		// 2. Local Kyutai Pocket TTS sidecar POST /tts
 		if (!playedNeural && spoken && ctx && this.alertGain) {
 			const ttsUrl = (opts.ttsUrl ?? DEFAULT_LOCAL_TTS_URL).trim();
-			const voice = resolveKokoroVoice(opts.role, opts.voice);
+			const voice = resolvePocketVoice(opts.role, opts.voice);
 			const ctrl = new AbortController();
 			const timer = window.setTimeout(() => ctrl.abort(), 25_000);
 			try {

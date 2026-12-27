@@ -1,5 +1,5 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { KOKORO_ROLE_PRESETS } from "../../lib/audio-mixer";
+import { POCKET_VOICES } from "../../lib/audio-mixer";
 import type {
 	CodingMissionSummary,
 	GitRollbackPoint,
@@ -57,6 +57,7 @@ interface OsTaskDeckProps {
 	) => void;
 	onDeleteMemory: (id: string) => void;
 	onUpdateVoiceSettings: (patch: Partial<VoiceSettings>) => void;
+	onPreviewVoice?: (voice: string) => void;
 	onToggleSfx: () => void;
 	onExportWorkspace: () => void;
 	onImportWorkspace: (rawJson: string) => void;
@@ -106,7 +107,7 @@ export const OsTaskDeck = (props: OsTaskDeckProps) => {
 	const [memVal, setMemVal] = createSignal("");
 	const [memCat, setMemCat] =
 		createSignal<OsMemoryEntry["category"]>("preference");
-	const kokoroPresets = Array.from(new Set(Object.values(KOKORO_ROLE_PRESETS)));
+	const pocketVoices = [...POCKET_VOICES];
 	let fileInputEl: HTMLInputElement | undefined;
 	let blueprintInputEl: HTMLInputElement | undefined;
 
@@ -756,22 +757,74 @@ export const OsTaskDeck = (props: OsTaskDeckProps) => {
 
 						<div class="os-voice-grid">
 							<label class="spatial-field">
-								<span>Kokoro Voice Preset</span>
-								<select
-									class="spatial-select"
-									value={props.voiceSettings.voiceName ?? ""}
-									onChange={(e) =>
-										props.onUpdateVoiceSettings({
-											voiceName: e.currentTarget.value || undefined,
-										})
-									}
-								>
-									<option value="">Auto Per-Agent Preset</option>
-									<For each={kokoroPresets}>
-										{(v) => <option value={v}>{v}</option>}
-									</For>
-								</select>
+								<span>Kyutai Pocket TTS Voice (15 Local CPU Voices)</span>
+								<div class="choice-row">
+									<select
+										class="spatial-select"
+										value={props.voiceSettings.voiceName ?? ""}
+										onChange={(e) =>
+											props.onUpdateVoiceSettings({
+												voiceName: e.currentTarget.value || undefined,
+											})
+										}
+									>
+										<option value="">Auto Per-Agent (Master: Alba)</option>
+										<For each={pocketVoices}>
+											{(v) => (
+												<option value={v}>
+													{v.charAt(0).toUpperCase() + v.slice(1)}
+												</option>
+											)}
+										</For>
+									</select>
+									<Control.Button
+										variant="ghost"
+										onClick={() =>
+											props.onPreviewVoice?.(
+												props.voiceSettings.voiceName || "alba",
+											)
+										}
+										title="Play a short voice preview from local Kyutai Pocket TTS"
+									>
+										🔊 Preview
+									</Control.Button>
+								</div>
 							</label>
+
+							<div class="spatial-field">
+								<span>Pipecat Full-Duplex Controls</span>
+								<div class="choice-row">
+									<Control.Button
+										variant="ghost"
+										pressed={props.voiceSettings.voiceToolsEnabled !== false}
+										onClick={() =>
+											props.onUpdateVoiceSettings({
+												voiceToolsEnabled:
+													props.voiceSettings.voiceToolsEnabled === false,
+											})
+										}
+										title="Allow native OpenAI tool calling during live voice sessions"
+									>
+										{props.voiceSettings.voiceToolsEnabled !== false
+											? "🛠 Voice Tools: ON"
+											: "🛠 Voice Tools: OFF"}
+									</Control.Button>
+									<Control.Button
+										variant="ghost"
+										pressed={props.voiceSettings.voiceThinking === true}
+										onClick={() =>
+											props.onUpdateVoiceSettings({
+												voiceThinking: !props.voiceSettings.voiceThinking,
+											})
+										}
+										title="Allow reasoning models to think silently before speaking"
+									>
+										{props.voiceSettings.voiceThinking
+											? "💭 Thinking: ON"
+											: "💭 Thinking: OFF"}
+									</Control.Button>
+								</div>
+							</div>
 
 							<div class="spatial-field">
 								<span>Speech Rate</span>

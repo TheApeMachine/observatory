@@ -201,8 +201,8 @@ export const CommandBar = (props: CommandBarProps) => {
 								: "Stream Even G2 glasses mic → local collaborative voice (hotkey: V)"
 							: props.sidecarMode === "duplex_cascade"
 								? props.listening
-									? "Collaborative voice (Parakeet v3 + Smart Turn + Qwen3-TTS) active — click to stop (hotkey: V)"
-									: "Start collaborative voice conversation via local MLX cascade (hotkey: V)"
+									? "Pipecat full-duplex voice (faster-whisper + Pocket TTS + tools) active — click to stop (hotkey: V)"
+									: "Start Pipecat full-duplex voice conversation with native tool calling (hotkey: V)"
 								: props.voiceSupported
 									? props.listening
 										? "Listening… click to stop (hotkey: V)"
@@ -260,7 +260,7 @@ export const CommandBar = (props: CommandBarProps) => {
 							onClick={() => props.onToggleVoiceReply()}
 							title={
 								props.voiceReplyEnabled
-									? "Voice Reply ON — OS & Kokoro sub-agents speak aloud"
+									? "Voice Reply ON — Master OS & Pocket TTS sub-agents speak aloud"
 									: "Voice Reply Muted — click to enable spoken responses"
 							}
 							aria-label="Toggle spoken voice replies"

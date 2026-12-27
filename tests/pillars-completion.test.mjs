@@ -56,10 +56,11 @@ test("Frontend Integration: zero void-silenced stubs & full G2/TimeMachine/Memor
 
 test("Voice Sidecar: start_briefing never passes string to ASR and uses top-level os_action", () => {
 	const srv = fs.readFileSync("voice-sidecar/server.py", "utf8");
+	const pipe = fs.readFileSync("voice-sidecar/pipeline.py", "utf8");
 	assert.ok(srv.includes("async def start_text_turn"), "start_text_turn helper exists");
 	assert.ok(srv.includes('await self.start_text_turn(prompt, source="briefing")'), "briefing uses start_text_turn");
 	assert.ok(!srv.includes('_process_user_utterance(prompt, source="system")'), "buggy string-to-ASR call removed");
-	assert.ok(srv.includes('"type": "turn_metrics"'), "voice cascade turn_metrics emitted");
+	assert.ok(pipe.includes('"type": "turn_metrics"'), "voice cascade turn_metrics emitted");
 
 	const br = fs.readFileSync("voice-sidecar/brain.py", "utf8");
 	assert.ok(br.includes("grounding = self.query_os_context(user_text)"), "stream_reply injects live grounding");

@@ -619,6 +619,9 @@ export interface DelegationBeamEvent {
 export interface VoiceSettings {
 	voiceName?: string;
 	rate: number;
+	voiceThinking?: boolean;
+	voiceToolsEnabled?: boolean;
+	thinkingBudget?: number;
 	ttsEndpoint?: string;
 	ttsModel?: string;
 	ttsVoice?: string;

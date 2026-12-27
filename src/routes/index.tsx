@@ -71,6 +71,7 @@ import { selectNextQueuedTasks } from "../lib/task-scheduler";
 import {
 	analyzeVisionImageFn,
 	computeEmbeddingFn,
+	executeHttpSourceNode,
 } from "../server/runtime-bridge";
 import { protocols, sharedProtocols } from "../lib/mockup-catalog";
 import {
@@ -1091,6 +1092,13 @@ function ObservatoryHome() {
 	createEffect(() => {
 		const src = micSource() === "glasses" ? "glasses" : "mac";
 		void voiceBridge.setInputSource(src);
+	});
+
+	createEffect(() => {
+		const vs = voiceSettings();
+		voiceBridge.setVoice(vs.voiceName);
+		voiceBridge.setToolsEnabled(vs.voiceToolsEnabled !== false);
+		voiceBridge.setThinking(vs.voiceThinking === true, vs.thinkingBudget ?? 512);
 	});
 
 	createEffect(() => {
@@ -2812,12 +2820,171 @@ function ObservatoryHome() {
 		};
 
 		setVoiceSupported(isVoiceInputSupported());
+		voiceBridge.setToolExecutor(async (name, args) => {
+			if (name === "os_inspect_workspace") {
+				const focus = String(args.focus ?? "all").toLowerCase();
+				const parts: string[] = [];
+				if (focus === "all" || focus === "nodes") {
+					const list = nodes().slice(0, 14).map((n) => `${n.label} (${n.runtimeState.status})`);
+					parts.push(`Nodes (${nodes().length}): ${list.join(", ") || "none"}`);
+				}
+				if (focus === "all" || focus === "incidents") {
+					const open = incidents().filter((i) => i.status !== "resolved" && i.status !== "suppressed");
+					parts.push(`Open incidents (${open.length}): ${open.slice(0, 5).map((i) => `${i.title}: ${i.message}`).join("; ") || "none"}`);
+				}
+				if (focus === "all" || focus === "tasks") {
+					const active = tasks().filter((t) => t.status === "running" || t.status === "queued");
+					parts.push(`Active tasks (${active.length}): ${active.slice(0, 5).map((t) => `${t.title} [${t.status}]`).join("; ") || "none"}`);
+				}
+				if (focus === "all" || focus === "intel") {
+					parts.push(`Latest intel: ${intelFeed().slice(0, 5).map((h) => h.title).join("; ") || "none"}`);
+				}
+				if (focus === "all" || focus === "memories") {
+					parts.push(`Memories (${memories().length}): ${memories().slice(-6).map((m) => `${m.key}=${m.value}`).join("; ") || "none"}`);
+				}
+				if (focus === "all" || focus === "dream") {
+					const ds = dreamStatus();
+					parts.push(ds ? `Dream Mode: ${ds.config.enabled ? "ON" : "OFF"} (${ds.phase}, promoted=${ds.stats.promoted})` : "Dream Mode: offline");
+				}
+				return parts.join("\n");
+			}
+			if (name === "os_delegate_goal") {
+				const goal = String(args.goal ?? "").trim();
+				const title = String(args.title ?? goal.slice(0, 40)).trim();
+				if (!goal) return "No goal provided.";
+				setIdleCountdown(idleIntervalSec());
+				reflectG2Hud("ARCH", title.slice(0, 36), 8000);
+				enqueueUserGoal(goal, {
+					fromVoice: true,
+					speakReply: false,
+					keepDuplexAlive: true,
+				});
+				return `Delegated to Biscuit: "${title}". It is now queued/running on the 3D board.`;
+			}
+			if (name === "os_remember") {
+				const key = String(args.key ?? "").trim();
+				const value = String(args.value ?? "").trim();
+				const rawCat = String(args.category ?? "fact").toLowerCase();
+				const category = (
+					rawCat === "preference" || rawCat === "watch" || rawCat === "finding"
+						? rawCat
+						: "fact"
+				) as OsMemoryEntry["category"];
+				if (!key || !value) return "Both key and value are required.";
+				upsertMemories([
+					{
+						id: `mem-voice-${Date.now()}`,
+						key,
+						value,
+						category,
+						sourceAgent: "Observatory OS",
+						updatedAt: Date.now(),
+					},
+				]);
+				return `Saved memory "${key}" = "${value}" (${category}).`;
+			}
+			if (name === "os_recall") {
+				const query = String(args.query ?? "").trim();
+				const hits = retrieveHybridMemories(memories(), query, {
+					limit: 5,
+					minScore: 0.15,
+				});
+				if (hits.length === 0) return `No memories found matching "${query}".`;
+				triggerMemoryRecall(hits[0].entry.id, hits[0].entry.key);
+				return hits
+					.map((h) => `${h.entry.key} (${h.entry.category}): ${h.entry.value}`)
+					.join("\n");
+			}
+			if (name === "os_focus_camera") {
+				if (typeof args.density === "string" && (args.density === "minimal" || args.density === "balanced" || args.density === "cinema")) {
+					setVisualDensity(args.density);
+				}
+				if (typeof args.skyView === "boolean") {
+					setSkyViewActive(args.skyView);
+				}
+				if (typeof args.slot === "number" && args.slot >= 1 && args.slot <= 4) {
+					triggerCamSlot(Math.round(args.slot) as 1 | 2 | 3 | 4, false);
+				}
+				if (typeof args.node === "string" && args.node.trim()) {
+					const q = args.node.trim().toLowerCase();
+					const hit = nodes().find(
+						(n) => n.id.toLowerCase() === q || n.label.toLowerCase().includes(q),
+					);
+					if (hit) {
+						setSelectedId(hit.id);
+						return `Focused camera on ${hit.label}.`;
+					}
+					return `Could not find node matching "${args.node}".`;
+				}
+				return "Updated camera and view settings.";
+			}
+			if (name === "os_convene_council") {
+				const topic = String(args.topic ?? "").trim() || "Current workspace priorities";
+				handleConveneCouncil(topic);
+				return `Convened Spatial Council to discuss: ${topic}.`;
+			}
+			if (name === "os_tidy_board") {
+				handleTidyBoard();
+				return "Tidied and auto-laid out all nodes on the 3D board.";
+			}
+			if (name === "os_approve_pending") {
+				const approved = Boolean(args.approved);
+				const gp = ghostProposal();
+				if (gp) {
+					if (approved) approveGhost();
+					else setGhostProposal(null);
+					return approved
+						? `Approved ghost blueprint: ${gp.summary}.`
+						: "Rejected ghost blueprint.";
+				}
+				const gate = pendingApprovals()[0];
+				if (gate) {
+					if (approved) pipelineEngine.approveGate(gate.gateId, gate.itemId);
+					else pipelineEngine.rejectGate(gate.gateId, gate.itemId);
+					void runPipelinePass();
+					return approved
+						? "Approved pending approval gate item."
+						: "Rejected pending approval gate item.";
+				}
+				return "Nothing is currently waiting for approval.";
+			}
+			if (name === "os_web_search") {
+				const query = String(args.query ?? "").trim();
+				if (!query) return "Search query is empty.";
+				try {
+					const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
+					const res = await executeHttpSourceNode({
+						data: { url, method: "GET" },
+					});
+					const body = res.data as Record<string, unknown> | undefined;
+					const abstract = typeof body?.AbstractText === "string" ? body.AbstractText.trim() : "";
+					const topics = Array.isArray(body?.RelatedTopics)
+						? (body.RelatedTopics as Array<{ Text?: string }>)
+								.filter((t) => typeof t?.Text === "string" && t.Text.trim())
+								.slice(0, 4)
+								.map((t) => t.Text!.trim())
+						: [];
+					if (abstract || topics.length > 0) {
+						return [abstract, ...topics].filter(Boolean).join("\n");
+					}
+					return `No instant summary returned for "${query}". You can call os_delegate_goal to run a deeper search.`;
+				} catch (err) {
+					return `Search failed: ${err instanceof Error ? err.message : "unknown error"}`;
+				}
+			}
+			if (name === "os_start_briefing") {
+				const cue = String(args.cue ?? "start").toLowerCase() as "start" | "next" | "skip" | "fix";
+				voiceBridge.sendBriefingCommand(cue);
+				return `Briefing action '${cue}' triggered.`;
+			}
+			return `Unhandled tool: ${name}`;
+		});
 		voiceBridge.setCallbacks({
 			onConnectionChange: (_connected, mode, detail) => {
 				setVoiceSidecarMode(mode);
 				if (mode === "duplex_cascade") {
 					logWhisper(
-						`🎙 Collaborative voice online: ${detail ?? "Parakeet v3 + Smart Turn + Qwen3-TTS"}`,
+						`🎙 Collaborative voice online: ${detail ?? "Pipecat + faster-whisper + Kyutai Pocket TTS"}`,
 					);
 				}
 			},
@@ -2903,10 +3070,23 @@ function ObservatoryHome() {
 			onTurnMetrics: (m) => {
 				const now = Date.now();
 				setVoiceCascadeSpans([
-					{ id: `vm-asr-${now}`, label: "ASR (Parakeet)", kind: "voice_asr", startedAt: now, durationMs: m.asrMs },
+					{ id: `vm-asr-${now}`, label: "ASR (faster-whisper)", kind: "voice_asr", startedAt: now, durationMs: m.asrMs },
 					{ id: `vm-llm-${now}`, label: "LLM TTFT", kind: "voice_llm", startedAt: now, durationMs: m.llmTtftMs },
-					{ id: `vm-tts-${now}`, label: "TTS TTFA", kind: "voice_tts", startedAt: now, durationMs: m.ttsTtfaMs },
+					{ id: `vm-tts-${now}`, label: "TTS TTFA (Pocket)", kind: "voice_tts", startedAt: now, durationMs: m.ttsTtfaMs },
 				]);
+			},
+			onToolEvent: (ev) => {
+				if (ev.type === "started") {
+					logWhisper(`🛠 Voice tool → ${ev.name}`);
+					reflectG2Hud("ARCH", `Tool: ${ev.name}`, 4000);
+				} else if (ev.type === "finished" && ev.status === "failed") {
+					logWhisper(`⚠ Voice tool ${ev.name} failed: ${ev.result ?? ""}`);
+				}
+			},
+			onThought: (ev) => {
+				if (ev.phase === "end" && ev.cut) {
+					logWhisper(`💭 Voice thought stopped at budget (${ev.secs ?? 0}s)`);
+				}
 			},
 			onError: (msg) => {
 				logWhisper(`Voice sidecar: ${msg}`);
@@ -5451,6 +5631,13 @@ function ObservatoryHome() {
 						onUpdateVoiceSettings={(patch) =>
 							setVoiceSettings((prev) => ({ ...prev, ...patch }))
 						}
+						onPreviewVoice={(voice) => {
+							void voiceBridge.sampleVoice(voice).then((ok) => {
+								if (!ok) {
+									logWhisper("Voice preview unavailable — wait for Pocket TTS sidecar to finish loading.");
+								}
+							});
+						}}
 						onToggleSfx={() => setSfxEnabled((v) => !v)}
 						onExportWorkspace={handleExportWorkspace}
 						onImportWorkspace={handleImportWorkspace}

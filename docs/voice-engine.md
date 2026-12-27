@@ -1,71 +1,70 @@
 # Collaborative Voice Engine (`voice-sidecar/`)
 
-Observatory replaces generic browser STT and robotic OS TTS (`say` / `window.speechSynthesis`) with a **100% local, serialized Apple Silicon MLX conversational voice engine** (`duplex_cascade`) connected to SolidJS over `ws://127.0.0.1:8765`.
+Observatory uses a **100% local, CPU-only Pipecat + Kyutai Pocket TTS + faster-whisper** full-duplex voice engine connected to SolidJS via **RTVI over protobuf WebSockets** (`http://127.0.0.1:8765`), freeing 100% of Apple Silicon GPU/Metal memory for local LLMs.
 
-> **Zero OS TTS Guarantee:** `src/lib/audio-mixer.ts` contains zero `window.speechSynthesis` fallback. Every Master Core sentence and sub-agent alert routes strictly through local neural MLX TTS (or a soft Web Audio chime if the sidecar is offline).
+> **Zero OS TTS Guarantee:** `src/lib/audio-mixer.ts` contains zero `window.speechSynthesis` fallback. Every Master Core sentence and sub-agent alert routes strictly through local **Kyutai Pocket TTS** (or a soft Web Audio chime if the sidecar is offline).
 
 ---
 
-## Real-Time Cascade
+## Real-Time Pipecat Pipeline
 
 ```mermaid
 flowchart LR
-  Mic["Mac Mic / Even G2 Mic"] --> VAD["300 ms Pre-Roll + Silero VAD (CPU)"]
-  VAD --> Turn["Smart Turn v3.2 (INT8 ONNX)"]
-  Turn --> ASR["Parakeet v3 STT (MLX)"]
-  ASR --> Brain["Two-Layer MTPLX Mind (Qwen 4 35B-A3B)"]
-  Brief["start_text_turn (Briefings)"] --> Brain
-  Brain --> TTS["Qwen3-TTS (Master) / Kokoro-82M (Agents)"]
-  TTS --> Worklet["AudioWorklet Ring Buffer + 6 ms Barge-In Fade"]
-  Worklet --> Lip["52-Blendshape Lip-Sync + 3D Voice Ribbon"]
-  Turn -. "turn_metrics" .-> Flame["Flamegraph & Latency Drawer"]
+  Mic["Mac Mic (20Hz AEC Prime) / Even G2 Mic"] --> WS["RTVI Protobuf WebSocket (/ws)"]
+  WS --> VAD["Silero VAD + Smart Turn v3.2 (CPU)"]
+  VAD --> STT["faster-whisper base.en INT8 (CPU, 3s Lead-In)"]
+  STT --> Gate["VoiceCommandGate (yes/no/stop/wait)"]
+  Gate --> LLM["ObservatoryChatLLMService (Native OpenAI Tools + Thinking Filter)"]
+  LLM --> TTS["Kyutai Pocket TTS 24 kHz (Clause-First, 15 Voices)"]
+  TTS --> Mixer["ObservatoryAudioMixer Ring Buffer + 6 ms Barge-In Fade"]
+  Mixer --> Lip["52-Blendshape Lip-Sync + 3D Voice Ribbon"]
+  LLM -. "RTVI Tool Relay" .-> Tools["10 Native Observatory OS Tools"]
+  VAD -. "turn_metrics" .-> Flame["Flamegraph & Latency Drawer"]
 ```
 
 ---
 
-## Speech Stack
+## Speech Stack (CPU-Only, Zero GPU Contention)
 
 | Layer | Default Model / Engine | Purpose |
 | --- | --- | --- |
-| **Pre-Roll & VAD** | 300 ms ring buffer + **Silero VAD** (CPU ONNX, adaptive RMS+ZCR fallback) | Never clips the opening syllable; runs on CPU with zero GPU contention. |
-| **Semantic Turn Detection** | **Pipecat Smart Turn v3.2** (`smart-turn-v3.2-cpu.onnx`, INT8 ONNX on CPU) | Pure-numpy 80-bin Whisper log-mel spectrogram `(1, 80, 800)` distinguishes mid-thought pauses from finished turns. |
-| **STT (Speech-to-Text)** | **`mlx-community/parakeet-tdt-0.6b-v3`** (`parakeet-mlx`) | Near-instant transcription with punctuation/capitalization; falls back cleanly to `mlx-audio` STT or `mlx-whisper`. |
-| **Master OS TTS** | **`mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit`** (`mlx-audio`) | Warm, expressive conversational voice; auto-falls back to `Kokoro-82M-bf16` if weights fail to load. |
-| **Sub-Agent / Alert TTS** | **`mlx-community/Kokoro-82M-bf16`** (`POST /tts`) | Ultra-fast distinct cast voices (`am_adam` Biscuit, `bm_george` Warden, `bf_emma` Alerts, `af_sky` Scouts). |
-| **Conversational Brain** | **Local MTPLX (`Qwen 4 35B-A3B`)** | Two-Layer Mind synced automatically from the board's primary LLM node. |
+| **Transport & Pipeline** | **Pipecat `1.12.0`** + `@pipecat-ai/client-js` / `websocket-transport` | Proven full-duplex RTVI protobuf framing, barge-in, auto-summarization, and latency observers. |
+| **VAD & Turn Detection** | **Silero VAD** + **Pipecat Smart Turn v3.2** (CPU ONNX) | Distinguishes mid-thought pauses from finished turns with `min_volume=0.5` for quiet AEC barge-in. |
+| **STT (Speech-to-Text)** | **`Systran/faster-whisper-base.en`** (CTranslate2 INT8 CPU) | Fast greedy transcription with 3.0s AEC-aware lead-in buffer (`speech_onset`) so opening words aren't clipped. |
+| **TTS (Master & Agents)** | **Kyutai Pocket TTS (`pocket-tts==2.1.0`)**, 15 English voices | Natural 24 kHz streaming synthesis on CPU (`alba` Master OS, `charles` Biscuit, `george` Warden, `eve` Alerts, `jane` Scouts, `michael` Sparky). |
+| **Native Tool Calling** | **OpenAI Function Calling via RTVI `ToolRelay`** | 10 live OS tools (`os_inspect_workspace`, `os_delegate_goal`, `os_remember`, `os_recall`, `os_focus_camera`, `os_convene_council`, `os_tidy_board`, `os_approve_pending`, `os_web_search`, `os_start_briefing`). |
+| **Reasoning Filter** | **`ThoughtSplitter` + `ThinkingTurn`** | Never speaks `reasoning_content` or `<think>...</think>` blocks; enforces configurable thinking budget with `/no_think` direct retry. |
 
 ---
 
-## Zero-Chop Audio & Thread Safety
+## 15 Built-In Kyutai Pocket TTS Voices
 
-- **Single-Process Serialized MLX:** All GPU inference (Parakeet STT, Qwen3-TTS, Kokoro) runs strictly through one shared `threading.Lock` + single-worker `ThreadPoolExecutor` so Metal command buffers never collide.
-- **Capture Worklet (`public/audio/pcm-processor.worklet.js`):** Applies a real one-pole anti-alias low-pass filter, carries `prevSample` seamlessly across 128-sample Web Audio blocks, and emits tight **40 ms (`960`-sample) 24 kHz Int16 PCM** frames.
-- **Playback Worklet (`public/audio/pcm-playback.worklet.js`):** Lock-free 6-second circular ring buffer (`144,000` samples), fractional resampling (`24 kHz -> 44.1/48 kHz`), **120 ms jitter cushion** (bypassed on `eos` for short replies), 6 ms linear fade-out on barge-in `flush`, 4 ms fade-out on underrun, and ~15 Hz `{ speaking, bufferedMs, playedMs }` telemetry.
-- **Backchannel-Aware Barge-In & Spoken-Truth History:** Short bursts (`< 180 ms`) and backchannels (`"mhm"`, `"yeah"`, `"got it"`) won't cut off Master Core. Sustained speech interrupts cleanly, flushes the worklet with a 6 ms ramp, and truncates the saved assistant message to roughly what you *actually heard* (`[interrupted]`).
+`alba` (default), `anna`, `azelma`, `charles`, `eponine`, `eve`, `fantine`, `george`, `jane`, `javert`, `marius`, `mary`, `michael`, `paul`, `vera`.
 
----
-
-## Two-Layer Collaborative Mind (`voice-sidecar/brain.py`)
-
-1. **Layer 1 — Real-Time Voice Presence:**
-   - Streams `delta.content` from `{baseUrl}/chat/completions` while ignoring `reasoning_content` and incrementally stripping `<think>...</think>` blocks and `[[OS_ACTION: {...}]]` tags so internal reasoning or JSON never leaks into TTS.
-   - Uses an eager first-clause chunker (flushes on soft punctuation once `>= 32` chars) for ultra-low time-to-first-audio.
-   - Grounded live via `query_os_context(user_text)` — reading live nodes, active tasks, open alerts, both `intel` and `headlines`, memories, Forge missions, self-built MCP tools, Dream Mode status, and overnight journal entries.
-   - Emits top-level `os_action` events directly to the OS runtime.
-2. **Direct Text-Turn Briefings (`start_text_turn`):**
-   - Morning Briefings and system-initiated spoken prompts run through `start_text_turn(prompt_text, source="briefing")` inside `voice-sidecar/server.py`, bypassing ASR entirely while keeping full streaming TTS, barge-in, and action support.
-3. **Layer 2 — Asynchronous Implicit-Intent Observer:**
-   - Runs as a non-blocking background `asyncio.Task` after exchanges to extract durable memories (`os_memory`) and organic collaborative actions (`os_implicit_action`) with confidence gating and a 10-minute deduplication ledger.
-   - High-confidence non-destructive `artifact` / `mcp_tool` opportunities can execute quietly; implicit Tier 3 `self_evolution` ideas always default to `propose_naturally` so Master Core asks first.
-   - Respects Dream Mode's **`quietHoursVoice`** setting so overnight evolutions never wake you up.
+The 6 core Observatory cast voices (`alba`, `charles`, `george`, `eve`, `jane`, `michael`) are pinned with SHA-256 verification and downloaded automatically on first start to `~/.cache/observatory-voice/models`. The remaining 9 voices download on demand (~6–8 MB each) when selected or previewed.
 
 ---
 
-## Telemetry, Dual Input Sources & 3D Lip-Sync
+## Browser Audio & AEC Priming
 
-- **Cascade Latency Telemetry (`turn_metrics`):** Every completed turn emits `{ type: "turn_metrics" }` with per-stage timings (`VAD → ASR → LLM TTFT → TTS TTFA`) streamed straight into Observatory's **Mission Flamegraph & Latency Drawer** via `onTurnMetrics`.
-- **Hot-Swappable Input:** Switch seamlessly between the **Local Mac Mic** (AudioWorklet) and the **Even Realities G2 Glasses Mic** (SSE `/api/voice/stream`, resampled to 24 kHz PCM) from the bottom comms dock.
-- **3D Lip-Sync & Ribbon:** Outgoing audio feeds dual Web Audio `AnalyserNode` buses (`duplexAnalyser` + `alertAnalyser` with automatic ducking, plus `-18 dB` ambient **Room Tone** ducking) driving all **52 ARKit blendshapes** on the floating `facecap.glb` Master OS Head and the living **3D Voice Waveform Ribbon** (`voice-ribbon.ts`).
+- **Capture Worklet (`public/audio/capture-worklet.js`):** Emits clean 20 ms Float32 mono blocks downsampled to 16 kHz Int16 512-sample frames via `StreamResampler` (with `ScriptProcessorNode` fallback).
+- **20 Hz `-36 dBFS` AEC Settle Tone & `FirstSpeechGuard`:** Primes browser echo cancellation before the first assistant reply so speaking over the very first sentence barges in reliably without self-echo.
+- **60s Pre-Connect Buffer (`HeldAudio`):** Audio spoken immediately after clicking mic is buffered and streamed smoothly once `/ws` connects.
+- **Playback Worklet (`public/audio/pcm-playback.worklet.js`):** Preserves Observatory's lock-free 6-second ring buffer, 6 ms barge-in fade, alert/room-tone ducking, and 52 ARKit blendshape lip-sync.
+- **No Daily/Sentry Bundling:** `vite.config.ts` aliases `@daily-co/daily-js` to `src/services/voice-no-daily.ts`.
+
+---
+
+## HTTP & WebSocket API (`http://127.0.0.1:8765`)
+
+| Endpoint | Method | Purpose |
+| --- | --- | --- |
+| `/health` | `GET` | Liveness, engine state (`loading` / `ready` / `error`), voice catalog, presets |
+| `/voices` | `GET` | Full 15-voice Pocket TTS catalog with install status and attributions |
+| `/session` | `POST` | Validates `SessionConfig`, ensures voice is installed, returns one-use `{ wsUrl, token }` |
+| `/ws?token=...` | `WS` | RTVI protobuf full-duplex session handled by Pipecat `PipelineWorker` |
+| `/tts` · `/speak` | `POST` | Synthesizes short sub-agent/alert text to 24 kHz mono WAV |
+| `/sample` | `POST` | Plays `"Hello. This is how I sound when I answer you."` for any voice |
 
 ---
 
@@ -74,10 +73,6 @@ flowchart LR
 | Variable | Default | Description |
 | --- | --- | --- |
 | `VOICE_HOST` / `VOICE_PORT` | `127.0.0.1` / `8765` | Sidecar bind host and port |
-| `ASR_BACKEND` | `auto` | `auto \| parakeet \| qwen3 \| whisper` |
-| `ASR_MODEL` | `mlx-community/parakeet-tdt-0.6b-v3` | Primary MLX STT model |
-| `MASTER_TTS_BACKEND` | `qwen3` | `qwen3 \| kokoro` |
-| `MASTER_TTS_MODEL` | `mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit` | Master OS voice model |
-| `MASTER_TTS_VOICE` | `Vivian` | Speaker preset for Qwen3-TTS |
-| `KOKORO_HF_REPO` | `mlx-community/Kokoro-82M-bf16` | Sub-agent & `POST /tts` model |
-| `OBSERVATORY_LLM_BASE_URL` / `MODEL` | *(synced from board)* | Optional static override for MTPLX |
+| `OBSERVATORY_VOICE_MODELS_DIR` | `~/.cache/observatory-voice/models` | Local model & voice embedding directory |
+| `OBSERVATORY_VOICE_DEFAULT` | `alba` | Default Master OS voice |
+| `OBSERVATORY_VOICE_STT_THREADS` | *(auto: half CPU cores, max 4)* | CPU thread cap for `faster-whisper` |
