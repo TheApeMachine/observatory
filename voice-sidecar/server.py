@@ -43,6 +43,7 @@ from models import (
     resolve_pocket_voice,
     voices_catalog,
 )
+from turn_detector import SmartTurnV3, create_pipecat_turn_analyzer
 
 WS_FORBIDDEN = 4403
 WS_NOT_READY = 4503
@@ -124,6 +125,13 @@ class VoiceServer:
         self._active: Optional[_ActiveSession] = None
         self._synth_lock = asyncio.Lock()
         self._closing = False
+        _, detected_turn_backend = create_pipecat_turn_analyzer(
+            use_onnx=not (standby or no_models)
+        )
+        if detected_turn_backend == "silero-vad-timeout" and not (standby or no_models):
+            st = SmartTurnV3(enabled=True)
+            detected_turn_backend = st.backend
+        self.turn_detector_backend: str = detected_turn_backend
         self.app = self.create_app()
 
     def set_engines(self, engines: SpeechEngines) -> None:
@@ -156,7 +164,7 @@ class VoiceServer:
             "sampleRate": SAMPLE_RATE,
             "frameSize": 960,
             "vad": "silero-vad-onnx",
-            "smartTurn": "smart-turn-v3.2-cpu",
+            "smartTurn": self.turn_detector_backend,
             "asr": {
                 "enabled": not self.no_models,
                 "state": self.state,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -402,6 +402,162 @@ test("Tier 3 second Immutable Kernel Guard blocks exec_cmd edits to coding-sidec
 		const staged2 = execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: tmp, encoding: "utf8" }).trim();
 		assert.equal(staged2, "");
 	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("Dreamer Repo Inventory, Roadmap Endpoints & Headless Canary Auto-Promotion", async () => {
+	const { execFileSync } = await import("node:child_process");
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "obs-dream-headless-"));
+	execFileSync("git", ["init", "-q"], { cwd: tmp });
+	execFileSync("git", ["config", "user.email", "test@local"], { cwd: tmp });
+	execFileSync("git", ["config", "user.name", "Test"], { cwd: tmp });
+	// Create a mock plugin & MCP tool directory so DreamEngine inventory discovers them
+	const pluginsDir = path.join(tmp, "src", "lib", "extensions", "plugins");
+	mkdirSync(pluginsDir, { recursive: true });
+	writeFileSync(path.join(pluginsDir, "aurora.ts"), "export const aurora = 1;\n", "utf8");
+	const mcpToolDir = path.join(tmp, "workspace", "mcp-tools", "weather-probe");
+	mkdirSync(mcpToolDir, { recursive: true });
+	writeFileSync(path.join(mcpToolDir, "README.md"), "# weather-probe\n", "utf8");
+	execFileSync("git", ["add", "."], { cwd: tmp });
+	execFileSync("git", ["commit", "-qm", "init"], { cwd: tmp });
+
+	// Start a mock Observatory HTTP server for the headless canary probe
+	const http = await import("node:http");
+	const mockAppServer = http.createServer((_req, res) => {
+		res.writeHead(200, { "Content-Type": "text/html" });
+		res.end("<!doctype html><html><body>Observatory Live</body></html>");
+	});
+	await new Promise((resolve) => mockAppServer.listen(0, "127.0.0.1", resolve));
+	const appPort = mockAppServer.address().port;
+
+	let receivedDreamPrompt = null;
+	const sidecar = createCodingSidecar({
+		repoRoot: tmp,
+		appUrl: `http://127.0.0.1:${appPort}/`,
+		canaryTimeoutMs: 2500,
+		headlessCanaryDelayMs: 120,
+		autoEvoCooldownMs: 0,
+		autoRestartTools: false,
+		dreamChatFn: async (ctx) => {
+			receivedDreamPrompt = ctx;
+			return [
+				{
+					tier: "self_evolution",
+					title: "Polish Aurora Plugin",
+					specification: "Update src/lib/extensions/plugins/aurora.ts",
+					targetFiles: ["src/lib/extensions/plugins/aurora.ts"],
+					addsNewFeature: false,
+					impact: 9,
+					simplicity: 9,
+					novelty: 7,
+					risk: 2,
+					estimatedDiffLines: 15,
+				},
+			];
+		},
+		chatFn: async ({ turn }) => {
+			if (turn === 1) {
+				return {
+					role: "assistant",
+					content: null,
+					tool_calls: [
+						{
+							id: "tc_1",
+							type: "function",
+							function: {
+								name: "fs_write",
+								arguments: JSON.stringify({
+									path: "src/lib/extensions/plugins/aurora.ts",
+									content: "export const aurora = 2;\n",
+								}),
+							},
+						},
+					],
+				};
+			}
+			return {
+				role: "assistant",
+				content: null,
+				tool_calls: [
+					{
+						id: "tc_2",
+						type: "function",
+						function: {
+							name: "finish_mission",
+							arguments: JSON.stringify({ summary: "Updated aurora plugin" }),
+						},
+					},
+				],
+			};
+		},
+		customGates: {
+			staticCheck: async () => ({ ok: true }),
+			testCheck: async () => ({ ok: true }),
+			shadowCheck: async () => ({ ok: true }),
+			visualGate: async () => ({ ok: true, skipped: true, reason: "test" }),
+		},
+	});
+
+	const { port } = await sidecar.start(0, "127.0.0.1");
+	try {
+		// 1. Test POST /api/dream/roadmap & GET /api/dream/roadmap
+		const postRm = await fetch(`http://127.0.0.1:${port}/api/dream/roadmap`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				items: [
+					{
+						title: "Upgrade Aurora Plugin",
+						tier: "self_evolution",
+						priority: "high",
+						specification: "Enhance aurora shader",
+					},
+				],
+			}),
+		}).then((r) => r.json());
+		assert.equal(postRm.ok, true);
+		assert.equal(postRm.items.length, 1);
+
+		const getRm = await fetch(`http://127.0.0.1:${port}/api/dream/roadmap`).then((r) =>
+			r.json(),
+		);
+		assert.equal(getRm.ok, true);
+		assert.equal(getRm.items[0].title, "Upgrade Aurora Plugin");
+
+		// 2. Trigger Dream cycle with zero SSE clients connected; verify repo inventory + roadmap in prompt
+		//    and verify headless canary probe auto-promotes the Tier 3 merge!
+		const trig = await fetch(`http://127.0.0.1:${port}/api/dream/trigger-now`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: "{}",
+		}).then((r) => r.json());
+		assert.equal(trig.ok, true);
+		assert.ok(receivedDreamPrompt, "dreamChatFn should have been called");
+		assert.ok(
+			receivedDreamPrompt.repoPlugins.includes("src/lib/extensions/plugins/aurora.ts"),
+		);
+		assert.ok(
+			receivedDreamPrompt.mcpTools.includes("workspace/mcp-tools/weather-probe"),
+		);
+		assert.equal(receivedDreamPrompt.roadmap.length, 1);
+		assert.match(receivedDreamPrompt.userPrompt, /Upgrade Aurora Plugin/);
+
+		// Wait for headless canary probe to auto-promote without any browser heartbeat
+		const deadline = Date.now() + 4000;
+		let promotedEntry = null;
+		while (Date.now() < deadline) {
+			const jRes = await fetch(`http://127.0.0.1:${port}/api/dream/journal`).then((r) =>
+				r.json(),
+			);
+			promotedEntry = (jRes.entries ?? []).find((e) => e.status === "promoted");
+			if (promotedEntry) break;
+			await new Promise((r) => setTimeout(r, 80));
+		}
+		assert.ok(promotedEntry, "Headless canary probe should auto-promote Tier 3 merge when SSE clients = 0");
+	} finally {
+		await sidecar.stop();
+		await new Promise((resolve) => mockAppServer.close(resolve));
 		rmSync(tmp, { recursive: true, force: true });
 	}
 });

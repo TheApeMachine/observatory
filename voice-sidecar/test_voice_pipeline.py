@@ -226,6 +226,8 @@ class TestHttpContracts(unittest.TestCase):
         self.assertEqual(data["engine"], "pipecat+pocket-tts")
         self.assertEqual(data["mode"], "standby")
         self.assertEqual(data["sampleRate"], 24000)
+        self.assertEqual(data["smartTurn"], self.vs.turn_detector_backend)
+        self.assertEqual(data["smartTurn"], "silero-vad-timeout")
         self.assertIn("alba", data["voices"])
         self.assertIn("turn_metrics", data["events"])
 
@@ -275,6 +277,15 @@ class TestHttpContracts(unittest.TestCase):
                     }
                 }
             )
+
+    def test_health_reflects_configured_turn_detector_backend(self) -> None:
+        self.vs.turn_detector_backend = "smart-turn-v3.2-cpu"
+        r = self.client.get("/health")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["smartTurn"], "smart-turn-v3.2-cpu")
+        self.vs.turn_detector_backend = "silero-vad-timeout"
+        r2 = self.client.get("/health")
+        self.assertEqual(r2.json()["smartTurn"], "silero-vad-timeout")
 
 
 if __name__ == "__main__":

@@ -105,6 +105,8 @@ export class GraphPipelineEngine {
 	private cronLastRun = new Map<string, number>();
 	private cronLastItem = new Map<string, WorldIntelItem>();
 	private diffSnapshots = new Map<string, Map<string, Record<string, unknown>>>();
+	private diffLastUpstreamSig = new Map<string, string>();
+	private diffLastDeltas = new Map<string, WorldIntelItem[]>();
 	private externalBuffers = new Map<string, WorldIntelItem[]>();
 	private externalPollAt = new Map<string, number>();
 	private externalErrors = new Map<string, string>();
@@ -124,6 +126,8 @@ export class GraphPipelineEngine {
 		this.cronLastRun.clear();
 		this.cronLastItem.clear();
 		this.diffSnapshots.clear();
+		this.diffLastUpstreamSig.clear();
+		this.diffLastDeltas.clear();
 		this.externalBuffers.clear();
 		this.externalPollAt.clear();
 		this.externalErrors.clear();
@@ -1220,18 +1224,43 @@ export class GraphPipelineEngine {
 					}
 					return copy;
 				};
-				const prior = this.diffSnapshots.get(node.id) ?? new Map<string, Record<string, unknown>>();
-				const nextSnap = new Map<string, Record<string, unknown>>();
-				const deltas: WorldIntelItem[] = [];
+
+				const incomingRecords: Array<{
+					rec: WorldIntelItem;
+					rawKey: string;
+					cleanObj: Record<string, unknown>;
+					cleanJson: string;
+				}> = [];
 				for (const edge of incomingEdges) {
 					for (const rec of getEdgeRecords(edge)) {
 						const rawKey = String(getByPath(rec, keyField) ?? rec.title ?? rec.id);
 						const cleanObj = stripVolatile(rec as unknown as Record<string, unknown>);
+						const cleanJson = JSON.stringify(cleanObj);
+						incomingRecords.push({ rec, rawKey, cleanObj, cleanJson });
+					}
+				}
+
+				const upstreamSig = `${keyField}|${threshold}|${emitRemoved ? 1 : 0}#${incomingRecords.map((x) => `${x.rawKey}:${x.cleanJson}`).join(";")}`;
+				const prevSig = this.diffLastUpstreamSig.get(node.id);
+
+				let deltas: WorldIntelItem[];
+				let trackedKeyCount = 0;
+
+				if (prevSig !== undefined && prevSig === upstreamSig) {
+					// Upstream input has NOT changed during this unrelated graph step:
+					// preserve cached deltas and existing diffSnapshots so downstream displays are not wiped!
+					deltas = this.diffLastDeltas.get(node.id) ?? [];
+					trackedKeyCount = this.diffSnapshots.get(node.id)?.size ?? incomingRecords.length;
+				} else {
+					const prior = this.diffSnapshots.get(node.id) ?? new Map<string, Record<string, unknown>>();
+					const nextSnap = new Map<string, Record<string, unknown>>();
+					deltas = [];
+					for (const { rec, rawKey, cleanObj, cleanJson } of incomingRecords) {
 						nextSnap.set(rawKey, cleanObj);
 						const prev = prior.get(rawKey);
 						if (!prev) {
 							deltas.push({ ...rec, summary: `[ADDED] ${rec.summary}`, ...({ _diff: "added" } as object) });
-						} else if (JSON.stringify(prev) !== JSON.stringify(cleanObj)) {
+						} else if (JSON.stringify(prev) !== cleanJson) {
 							let passes = true;
 							let numDelta: number | undefined;
 							if (threshold > 0) {
@@ -1251,23 +1280,27 @@ export class GraphPipelineEngine {
 							}
 						}
 					}
-				}
-				if (emitRemoved) {
-					for (const [k, prev] of prior.entries()) {
-						if (!nextSnap.has(k)) {
-							deltas.push({
-								id: `rm-${k}-${Date.now()}`,
-								title: String(prev.title ?? k),
-								summary: `[REMOVED] No longer present in upstream feed.`,
-								source: node.label,
-								category: String(prev.category ?? "diff"),
-								timestamp: Date.now(),
-								...({ _diff: "removed" } as object),
-							});
+					if (emitRemoved) {
+						for (const [k, prev] of prior.entries()) {
+							if (!nextSnap.has(k)) {
+								deltas.push({
+									id: `rm-${k}-${Date.now()}`,
+									title: String(prev.title ?? k),
+									summary: `[REMOVED] No longer present in upstream feed.`,
+									source: node.label,
+									category: String(prev.category ?? "diff"),
+									timestamp: Date.now(),
+									...({ _diff: "removed" } as object),
+								});
+							}
 						}
 					}
+					this.diffSnapshots.set(node.id, nextSnap);
+					this.diffLastUpstreamSig.set(node.id, upstreamSig);
+					this.diffLastDeltas.set(node.id, deltas);
+					trackedKeyCount = nextSnap.size;
 				}
-				this.diffSnapshots.set(node.id, nextSnap);
+
 				recordsByNode[node.id] = deltas;
 				rawByNode.set(node.id, deltas);
 				if (deltas.length > 0) {
@@ -1278,8 +1311,8 @@ export class GraphPipelineEngine {
 				}
 				statusUpdates.push({
 					nodeId: node.id,
-					status: nextSnap.size > 0 ? "streaming" : "idle",
-					lastEvent: `Tracked ${nextSnap.size} keys · ${deltas.length} delta${deltas.length === 1 ? "" : "s"}`,
+					status: trackedKeyCount > 0 ? "streaming" : "idle",
+					lastEvent: `Tracked ${trackedKeyCount} keys · ${deltas.length} delta${deltas.length === 1 ? "" : "s"}`,
 					metrics: { throughput: deltas.length },
 				});
 			} else if (node.specialKind === "merge-join") {

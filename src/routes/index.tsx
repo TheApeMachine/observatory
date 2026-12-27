@@ -135,6 +135,14 @@ import {
 } from "../lib/patina";
 import { GraphPipelineEngine } from "../lib/pipeline-engine";
 import {
+	collapseNodesToModule,
+	unpackModuleNodesAndEdges,
+} from "../lib/module-graph";
+import {
+	runAudioOutputSinks,
+	runHttpOutputSinks,
+} from "../lib/pipeline-sinks";
+import {
 	createInitialSalience,
 	formatSalienceForBrain,
 	noteTransitionMoment,
@@ -676,102 +684,33 @@ function ObservatoryHome() {
 	});
 	const handleCollapseToModule = (memberIdsArg?: string[]) => {
 		const ids = memberIdsArg ?? selectedIds();
-		const uniq = [...new Set(ids)].filter((id) =>
-			nodes().some(
-				(n) => !n.isGhost && n.id === id && n.specialKind !== "module-group",
-			),
-		);
-		if (uniq.length < 2) {
+		const collapsed = collapseNodesToModule(nodes(), edges(), ids);
+		if (!collapsed) {
 			logWhisper("Shift+Click 2 or more nodes to collapse into a 3D Module.");
 			return;
 		}
-		recordCheckpoint(`Before Collapse Module (${uniq.length}N)`, "module");
-		const memberSet = new Set(uniq);
-		const innerNodes = nodes().filter((n) => memberSet.has(n.id));
-		const innerEdges = edges().filter(
-			(e) => !e.isGhost && memberSet.has(e.fromNode) && memberSet.has(e.toNode),
+		recordCheckpoint(
+			`Before Collapse Module (${collapsed.innerCount}N)`,
+			"module",
 		);
-		const avgX = Math.round(
-			innerNodes.reduce((s, n) => s + n.grid[0], 0) / innerNodes.length,
-		);
-		const avgZ = Math.round(
-			innerNodes.reduce((s, n) => s + n.grid[1], 0) / innerNodes.length,
-		);
-		const modId = `mod-${Date.now().toString(36)}`;
-		const boundaryEdges: Array<{
-			edge: GraphEdge;
-			side: "in" | "out";
-			origNodeId: string;
-		}> = [];
-		const nextEdges: GraphEdge[] = [];
-		for (const e of edges()) {
-			if (e.isGhost) continue;
-			const fromIn = memberSet.has(e.fromNode);
-			const toIn = memberSet.has(e.toNode);
-			if (fromIn && toIn) continue;
-			if (fromIn && !toIn) {
-				boundaryEdges.push({ edge: e, side: "out", origNodeId: e.fromNode });
-				nextEdges.push({ ...e, fromNode: modId, fromPort: 0 });
-			} else if (!fromIn && toIn) {
-				boundaryEdges.push({ edge: e, side: "in", origNodeId: e.toNode });
-				nextEdges.push({ ...e, toNode: modId, toPort: 0 });
-			} else {
-				nextEdges.push(e);
-			}
-		}
-		const modNode: GraphNode = {
-			id: modId,
-			componentId: SPECIAL_NODES["module-group"].fallbackComponentId,
-			specialKind: "module-group",
-			label: `Module (${innerNodes.length} nodes)`,
-			category: "Composable Pipelines",
-			grid: [avgX, avgZ],
-			turn: 0,
-			typeIndex: 0,
-			stateIndex: 0,
-			region: { label: "Module", lng: 0, lat: 0 },
-			config: {
-				moduleCollapsed: true,
-				moduleMemberIds: uniq,
-				moduleInternalNodes: innerNodes,
-				moduleInternalEdges: innerEdges,
-				moduleBoundaryEdges: boundaryEdges,
-				moduleBoundarySummary: `${innerNodes.length} encapsulated nodes`,
-			},
-			runtimeState: {
-				status: "idle",
-				metrics: { entityCount: innerNodes.length },
-			},
-		};
-		setNodes((prev) => [...prev.filter((n) => !memberSet.has(n.id)), modNode]);
-		setEdges(nextEdges);
+		setNodes(collapsed.nextNodes);
+		setEdges(collapsed.nextEdges);
 		setSelectedIds([]);
-		setSelectedId(modId);
+		setSelectedId(collapsed.modNode.id);
 		logWhisper(
-			`⊞ Collapsed ${innerNodes.length} nodes into composite 3D Module.`,
+			`⊞ Collapsed ${collapsed.innerCount} nodes into composite 3D Module.`,
 		);
 	};
 	const handleUnpackModule = (modId: string) => {
-		const mod = nodes().find(
-			(n) => n.id === modId && n.specialKind === "module-group",
-		);
-		if (!mod) return;
-		recordCheckpoint(`Before Unpack ${mod.label}`, "module");
-		const innerNodes = mod.config.moduleInternalNodes ?? [];
-		const innerEdges = mod.config.moduleInternalEdges ?? [];
-		const boundary = mod.config.moduleBoundaryEdges ?? [];
-		const restoredEdges: GraphEdge[] = edges()
-			.filter((e) => e.fromNode !== modId && e.toNode !== modId)
-			.concat(
-				innerEdges,
-				boundary.map((b) => b.edge),
-			);
-		setNodes((prev) => [...prev.filter((n) => n.id !== modId), ...innerNodes]);
-		setEdges(restoredEdges);
+		const unpacked = unpackModuleNodesAndEdges(nodes(), edges(), modId);
+		if (!unpacked) return;
+		recordCheckpoint(`Before Unpack ${unpacked.modNode.label}`, "module");
+		setNodes(unpacked.restoredNodes);
+		setEdges(unpacked.restoredEdges);
 		setActiveModuleId(null);
 		setPopover(null);
 		logWhisper(
-			`⊟ Unpacked ${mod.label} (${innerNodes.length} nodes restored).`,
+			`⊟ Unpacked ${unpacked.modNode.label} (${unpacked.innerCount} nodes restored).`,
 		);
 	};
 	const handlePromoteArtifact = (artifactId: string, title: string) => {
@@ -2985,121 +2924,26 @@ function ObservatoryHome() {
 		return out;
 	});
 
-	const formatAudioTemplate = (
-		template: string | undefined,
-		item: WorldIntelItem,
-	): string => {
-		const tpl = template?.trim() || "{title}. {summary}";
-		return tpl
-			.replaceAll("{title}", item.title)
-			.replaceAll("{summary}", item.summary)
-			.replaceAll("{source}", item.source)
-			.replaceAll("{category}", item.category)
-			.replaceAll("{region}", item.regionLabel ?? "")
-			.replace(/\s+/g, " ")
-			.trim();
-	};
-
 	const processAudioOutputSinks = (
 		curNodes: GraphNode[],
 		audioMap: Record<string, WorldIntelItem[]>,
 		forceSpeakNodeId?: string,
 	) => {
-		const now = Date.now();
-		for (const node of curNodes) {
-			if (node.isGhost || node.specialKind !== "audio-output") continue;
-			const list = audioMap[node.id] ?? [];
-			if (list.length === 0) continue;
-
-			const forced = forceSpeakNodeId === node.id;
-			const seen = announcedAudioKeys.get(node.id) ?? new Set<string>();
-			const isFirstLoad = !announcedAudioKeys.has(node.id);
-			if (isFirstLoad) announcedAudioKeys.set(node.id, seen);
-
-			const mode = node.config.announceMode ?? "new-only";
-			const cooldownMs = Math.max(2000, node.config.cooldownMs ?? 15000);
-			const lastAt = lastAudioSpeakAt.get(node.id) ?? 0;
-
-			// Seed initial existing records quietly in new-only mode so reload doesn't blast TTS
-			if (!forced && isFirstLoad && mode === "new-only") {
-				for (const item of list) {
-					seen.add(`${item.title}|${item.source}`.toLowerCase());
-				}
-				setNodeStatus(
-					node.id,
-					"streaming",
-					`Armed · ${list.length} records queued (waiting for new)`,
-				);
-				continue;
-			}
-
-			const candidates = forced
-				? list
-				: mode === "latest"
-					? list
-					: list.filter(
-							(it) => !seen.has(`${it.title}|${it.source}`.toLowerCase()),
-						);
-			if (candidates.length === 0) continue;
-			if (
-				!forced &&
-				(now - lastAt < cooldownMs || listening() || !voiceReplyEnabled())
-			) {
-				continue;
-			}
-
-			const maxItems = Math.max(
-				1,
-				Math.min(3, node.config.maxSpokenItems ?? 1),
-			);
-			const toSpeak = candidates.slice(0, maxItems);
-			for (const it of toSpeak) {
-				seen.add(`${it.title}|${it.source}`.toLowerCase());
-			}
-			// Cap per-node seen cache so memory never grows unbounded
-			if (seen.size > 200) {
-				const trimmed = [...seen].slice(-120);
-				announcedAudioKeys.set(node.id, new Set(trimmed));
-			}
-
-			const spoken = toSpeak
-				.map((it) => formatAudioTemplate(node.config.speakTemplate, it))
-				.filter(Boolean)
-				.join(" Next: ");
-			if (!spoken) continue;
-
-			lastAudioSpeakAt.set(node.id, now);
-			if (node.config.playChime !== false) soundEngine.playAlert();
-			speakAsNode(node.id, spoken, false);
-			setNodeStatus(
-				node.id,
-				"streaming",
-				`Speaking: ${toSpeak[0].title.slice(0, 48)}`,
-			);
-			logWhisper(`[${node.label}] ${toSpeak[0].title}`);
-		}
-	};
-
-	const formatWebhookBody = (
-		template: string | undefined,
-		item: WorldIntelItem,
-	): string => {
-		const tpl =
-			template?.trim() ||
-			'{"title":"{title}","summary":"{summary}","source":"{source}","url":"{url}"}';
-		const escapeJson = (s: string) => JSON.stringify(s).slice(1, -1);
-		const looksJson = tpl.startsWith("{") || tpl.startsWith("[");
-		const enc = (s: string) => (looksJson ? escapeJson(s) : s);
-		return tpl
-			.replaceAll("{json}", JSON.stringify(item))
-			.replaceAll("{title}", enc(item.title))
-			.replaceAll("{summary}", enc(item.summary))
-			.replaceAll("{source}", enc(item.source))
-			.replaceAll("{category}", enc(item.category))
-			.replaceAll("{url}", enc(item.url ?? ""))
-			.replaceAll("{region}", enc(item.regionLabel ?? ""))
-			.replaceAll("{lat}", item.lat !== undefined ? String(item.lat) : "null")
-			.replaceAll("{lng}", item.lng !== undefined ? String(item.lng) : "null");
+		runAudioOutputSinks(
+			curNodes,
+			audioMap,
+			{
+				announcedAudioKeys,
+				lastAudioSpeakAt,
+				isListening: listening,
+				isVoiceReplyEnabled: voiceReplyEnabled,
+				setNodeStatus,
+				playAlertChime: () => soundEngine.playAlert(),
+				speakAsNode,
+				logWhisper,
+			},
+			forceSpeakNodeId,
+		);
 	};
 
 	const processHttpSinks = async (
@@ -3107,194 +2951,27 @@ function ObservatoryHome() {
 		sinkMap: Record<string, WorldIntelItem[]>,
 		forceNodeId?: string,
 	) => {
-		const now = Date.now();
-		for (const node of curNodes) {
-			if (node.isGhost || node.specialKind !== "http-sink") continue;
-			const url = node.config.webhookUrl?.trim() ?? "";
-			const list = sinkMap[node.id] ?? [];
-			if (!url || list.length === 0) continue;
-
-			const forced = forceNodeId === node.id;
-			const seen = dispatchedSinkKeys.get(node.id) ?? new Set<string>();
-			const isFirstLoad = !dispatchedSinkKeys.has(node.id);
-			if (isFirstLoad) dispatchedSinkKeys.set(node.id, seen);
-
-			const mode = node.config.sendMode ?? "new-only";
-			const baseCooldown = Math.max(2000, node.config.cooldownMs ?? 15000);
-			const streak = sinkFailureStreaks.get(node.id) ?? 0;
-			const backoffMs =
-				streak > 0
-					? Math.min(300_000, baseCooldown * 2 ** Math.min(streak, 4))
-					: baseCooldown;
-			const lastAt = lastSinkDispatchAt.get(node.id) ?? 0;
-
-			// Seed existing items on initial load in new-only mode so reload never blasts webhooks.
-			if (!forced && isFirstLoad && mode === "new-only") {
-				for (const it of list) {
-					seen.add(`${it.title}|${it.source}`.toLowerCase());
-				}
-				setNodeStatus(
-					node.id,
-					"streaming",
-					`Armed · ${list.length} records seen (waiting for new)`,
-				);
-				continue;
-			}
-
-			const candidates = forced
-				? list
-				: mode === "latest"
-					? list
-					: list.filter(
-							(it) => !seen.has(`${it.title}|${it.source}`.toLowerCase()),
-						);
-			if (candidates.length === 0) continue;
-			if (!forced && now - lastAt < backoffMs) continue;
-
-			const maxItems = Math.max(1, Math.min(3, node.config.maxSentItems ?? 1));
-			const toSend = candidates.slice(0, maxItems);
-			lastSinkDispatchAt.set(node.id, now);
-			for (const it of toSend) {
-				seen.add(`${it.title}|${it.source}`.toLowerCase());
-			}
-			if (seen.size > 200) {
-				dispatchedSinkKeys.set(node.id, new Set([...seen].slice(-120)));
-			}
-
-			for (const it of toSend) {
-				try {
-					const res = await executeHttpSinkNode({
-						data: {
-							url,
-							method: node.config.webhookMethod ?? "POST",
-							headersJson: node.config.webhookHeadersJson,
-							body: formatWebhookBody(node.config.bodyTemplate, it),
-						},
-					});
-					const entry: HttpSinkDeliveryRecord = {
-						at: Date.now(),
-						ok: res.ok,
-						status: res.status,
-						latencyMs: res.latencyMs,
-						title: it.title,
-						error: res.error,
-					};
+		await runHttpOutputSinks(
+			curNodes,
+			sinkMap,
+			{
+				dispatchedSinkKeys,
+				lastSinkDispatchAt,
+				sinkFailureStreaks,
+				setNodeStatus,
+				executeHttpSink: (data) => executeHttpSinkNode({ data }),
+				appendSinkDelivery: (nodeId, entry) => {
 					setSinkDeliveriesByNode((prev) => ({
 						...prev,
-						[node.id]: [entry, ...(prev[node.id] ?? [])].slice(0, 5),
+						[nodeId]: [entry, ...(prev[nodeId] ?? [])].slice(0, 5),
 					}));
-					if (res.ok) {
-						sinkFailureStreaks.set(node.id, 0);
-						setNodes((prev) =>
-							prev.map((n) => {
-								if (n.id !== node.id) return n;
-								const m = (n.runtimeState.metrics ?? {}) as Record<
-									string,
-									unknown
-								>;
-								const sentCount =
-									(typeof m.sentCount === "number" ? m.sentCount : 0) + 1;
-								return {
-									...n,
-									runtimeState: {
-										...n.runtimeState,
-										status: "streaming",
-										metrics: {
-											...m,
-											sentCount,
-										} as typeof n.runtimeState.metrics,
-										lastEvent: `HTTP ${res.status} (${res.latencyMs}ms) · ${it.title.slice(0, 36)}`,
-										error: undefined,
-										lastUpdatedAt: Date.now(),
-									},
-								};
-							}),
-						);
-						for (const e of edges()) {
-							if (e.fromNode === node.id) pulseEdge(e.id);
-						}
-					} else {
-						const nextStreak = (sinkFailureStreaks.get(node.id) ?? 0) + 1;
-						sinkFailureStreaks.set(node.id, nextStreak);
-						const retrySec = Math.round(
-							Math.min(300_000, backoffMs * 2) / 1000,
-						);
-						setNodes((prev) =>
-							prev.map((n) => {
-								if (n.id !== node.id) return n;
-								const m = (n.runtimeState.metrics ?? {}) as Record<
-									string,
-									unknown
-								>;
-								const deliveryErrors =
-									(typeof m.deliveryErrors === "number"
-										? m.deliveryErrors
-										: 0) + 1;
-								return {
-									...n,
-									runtimeState: {
-										...n.runtimeState,
-										status: "error",
-										metrics: {
-											...m,
-											deliveryErrors,
-										} as typeof n.runtimeState.metrics,
-										lastEvent: `${res.error ?? `HTTP ${res.status}`} (retry in ${retrySec}s)`,
-										error: res.error ?? `HTTP ${res.status} dispatch error`,
-										lastUpdatedAt: Date.now(),
-									},
-								};
-							}),
-						);
-					}
-				} catch (err) {
-					const nextStreak = (sinkFailureStreaks.get(node.id) ?? 0) + 1;
-					sinkFailureStreaks.set(node.id, nextStreak);
-					const errMsg =
-						err instanceof Error ? err.message : "Webhook dispatch failed";
-					setSinkDeliveriesByNode((prev) => ({
-						...prev,
-						[node.id]: [
-							{
-								at: Date.now(),
-								ok: false,
-								status: 0,
-								latencyMs: 0,
-								title: it.title,
-								error: errMsg,
-							},
-							...(prev[node.id] ?? []),
-						].slice(0, 5),
-					}));
-					setNodes((prev) =>
-						prev.map((n) => {
-							if (n.id !== node.id) return n;
-							const m = (n.runtimeState.metrics ?? {}) as Record<
-								string,
-								unknown
-							>;
-							const deliveryErrors =
-								(typeof m.deliveryErrors === "number" ? m.deliveryErrors : 0) +
-								1;
-							return {
-								...n,
-								runtimeState: {
-									...n.runtimeState,
-									status: "error",
-									metrics: {
-										...m,
-										deliveryErrors,
-									} as typeof n.runtimeState.metrics,
-									lastEvent: errMsg,
-									error: errMsg,
-									lastUpdatedAt: Date.now(),
-								},
-							};
-						}),
-					);
-				}
-			}
-		}
+				},
+				updateNodes: setNodes,
+				getEdges: edges,
+				pulseEdge,
+			},
+			forceNodeId,
+		);
 	};
 
 	const runPipelinePass = async (
@@ -3743,69 +3420,101 @@ function ObservatoryHome() {
 
 	createEffect(() => {
 		const hydrated = workspaceHydrated();
-		const snap = buildWorkspaceSnapshot();
+		// Subscribe to workspace state signals without synchronously running JSON.stringify on every 1.3s telemetry tick
+		nodes();
+		edges();
+		memories();
+		intelFeed();
+		tasks();
+		chatByNode();
+		selectedId();
+		incidents();
+		sinkDeliveriesByNode();
+		voiceSettings();
+		voiceReplyEnabled();
+		conversationMode();
+		micSource();
+		sfxEnabled();
+		cinemaCam();
+		idleEnabled();
+		autoHealEnabled();
+		idleIntervalSec();
+		announceIdle();
+		runtimeRunning();
+		governanceMode();
+		allowDemoFallback();
+		timeMachineCheckpoints();
+		ideaShards();
+		threads();
+		plates();
+		activePlateId();
+		cognitiveLens();
+		ergonomics();
+		roomBridgeUrl();
 		if (!hydrated) return;
-		const structuralSig = JSON.stringify({
-			nodes: snap.nodes.map((n) => ({
-				id: n.id,
-				componentId: n.componentId,
-				specialKind: n.specialKind,
-				agentPresetId: n.agentPresetId,
-				label: n.label,
-				grid: n.grid,
-				turn: n.turn,
-				typeIndex: n.typeIndex,
-				config: n.config,
-			})),
-			edges: snap.edges,
-			memories: snap.memories,
-			intelCount: snap.intel.length,
-			intelHead: snap.intel[0]?.id ?? "",
-			tasksCount: snap.tasks?.length ?? 0,
-			tasksHead: snap.tasks?.map((t) => `${t.id}:${t.status}`).join(",") ?? "",
-			chatSig: Object.entries(snap.chatByNode ?? {})
-				.map(([k, v]) => `${k}:${v.length}`)
-				.join(","),
-			selectedId: snap.selectedId,
-			incidentsCount: snap.incidents?.length ?? 0,
-			storeCounts: Object.entries(snap.storeBuffers ?? {})
-				.map(([k, v]) => `${k}:${v.length}`)
-				.join(","),
-			cronRuns: Object.entries(snap.cronLastRuns ?? {})
-				.map(([k, v]) => `${k}:${v}`)
-				.join(","),
-			sinkLogCounts: Object.entries(snap.sinkDeliveries ?? {})
-				.map(([k, v]) => `${k}:${v.length}:${v[0]?.at ?? 0}`)
-				.join(","),
-			voiceSettings: snap.voiceSettings,
-			voiceReplyEnabled: snap.voiceReplyEnabled,
-			conversationMode: snap.conversationMode,
-			micSource: snap.micSource,
-			sfxEnabled: snap.sfxEnabled,
-			cinemaCam: snap.cinemaCam,
-			idleEnabled: snap.idleEnabled,
-			autoHealEnabled: snap.autoHealEnabled,
-			idleIntervalSec: snap.idleIntervalSec,
-			announceIdle: snap.announceIdle,
-			runtimeRunning: snap.runtimeRunning,
-			governanceMode: snap.governanceMode,
-			allowDemoFallback: snap.allowDemoFallback,
-		});
-		if (structuralSig === lastPersistedSig) return;
-		lastPersistedSig = structuralSig;
 
-		// Fast synchronous localStorage save so even immediate refreshes keep every change
 		window.clearTimeout(persistTimer);
 		persistTimer = window.setTimeout(() => {
+			const snap = buildWorkspaceSnapshot();
+			const structuralSig = JSON.stringify({
+				nodes: snap.nodes.map((n) => ({
+					id: n.id,
+					componentId: n.componentId,
+					specialKind: n.specialKind,
+					agentPresetId: n.agentPresetId,
+					label: n.label,
+					grid: n.grid,
+					turn: n.turn,
+					typeIndex: n.typeIndex,
+					config: n.config,
+				})),
+				edges: snap.edges,
+				memories: snap.memories,
+				intelCount: snap.intel.length,
+				intelHead: snap.intel[0]?.id ?? "",
+				tasksCount: snap.tasks?.length ?? 0,
+				tasksHead:
+					snap.tasks?.map((t) => `${t.id}:${t.status}`).join(",") ?? "",
+				chatSig: Object.entries(snap.chatByNode ?? {})
+					.map(([k, v]) => `${k}:${v.length}`)
+					.join(","),
+				selectedId: snap.selectedId,
+				incidentsCount: snap.incidents?.length ?? 0,
+				storeCounts: Object.entries(snap.storeBuffers ?? {})
+					.map(([k, v]) => `${k}:${v.length}`)
+					.join(","),
+				cronRuns: Object.entries(snap.cronLastRuns ?? {})
+					.map(([k, v]) => `${k}:${v}`)
+					.join(","),
+				sinkLogCounts: Object.entries(snap.sinkDeliveries ?? {})
+					.map(([k, v]) => `${k}:${v.length}:${v[0]?.at ?? 0}`)
+					.join(","),
+				voiceSettings: snap.voiceSettings,
+				voiceReplyEnabled: snap.voiceReplyEnabled,
+				conversationMode: snap.conversationMode,
+				micSource: snap.micSource,
+				sfxEnabled: snap.sfxEnabled,
+				cinemaCam: snap.cinemaCam,
+				idleEnabled: snap.idleEnabled,
+				autoHealEnabled: snap.autoHealEnabled,
+				idleIntervalSec: snap.idleIntervalSec,
+				announceIdle: snap.announceIdle,
+				runtimeRunning: snap.runtimeRunning,
+				governanceMode: snap.governanceMode,
+				allowDemoFallback: snap.allowDemoFallback,
+			});
+			if (structuralSig === lastPersistedSig) return;
+			lastPersistedSig = structuralSig;
+
 			savePersistedWorkspace(snap);
 			setLastSavedAt(snap.savedAt);
-		}, 120);
 
-		// Atomic disk write to `.observatory/state.json`
-		window.clearTimeout(diskPersistTimer);
-		diskPersistTimer = window.setTimeout(() => {
-			void saveOsState({ data: { stateJson: JSON.stringify(snap) } });
-		}, 450);
+			// Atomic disk write to `.observatory/state.json`
+			window.clearTimeout(diskPersistTimer);
+			diskPersistTimer = window.setTimeout(() => {
+				void saveOsState({ data: { stateJson: JSON.stringify(snap) } });
+			}, 450);
+		}, 240);
 	});
 
 	// Live client runtime loop: steps ADS-B & AIS streams, pulses 3D cables, runs Scout anomaly watch
@@ -5169,7 +4878,16 @@ function ObservatoryHome() {
 			() => setOrbitalStandby(true),
 			180_000,
 		);
+		let lastDreamActivityPingAt = 0;
+		const pingDreamUserActivity = () => {
+			const now = Date.now();
+			if (now - lastDreamActivityPingAt >= 60_000) {
+				lastDreamActivityPingAt = now;
+				void codingBridge.reportUserActivity();
+			}
+		};
 		const wakeChrome = () => {
+			pingDreamUserActivity();
 			setCinemaQuiet(false);
 			setOrbitalStandby(false);
 			if (dreamRanThisSession && !dawnActive()) {
@@ -5370,6 +5088,7 @@ function ObservatoryHome() {
 			allowDemoFallback,
 			governanceMode,
 			shouldPreempt: () => Boolean(opts?.isIdle && hasOpenUserGoals(tasks())),
+			isUserInitiated: () => !opts?.isIdle,
 			setNodeStatus,
 			onCommitMutation: commitMutation,
 			onProposeGhost: setGhostProposal,

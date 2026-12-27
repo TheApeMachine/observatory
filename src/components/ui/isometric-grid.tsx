@@ -1499,6 +1499,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				config.plinth.size + 0.28,
 			),
 		);
+		const arrivalSparkGeo = new THREE.SphereGeometry(0.16, 8, 8);
+		let lastSpotlightSig = "";
+		let cachedSpotlightSet = new Set<string>();
+		let lastXrayApplied: boolean | null = null;
 
 		const spawnMatCageAt = (gx: number, gz: number, color: string) => {
 			if (reducedMotion) return;
@@ -3994,7 +3998,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						// Crisp brief optical spark flash on destination collar
 						const endPt = safePointAt(bp.conduit.curve, 1);
 						if (endPt) {
-							const spGeo = new THREE.SphereGeometry(0.16, 8, 8);
 							const spMat = new THREE.MeshBasicMaterial({
 								color: bp.conduit.emissiveColor,
 								transparent: true,
@@ -4002,7 +4005,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 								blending: THREE.AdditiveBlending,
 								depthWrite: false,
 							});
-							const sp = new THREE.Mesh(spGeo, spMat);
+							const sp = new THREE.Mesh(arrivalSparkGeo, spMat);
 							sp.position.copy(endPt);
 							conduitsGroup.add(sp);
 							gsap.to(sp.scale, { x: 2.2, y: 2.2, z: 2.2, duration: 0.22 });
@@ -4011,7 +4014,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 								duration: 0.22,
 								onComplete: () => {
 									conduitsGroup.remove(sp);
-									spGeo.dispose();
 									spMat.dispose();
 								},
 							});
@@ -5000,49 +5002,67 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					setMemoryTags([]);
 				}
 
-				// Hold-Alt Ash Thorp Smoked-Glass X-Ray + Chiaroscuro Subgraph Spotlight
+				// Hold-Alt Ash Thorp Smoked-Glass X-Ray + Chiaroscuro Subgraph Spotlight (dirty-checked!)
 				const xray = Boolean(props.xrayActive);
-				const spotlightSet = new Set<string>();
-				if (props.selectedId) {
-					const q = [props.selectedId];
-					spotlightSet.add(props.selectedId);
-					while (q.length > 0) {
-						const cur = q.shift() as string;
-						for (const e of props.connections) {
-							if (e.fromNode === cur && !spotlightSet.has(e.toNode)) {
-								spotlightSet.add(e.toNode);
-								q.push(e.toNode);
-							}
-							if (e.toNode === cur && !spotlightSet.has(e.fromNode)) {
-								spotlightSet.add(e.fromNode);
-								q.push(e.fromNode);
+				let spotlightSig = `${props.selectedId ?? ""}|${xray ? 1 : 0}|${rigs.size}|${conduitRigs.length}#`;
+				for (const e of props.connections) {
+					if (!e.isGhost) spotlightSig += `${e.fromNode}>${e.toNode}|`;
+				}
+				if (spotlightSig !== lastSpotlightSig) {
+					lastSpotlightSig = spotlightSig;
+					cachedSpotlightSet = new Set<string>();
+					if (props.selectedId) {
+						const q = [props.selectedId];
+						cachedSpotlightSet.add(props.selectedId);
+						while (q.length > 0) {
+							const cur = q.shift() as string;
+							for (const e of props.connections) {
+								if (e.fromNode === cur && !cachedSpotlightSet.has(e.toNode)) {
+									cachedSpotlightSet.add(e.toNode);
+									q.push(e.toNode);
+								}
+								if (e.toNode === cur && !cachedSpotlightSet.has(e.fromNode)) {
+									cachedSpotlightSet.add(e.fromNode);
+									q.push(e.fromNode);
+								}
 							}
 						}
 					}
+					const hasSpotlight = cachedSpotlightSet.size > 0 && !xray;
+					// True chiaroscuro on conduits: dim unrelated cables to uAlpha = 0.22
+					for (const c of conduitRigs) {
+						if (c.conn.isGhost) continue;
+						const cableLit =
+							!hasSpotlight ||
+							(cachedSpotlightSet.has(c.conn.fromNode) &&
+								cachedSpotlightSet.has(c.conn.toNode));
+						c.tubeMat.uniforms.uAlpha.value = cableLit ? 0.95 : 0.22;
+					}
+					for (const rig of rigs.values()) {
+						if (rig.isGhost) continue;
+						const inFocus = !hasSpotlight || cachedSpotlightSet.has(rig.node.id);
+						if (rig.holoScreen) {
+							rig.holoScreen.group.traverse((o) => {
+								if (
+									o instanceof THREE.Mesh &&
+									o.material instanceof THREE.MeshBasicMaterial
+								) {
+									o.material.opacity = inFocus ? 0.94 : 0.36;
+								}
+							});
+						}
+					}
 				}
-				const hasSpotlight = spotlightSet.size > 0 && !xray;
-				// True chiaroscuro on conduits: dim unrelated cables to uAlpha = 0.22
-				for (const c of conduitRigs) {
-					if (c.conn.isGhost) continue;
-					const cableLit =
-						!hasSpotlight ||
-						(spotlightSet.has(c.conn.fromNode) &&
-							spotlightSet.has(c.conn.toNode));
-					c.tubeMat.uniforms.uAlpha.value = cableLit ? 0.95 : 0.22;
-				}
+
+				// Dirty-check xrayActive material overrides (only traverse when xray changes or new rig mounts)
+				const xrayChanged = xray !== lastXrayApplied;
+				lastXrayApplied = xray;
 				for (const rig of rigs.values()) {
 					if (rig.isGhost) continue;
-					const inFocus = !hasSpotlight || spotlightSet.has(rig.node.id);
-					if (rig.holoScreen) {
-						rig.holoScreen.group.traverse((o) => {
-							if (
-								o instanceof THREE.Mesh &&
-								o.material instanceof THREE.MeshBasicMaterial
-							) {
-								o.material.opacity = inFocus ? 0.94 : 0.36;
-							}
-						});
+					if (!xrayChanged && rig.model.root.userData._xrayApplied === xray) {
+						continue;
 					}
+					rig.model.root.userData._xrayApplied = xray;
 					rig.model.root.traverse((obj) => {
 						if (
 							obj instanceof THREE.Mesh &&
@@ -5232,6 +5252,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			composer.dispose();
 			composerTarget.dispose();
 			matCageGeo.dispose();
+			arrivalSparkGeo.dispose();
 			haloGeo.dispose();
 			packetGeo.dispose();
 			slotGeo.dispose();

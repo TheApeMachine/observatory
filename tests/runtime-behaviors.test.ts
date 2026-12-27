@@ -20,13 +20,21 @@ import {
 } from "../src/server/secrets-vault";
 import {
 	checkOutboundUrlPolicy,
+	checkOutboundUrlPolicyWithDns,
 	checkTokenBudgetPolicy,
+	DEFAULT_WARDEN_POLICY,
 	getSessionTokenUsage,
 	isPrivateOrMetadataHost,
 	recordTokenUsage,
 	resetSessionTokenUsage,
 	saveWardenPolicy,
 } from "../src/server/warden-policy";
+import { GraphPipelineEngine } from "../src/lib/pipeline-engine";
+import { extractWorkflowBlueprint } from "../src/lib/workflow-blueprint";
+import {
+	collapseNodesToModule,
+	unpackModuleNodesAndEdges,
+} from "../src/lib/module-graph";
 
 test("warden-policy: blocks metadata, RFC1918, loopback & enforces allow/deny + token budget", () => {
 	assert.equal(isPrivateOrMetadataHost("169.254.169.254"), true);
@@ -190,4 +198,213 @@ test("auto-layout: produces collision-free integer grid coordinates for DAG lane
 	assert.equal(layout.size, 5);
 	const cells = new Set([...layout.values()].map(([x, z]) => `${x},${z}`));
 	assert.equal(cells.size, 5, "zero grid collisions");
+});
+
+test("warden-policy: blocks DNS-rebinding domains and local Vite/MCP ports (3000, 3200-3299)", async () => {
+	// 1. Port 3000 and 3200-3299 blocked even when allowPrivateIps is true
+	const port3000 = checkOutboundUrlPolicy("http://127.0.0.1:3000/api", {
+		kind: "fetch",
+		policy: { ...DEFAULT_WARDEN_POLICY, allowPrivateIps: true, allowedPrivateHosts: [] },
+	});
+	assert.equal(port3000.ok, false);
+	assert.match(port3000.reason ?? "", /port 3000/i);
+
+	const port3205 = checkOutboundUrlPolicy("http://localhost:3205/mcp", {
+		kind: "fetch",
+		policy: { ...DEFAULT_WARDEN_POLICY, allowPrivateIps: true, allowedPrivateHosts: [] },
+	});
+	assert.equal(port3205.ok, false);
+	assert.match(port3205.reason ?? "", /port 3205/i);
+
+	// 2. DNS-rebinding domain resolving to 127.0.0.1 or 169.254.169.254 is blocked
+	const rebindLoopback = await checkOutboundUrlPolicyWithDns(
+		"https://rebind.attacker.example/data",
+		{
+			kind: "fetch",
+			policy: { ...DEFAULT_WARDEN_POLICY, allowPrivateIps: false, allowedPrivateHosts: [] },
+			lookupFn: async () => [{ address: "127.0.0.1", family: 4 }],
+		},
+	);
+	assert.equal(rebindLoopback.ok, false);
+	assert.match(rebindLoopback.reason ?? "", /DNS-rebinding SSRF guard/i);
+
+	const nipIo = await checkOutboundUrlPolicyWithDns(
+		"http://127.0.0.1.nip.io:8080/secret",
+		{
+			kind: "fetch",
+			policy: { ...DEFAULT_WARDEN_POLICY, allowPrivateIps: false, allowedPrivateHosts: [] },
+		},
+	);
+	assert.equal(nipIo.ok, false);
+	assert.match(nipIo.reason ?? "", /DNS-rebinding/i);
+});
+
+test("pipeline-engine: diff-watcher preserves emitted deltas across unrelated pipeline ticks", async () => {
+	const engine = new GraphPipelineEngine();
+	const mkNode = (
+		id: string,
+		specialKind: GraphNode["specialKind"],
+		config: GraphNode["config"] = {},
+	): GraphNode => ({
+		id,
+		componentId: "api-gateway",
+		specialKind,
+		label: id,
+		category: "Composable Pipelines",
+		grid: [0, 0],
+		turn: 0,
+		typeIndex: 0,
+		stateIndex: 0,
+		region: { label: "Local", lng: 0, lat: 0 },
+		config,
+		runtimeState: { status: "idle", metrics: {} },
+	});
+
+	const nodes: GraphNode[] = [
+		mkNode("stream-a", "stream-source"),
+		mkNode("diff-1", "diff-watcher", { diffKeyField: "title" }),
+		mkNode("disp-1", "intel-reader-display"),
+		mkNode("stream-unrelated", "stream-source"),
+	];
+	const edges: GraphEdge[] = [
+		{
+			id: "e1",
+			fromNode: "stream-a",
+			fromPort: 0,
+			toNode: "diff-1",
+			toPort: 0,
+			protocol: "sse",
+			contract: "data_stream",
+		},
+		{
+			id: "e2",
+			fromNode: "diff-1",
+			fromPort: 0,
+			toNode: "disp-1",
+			toPort: 0,
+			protocol: "sse",
+			contract: "data_stream",
+		},
+	];
+
+	engine.ingestExternalRecords("stream-a", [
+		{
+			id: "item-1",
+			title: "Alpha Signal",
+			summary: "v1",
+			source: "test",
+			category: "intel",
+			timestamp: 1000,
+		},
+	]);
+
+	const res1 = await engine.stepGraph(nodes, edges);
+	assert.equal(res1.recordsByNode["diff-1"]?.length, 1);
+	assert.match(res1.recordsByNode["diff-1"][0].summary, /\[ADDED\]/);
+	assert.equal(res1.recordsByNode["disp-1"]?.length, 1);
+
+	// Unrelated node updates; stream-a input to diff-1 has NOT changed
+	engine.ingestExternalRecords("stream-unrelated", [
+		{
+			id: "other-1",
+			title: "Unrelated",
+			summary: "ping",
+			source: "other",
+			category: "intel",
+			timestamp: 2000,
+		},
+	]);
+	const res2 = await engine.stepGraph(nodes, edges);
+	assert.equal(
+		res2.recordsByNode["diff-1"]?.length,
+		1,
+		"diff-watcher should preserve cached deltas when its own upstream input has not changed",
+	);
+	assert.equal(res2.recordsByNode["disp-1"]?.length, 1);
+});
+
+test("workflow-blueprint & module-graph: preserves Pipelines 2.0 node kinds and reconciles collapsed module edges on unpack", () => {
+	const mk = (
+		id: string,
+		specialKind: GraphNode["specialKind"],
+		gx = 0,
+	): GraphNode => ({
+		id,
+		componentId: "api-gateway",
+		specialKind,
+		label: id,
+		category: "Composable Pipelines",
+		grid: [gx, 0],
+		turn: 0,
+		typeIndex: 0,
+		stateIndex: 0,
+		region: { label: "Local", lng: 0, lat: 0 },
+		config: {},
+		runtimeState: { status: "idle", metrics: {} },
+	});
+
+	const nodes: GraphNode[] = [
+		mk("src", "stream-source", -2),
+		mk("diff", "diff-watcher", -1),
+		mk("join", "merge-join", 0),
+		mk("gate", "approval-gate", 1),
+		mk("disp", "intel-reader-display", 2),
+		mk("extra-sink", "http-sink", 3),
+	];
+	const edges: GraphEdge[] = [
+		{ id: "e-in", fromNode: "src", fromPort: 0, toNode: "diff", toPort: 0, protocol: "sse", contract: "data_stream" },
+		{ id: "e-mid", fromNode: "diff", fromPort: 0, toNode: "join", toPort: 0, protocol: "sse", contract: "data_stream" },
+		{ id: "e-mid2", fromNode: "join", fromPort: 0, toNode: "gate", toPort: 0, protocol: "sse", contract: "data_stream" },
+		{ id: "e-out", fromNode: "gate", fromPort: 0, toNode: "disp", toPort: 0, protocol: "sse", contract: "data_stream" },
+	];
+
+	// 1. Verify extractWorkflowBlueprint keeps diff-watcher, merge-join, approval-gate, stream-source
+	const bp = extractWorkflowBlueprint(nodes, edges, "Pipelines 2.0", "test");
+	const exportedKinds = new Set(bp.nodes.map((n) => n.specialKind));
+	assert.ok(exportedKinds.has("stream-source"));
+	assert.ok(exportedKinds.has("diff-watcher"));
+	assert.ok(exportedKinds.has("merge-join"));
+	assert.ok(exportedKinds.has("approval-gate"));
+
+	// 2. Collapse ["diff", "join", "gate"] into a module
+	const collapsed = collapseNodesToModule(
+		nodes,
+		edges,
+		["diff", "join", "gate"],
+		"mod-test",
+	);
+	assert.ok(collapsed);
+
+	// While collapsed: delete the outgoing edge to "disp" and wire a NEW outgoing edge from "mod-test" to "extra-sink"
+	const newEdge: GraphEdge = {
+		id: "e-new-out",
+		fromNode: "mod-test",
+		fromPort: 0,
+		toNode: "extra-sink",
+		toPort: 0,
+		protocol: "https",
+		contract: "data_stream",
+	};
+	const editedEdges = collapsed.nextEdges
+		.filter((e) => !(e.fromNode === "mod-test" && e.toNode === "disp"))
+		.concat(newEdge);
+
+	const unpacked = unpackModuleNodesAndEdges(
+		collapsed.nextNodes,
+		editedEdges,
+		"mod-test",
+	);
+	assert.ok(unpacked);
+	// Deleted edge to "disp" must NOT be resurrected
+	assert.equal(
+		unpacked.restoredEdges.some((e) => e.toNode === "disp"),
+		false,
+		"Deleted boundary edge should not be resurrected on unpack",
+	);
+	// Newly wired edge to "extra-sink" must be re-attached to the module's exit internal node ("gate")
+	const reattached = unpacked.restoredEdges.find(
+		(e) => e.toNode === "extra-sink",
+	);
+	assert.ok(reattached, "Newly wired edge on collapsed module should be preserved");
+	assert.equal(reattached.fromNode, "gate");
 });

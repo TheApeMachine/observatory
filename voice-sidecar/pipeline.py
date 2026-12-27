@@ -43,7 +43,10 @@ from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketParams,
     FastAPIWebsocketTransport,
 )
-from pipecat.turns.user_stop import SpeechTimeoutUserTurnStopStrategy
+from pipecat.turns.user_stop import (
+    SpeechTimeoutUserTurnStopStrategy,
+    TurnAnalyzerUserTurnStopStrategy,
+)
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.utils.context.llm_context_summarization import (
     LLMAutoContextSummarizationConfig,
@@ -72,6 +75,7 @@ from thinking import (
     without_thoughts,
 )
 from tools import OwedAnswer, RelayRTVIProcessor, ToolRelay, register_tools, tools_schema
+from turn_detector import create_pipecat_turn_analyzer
 
 AUDIO_IN_RATE = 16000
 AUDIO_OUT_RATE = 24000
@@ -738,6 +742,12 @@ def build_worker(
     if config.push_to_talk:
         ptt = PushToTalkStopStrategy()
         strategies = UserTurnStrategies(stop=[ptt])
+    else:
+        smart_analyzer, _ = create_pipecat_turn_analyzer(use_onnx=True)
+        if smart_analyzer is not None:
+            strategies = UserTurnStrategies(
+                stop=[TurnAnalyzerUserTurnStopStrategy(turn_analyzer=smart_analyzer)]
+            )
 
     user_params = LLMUserAggregatorParams(
         empty_user_turn=EmptyTurnUnlessCommand(gate),

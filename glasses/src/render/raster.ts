@@ -113,6 +113,7 @@ export function tileToGray4Packed(
   frame: Uint8Array,
   frameW: number,
   tileX: number,
+  tileY: number,
   tileW: number,
   tileH: number,
 ): number[] {
@@ -120,7 +121,7 @@ export function tileToGray4Packed(
   for (let i = 0; i < tileW * tileH; i++) {
     const x = i % tileW;
     const y = Math.floor(i / tileW);
-    const v = frame[y * frameW + tileX + x] & 0x0f;
+    const v = frame[(tileY + y) * frameW + tileX + x] & 0x0f;
     const byteIndex = Math.floor(i / 2);
     out[byteIndex] =
       i % 2 === 0 ? (out[byteIndex] ?? 0) | (v << 4) : (out[byteIndex] ?? 0) | v;
