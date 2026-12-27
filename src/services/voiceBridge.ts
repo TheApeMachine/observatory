@@ -139,6 +139,7 @@ export interface ObservatoryOsContext {
 		contradictsIds?: string[];
 	}>;
 	pilotCadence?: string;
+	salience?: string;
 }
 
 export interface VoiceOsActionEvent {

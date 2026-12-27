@@ -9,8 +9,8 @@ import {
 } from "solid-js";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { Reflector } from "three/examples/jsm/objects/Reflector.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { Reflector } from "three/examples/jsm/objects/Reflector.js";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
@@ -21,15 +21,6 @@ import type { LipSyncMetrics } from "../../lib/audio-mixer";
 import { buildFilletedCurvePath, ChannelRouter } from "../../lib/edge-router";
 import { createExtensionRuntime } from "../../lib/extensions/registry";
 import { buildGlobeNodeModel } from "../../lib/globe-node-builder";
-import {
-	createNodeHoloScreen,
-	type NodeHoloScreenHandle,
-} from "../../lib/holo-screen-builder";
-import {
-	createMasterOsHead,
-	type DelegationTarget,
-	type OsHeadMood,
-} from "../../lib/os-head-builder";
 import {
 	type AgentSpeechBubble,
 	type ConstructionBeamEvent,
@@ -49,6 +40,10 @@ import {
 	type WorldIntelItem,
 } from "../../lib/graph-ir";
 import {
+	createNodeHoloScreen,
+	type NodeHoloScreenHandle,
+} from "../../lib/holo-screen-builder";
+import {
 	applyState,
 	type BuiltPort,
 	buildModel,
@@ -65,9 +60,12 @@ import {
 	swapIn,
 } from "../../lib/mockup-catalog";
 import {
-	computeBoardHalf,
-	getNodePorts,
-} from "../../lib/os-runtime";
+	createMasterOsHead,
+	type DelegationTarget,
+	type OsHeadMood,
+} from "../../lib/os-head-builder";
+import { computeBoardHalf, getNodePorts } from "../../lib/os-runtime";
+import { computeNodePatina } from "../../lib/patina";
 import {
 	buildReaderNodeModel,
 	type SpatialNodeBuiltModel,
@@ -207,7 +205,11 @@ interface IsometricGridProps {
 		save?: boolean;
 	} | null;
 	onCamSlate?: (label: string, hardCut: boolean) => void;
-	onMacroFoley?: (active: boolean, kind: string | null, proximity: number) => void;
+	onMacroFoley?: (
+		active: boolean,
+		kind: string | null,
+		proximity: number,
+	) => void;
 	// Pillars 1-9 lean plugin state & interaction hooks
 	onInspectWire?: (edgeId: string) => void;
 	onSelectMemoryStar?: (memoryId: string) => void;
@@ -460,7 +462,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		| ((port: PortRef, clientX: number, clientY: number) => void)
 		| undefined;
 	let flyPresetFn:
-		| ((preset: "overview" | "focus" | "top" | "low" | "sky", nodeId?: string) => void)
+		| ((
+				preset: "overview" | "focus" | "top" | "low" | "sky",
+				nodeId?: string,
+		  ) => void)
 		| undefined;
 	let diveIntoGlobeFn: ((nodeId: string) => void) | undefined;
 
@@ -746,7 +751,14 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		const moodTargetColor = new THREE.Color("#818CF8");
 		let moodTargetIntensity = 0.85;
 		// Voice-coupled downward spotlight beneath Master Core (ripples cyan/amber light onto table as OS speaks)
-		const voiceSpot = new THREE.SpotLight(0x38bdf8, 0.9, 18, Math.PI * 0.36, 0.85, 1.4);
+		const voiceSpot = new THREE.SpotLight(
+			0x38bdf8,
+			0.9,
+			18,
+			Math.PI * 0.36,
+			0.85,
+			1.4,
+		);
 		voiceSpot.position.set(0, 4.9, -3.5);
 		voiceSpot.target.position.set(0, 0, -2.5);
 		scene.add(voiceSpot, voiceSpot.target);
@@ -840,7 +852,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					const x = Math.random() * sz;
 					const y = Math.random() * sz;
 					const a = Math.random() * 0.04;
-					cctx.fillStyle = Math.random() > 0.5 ? `rgba(180,210,255,${a})` : `rgba(0,0,0,${a * 1.4})`;
+					cctx.fillStyle =
+						Math.random() > 0.5
+							? `rgba(180,210,255,${a})`
+							: `rgba(0,0,0,${a * 1.4})`;
 					cctx.fillRect(x, y, 2 + Math.random() * 6, 1);
 					const rv = 155 + Math.floor(Math.random() * 55);
 					rctx.fillStyle = `rgb(${rv},${rv},${rv})`;
@@ -876,8 +891,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 
 		// Dynamically Expanding Architectural Control Plane + Sculpted Tabletop Pedestal
 		let currentGridHalf = GRID_HALF;
-		const computePlateSpan = (half: number) =>
-			(half * 2 + 1) * GRID_STEP + 1.4;
+		const computePlateSpan = (half: number) => (half * 2 + 1) * GRID_STEP + 1.4;
 		let PLATE_SPAN = computePlateSpan(currentGridHalf);
 		let floorGeo = new THREE.BoxGeometry(PLATE_SPAN, 0.28, PLATE_SPAN);
 		const floorMat = new THREE.MeshStandardMaterial({
@@ -901,7 +915,11 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		const tmGroup = new THREE.Group();
 		tmGroup.name = "time-machine-ghosts";
 		world.add(tmGroup);
-		const tmGeo = new THREE.BoxGeometry(config.plinth.size * 0.88, 0.9, config.plinth.size * 0.88);
+		const tmGeo = new THREE.BoxGeometry(
+			config.plinth.size * 0.88,
+			0.9,
+			config.plinth.size * 0.88,
+		);
 		const tmMat = new THREE.MeshBasicMaterial({
 			color: 0xf59e0b,
 			transparent: true,
@@ -917,7 +935,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		let lastTmSig = "";
 
 		// Subtle low-res planar reflection gleaming softly through the brushed dark slate tabletop
-		let reflectorGeo = new THREE.PlaneGeometry(PLATE_SPAN - 0.16, PLATE_SPAN - 0.16);
+		let reflectorGeo = new THREE.PlaneGeometry(
+			PLATE_SPAN - 0.16,
+			PLATE_SPAN - 0.16,
+		);
 		const tableReflector = new Reflector(reflectorGeo, {
 			clipBias: 0.004,
 			textureWidth: 512,
@@ -946,7 +967,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			return new THREE.CanvasTexture(c);
 		};
 		const contactAoTex = buildAoTexture();
-		const contactAoGeo = new THREE.PlaneGeometry(config.plinth.size * 1.48, config.plinth.size * 1.48);
+		const contactAoGeo = new THREE.PlaneGeometry(
+			config.plinth.size * 1.48,
+			config.plinth.size * 1.48,
+		);
 		const contactAoMat = new THREE.MeshBasicMaterial({
 			map: contactAoTex,
 			transparent: true,
@@ -1368,7 +1392,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			oldFloor.dispose();
 
 			const oldReflector = reflectorGeo;
-			reflectorGeo = new THREE.PlaneGeometry(PLATE_SPAN - 0.16, PLATE_SPAN - 0.16);
+			reflectorGeo = new THREE.PlaneGeometry(
+				PLATE_SPAN - 0.16,
+				PLATE_SPAN - 0.16,
+			);
 			tableReflector.geometry = reflectorGeo;
 			oldReflector.dispose();
 
@@ -1667,11 +1694,16 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 							spawnMatCageAt(gx, gz, node.isGhost ? "#38BDF8" : accentColor);
 							// Vertical clipping-plane scanline materialization (prints node upward!)
 							const topY = Math.max(1.8, (model.extent.y1 ?? 1.8) + 0.35);
-							const clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0.05);
+							const clipPlane = new THREE.Plane(
+								new THREE.Vector3(0, -1, 0),
+								0.05,
+							);
 							const mats: THREE.Material[] = [];
 							model.root.traverse((obj) => {
 								if (obj instanceof THREE.Mesh) {
-									const arr = Array.isArray(obj.material) ? obj.material : [obj.material];
+									const arr = Array.isArray(obj.material)
+										? obj.material
+										: [obj.material];
 									for (const m of arr) {
 										if (!mats.includes(m)) {
 											m.clippingPlanes = [clipPlane];
@@ -1680,7 +1712,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 									}
 								}
 							});
-							const laserGeo = new THREE.PlaneGeometry(PLINTH_HALF * 2.15, PLINTH_HALF * 2.15);
+							const laserGeo = new THREE.PlaneGeometry(
+								PLINTH_HALF * 2.15,
+								PLINTH_HALF * 2.15,
+							);
 							const laserMat = new THREE.MeshBasicMaterial({
 								color: new THREE.Color(node.isGhost ? "#38BDF8" : accentColor),
 								transparent: true,
@@ -2191,7 +2226,9 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						uniforms: {
 							uTime: { value: 0 },
 							uSpeed: { value: opticalSpeed },
-							uPulseIntensity: { value: conn.isGhost ? 0.85 : isGeo || isLlm ? 0.78 : 0.52 },
+							uPulseIntensity: {
+								value: conn.isGhost ? 0.85 : isGeo || isLlm ? 0.78 : 0.52,
+							},
 							uColor: { value: emCol },
 							uBaseColor: { value: bCol },
 							uAlpha: { value: conn.isGhost ? 0.58 : 0.95 },
@@ -2236,7 +2273,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 							duration: 0.48,
 							ease: "power2.out",
 							onUpdate: () => {
-								const count = Math.floor(totalIdx * trace.p / 3) * 3;
+								const count = Math.floor((totalIdx * trace.p) / 3) * 3;
 								tubeGeo.setDrawRange(0, count);
 							},
 							onComplete: () => {
@@ -2755,7 +2792,11 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			return { pos: [16.5, 15.2, 19.2], target: [0, 0.6, 0], fov: 38 };
 		};
 
-		const applyCamInstant = (pos: THREE.Vector3, target: THREE.Vector3, fov: number) => {
+		const applyCamInstant = (
+			pos: THREE.Vector3,
+			target: THREE.Vector3,
+			fov: number,
+		) => {
 			cancelFlight();
 			focusRackPulse = 0;
 			camera.position.copy(pos);
@@ -2833,11 +2874,23 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				return;
 			}
 			if (preset === "top") {
-				flyTo(new THREE.Vector3(0.01, 30, 5.2), new THREE.Vector3(0, 0.3, 0), 0.9, undefined, 40);
+				flyTo(
+					new THREE.Vector3(0.01, 30, 5.2),
+					new THREE.Vector3(0, 0.3, 0),
+					0.9,
+					undefined,
+					40,
+				);
 				return;
 			}
 			if (preset === "low") {
-				flyTo(new THREE.Vector3(19.5, 5.8, 17.5), new THREE.Vector3(0, 1.3, 0), 0.9, undefined, 32);
+				flyTo(
+					new THREE.Vector3(19.5, 5.8, 17.5),
+					new THREE.Vector3(0, 1.3, 0),
+					0.9,
+					undefined,
+					32,
+				);
 				return;
 			}
 			const targetId = nodeId ?? props.selectedId;
@@ -2848,7 +2901,13 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				rig.model.extent.y1 * 0.55,
 				rig.holder.position.z,
 			);
-			flyTo(center.clone().add(new THREE.Vector3(5.6, 4.5, 6.6)), center, 0.85, undefined, 29);
+			flyTo(
+				center.clone().add(new THREE.Vector3(5.6, 4.5, 6.6)),
+				center,
+				0.85,
+				undefined,
+				29,
+			);
 		};
 
 		triggerRewindFn = () => {
@@ -2953,7 +3012,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			height = rect.height;
 			camera.aspect = width / Math.max(height, 1);
 			camera.updateProjectionMatrix();
-			const pr = Math.min(window.devicePixelRatio, config.renderer.maxPixelRatio);
+			const pr = Math.min(
+				window.devicePixelRatio,
+				config.renderer.maxPixelRatio,
+			);
 			renderer.setPixelRatio(pr);
 			renderer.setSize(width, height, false);
 			composer.setPixelRatio(pr);
@@ -3301,7 +3363,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		const pickReaderActionAt = (
 			clientX: number,
 			clientY: number,
-		): { nodeId: string; action: "prev" | "next" | "read" | "globe" } | null => {
+		): {
+			nodeId: string;
+			action: "prev" | "next" | "read" | "globe";
+		} | null => {
 			if (!canvasEl) return null;
 			const rect = canvasEl.getBoundingClientRect();
 			pointer.set(
@@ -3374,11 +3439,11 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					? null
 					: pickReaderActionAt(e.clientX, e.clientY);
 				if (canvasEl) {
-					canvasEl.style.cursor =
-						hitPort || hitReader ? "pointer" : "";
+					canvasEl.style.cursor = hitPort || hitReader ? "pointer" : "";
 				}
 
-				const cid = hitPort || hitReader ? null : pickConduitAt(e.clientX, e.clientY);
+				const cid =
+					hitPort || hitReader ? null : pickConduitAt(e.clientX, e.clientY);
 				if (cid !== hoveredConduitId) {
 					hoveredConduitId = cid;
 					syncHighlights();
@@ -3447,9 +3512,11 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				);
 				raycaster.setFromCamera(pointer, camera);
 				const monoGroup = world.getObjectByName("ext-artifact-monoliths");
-				if (monoGroup && monoGroup.visible) {
+				if (monoGroup?.visible) {
 					const mHits = raycaster.intersectObjects(monoGroup.children, true);
-					const artHit = mHits.find((h) => Boolean(h.object.userData?.artifactId));
+					const artHit = mHits.find((h) =>
+						Boolean(h.object.userData?.artifactId),
+					);
 					if (artHit) {
 						props.onPromoteArtifact(
 							String(artHit.object.userData.artifactId),
@@ -3701,7 +3768,9 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						rig.model.root.rotation.x = 0;
 						rig.model.root.rotation.z = 0;
 					} else if (!rig.isGhost) {
-						const targetLift = isMovingThis ? 0.85 + Math.sin(t * 3.6) * 0.04 : 0;
+						const targetLift = isMovingThis
+							? 0.85 + Math.sin(t * 3.6) * 0.04
+							: 0;
 						if (rig.wasMoving && !isMovingThis) {
 							// Dropped onto target cell: micro-bounce impulse + floor shockwave
 							rig.liftVelY = -1.8;
@@ -3712,7 +3781,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						const damp = isMovingThis ? 9 : 11;
 						const accY = (targetLift - rig.liftY) * stiff - rig.liftVelY * damp;
 						rig.liftVelY += accY * Math.min(0.04, dt);
-						rig.liftY = Math.max(0, rig.liftY + rig.liftVelY * Math.min(0.04, dt));
+						rig.liftY = Math.max(
+							0,
+							rig.liftY + rig.liftVelY * Math.min(0.04, dt),
+						);
 						rig.holder.position.y = rig.liftY;
 
 						// Horizontally glide toward hovered slot while moving, banking softly into turns
@@ -3729,13 +3801,19 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						const lerpK = Math.min(1, dt * (isMovingThis ? 11 : 14));
 						rig.visOffsetX += (wantOffX - rig.visOffsetX) * lerpK;
 						rig.visOffsetZ += (wantOffZ - rig.visOffsetZ) * lerpK;
-						rig.holder.position.x = rig.node.grid[0] * GRID_STEP + rig.visOffsetX;
-						rig.holder.position.z = rig.node.grid[1] * GRID_STEP + rig.visOffsetZ;
+						rig.holder.position.x =
+							rig.node.grid[0] * GRID_STEP + rig.visOffsetX;
+						rig.holder.position.z =
+							rig.node.grid[1] * GRID_STEP + rig.visOffsetZ;
 
 						const vx = (rig.visOffsetX - prevOX) / Math.max(0.008, dt);
 						const vz = (rig.visOffsetZ - prevOZ) / Math.max(0.008, dt);
-						const wantTiltZ = isMovingThis ? Math.max(-0.22, Math.min(0.22, -vx * 0.025)) : 0;
-						const wantTiltX = isMovingThis ? Math.max(-0.22, Math.min(0.22, vz * 0.025)) : 0;
+						const wantTiltZ = isMovingThis
+							? Math.max(-0.22, Math.min(0.22, -vx * 0.025))
+							: 0;
+						const wantTiltX = isMovingThis
+							? Math.max(-0.22, Math.min(0.22, vz * 0.025))
+							: 0;
 						rig.tiltX += (wantTiltX - rig.tiltX) * Math.min(1, dt * 10);
 						rig.tiltZ += (wantTiltZ - rig.tiltZ) * Math.min(1, dt * 10);
 						rig.model.root.rotation.x = rig.tiltX;
@@ -4265,7 +4343,11 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				const watchingInteraction = Boolean(
 					props.placement || props.movingNodeId || activeDrag,
 				);
-				if (watchingInteraction && cursorWorldValid && now - lastCursorMoveAt < 2000) {
+				if (
+					watchingInteraction &&
+					cursorWorldValid &&
+					now - lastCursorMoveAt < 2000
+				) {
 					const idleRobots = [...rigs.values()]
 						.filter(
 							(r) =>
@@ -4295,7 +4377,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				const stock = props.filmStock ?? "observatory";
 				const density = props.visualDensity ?? "balanced";
 				const skyView = Boolean(props.skyViewActive);
-				const errorAlert = Boolean(props.errorAlertActive) || headMood === "error";
+				const errorAlert =
+					Boolean(props.errorAlertActive) || headMood === "error";
 				const dreamDim = props.dreamActive && !props.dawnActive ? 0.34 : 1.0;
 				const alertDim = errorAlert ? 0.65 : 1.0;
 				const skyDim = skyView ? 0.42 : 1.0;
@@ -4313,8 +4396,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					skyDim;
 				sun.intensity += (targetSunInt - sun.intensity) * 0.06;
 				hemi.intensity += (targetHemiInt - hemi.intensity) * 0.06;
-				floorMat.opacity += ((skyView ? 0.28 : baseFloorOpacity) - floorMat.opacity) * 0.06;
-				const baseBloom = density === "minimal" ? 0.14 : density === "cinema" ? 0.42 : 0.3;
+				floorMat.opacity +=
+					((skyView ? 0.28 : baseFloorOpacity) - floorMat.opacity) * 0.06;
+				const baseBloom =
+					density === "minimal" ? 0.14 : density === "cinema" ? 0.42 : 0.3;
 				bloomPass.strength += (baseBloom - bloomPass.strength) * 0.08;
 				cinemaPass.uniforms.uGrain.value =
 					density === "minimal" ? 0.004 : density === "cinema" ? 0.02 : 0.012;
@@ -4322,13 +4407,20 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				// DMX Cue A: 1.8s warm golden rim swell + conduit sweep on Discovery / Eureka beat
 				if (eurekaAge < EUREKA_DURATION) {
 					eurekaAge += dt;
-					const ek = Math.sin(Math.min(1, eurekaAge / EUREKA_DURATION) * Math.PI);
+					const ek = Math.sin(
+						Math.min(1, eurekaAge / EUREKA_DURATION) * Math.PI,
+					);
 					rim.color.lerpColors(rimBaseColor, rimGoldColor, ek);
 					rim.intensity = 0.72 + ek * 1.65;
-					masterHead.root.rotation.x = Math.sin(Math.min(1, eurekaAge / 1.1) * Math.PI) * 0.14;
+					masterHead.root.rotation.x =
+						Math.sin(Math.min(1, eurekaAge / 1.1) * Math.PI) * 0.14;
 					for (const c of conduitRigs) {
 						if (c.conn.isGhost) continue;
-						c.tubeMat.uniforms.uColor.value.lerpColors(c.emissiveColor, rimGoldColor, ek * 0.85);
+						c.tubeMat.uniforms.uColor.value.lerpColors(
+							c.emissiveColor,
+							rimGoldColor,
+							ek * 0.85,
+						);
 						c.tubeMat.uniforms.uPulseIntensity.value = 0.65 + ek * 0.9;
 					}
 				} else {
@@ -4336,7 +4428,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					for (const c of conduitRigs) {
 						if (c.conn.isGhost) continue;
 						c.tubeMat.uniforms.uColor.value.lerp(c.emissiveColor, 0.08);
-						c.tubeMat.uniforms.uPulseIntensity.value += (0.58 - c.tubeMat.uniforms.uPulseIntensity.value) * 0.06;
+						c.tubeMat.uniforms.uPulseIntensity.value +=
+							(0.58 - c.tubeMat.uniforms.uPulseIntensity.value) * 0.06;
 					}
 					if (stock === "andor") {
 						rim.color.setHex(0xf59e0b);
@@ -4394,10 +4487,16 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 							} else if (st === "streaming") {
 								score = 85;
 								hex = 0x2fd38a;
-							} else if (r.specialKind === "local-llm-provider" && st !== "idle") {
+							} else if (
+								r.specialKind === "local-llm-provider" &&
+								st !== "idle"
+							) {
 								score = 82;
 								hex = 0xa78bfa;
-							} else if (r.specialKind === "coding-agent" && (st !== "idle" || props.dreamActive)) {
+							} else if (
+								r.specialKind === "coding-agent" &&
+								(st !== "idle" || props.dreamActive)
+							) {
 								score = 78;
 								hex = 0xffb454;
 							} else if (st === "tool_calling" || st === "retrieving") {
@@ -4443,16 +4542,23 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 
 				// Update 4D Time Machine amber ghost silhouettes when scrubbing history
 				const tmList = props.timeMachineNodes ?? null;
-				const tmSig = tmList ? tmList.map((n) => `${n.id}@${n.grid[0]},${n.grid[1]}`).join("|") : "";
+				const tmSig = tmList
+					? tmList.map((n) => `${n.id}@${n.grid[0]},${n.grid[1]}`).join("|")
+					: "";
 				if (tmSig !== lastTmSig) {
 					lastTmSig = tmSig;
-					while (tmGroup.children.length > 0) tmGroup.remove(tmGroup.children[0]);
+					while (tmGroup.children.length > 0)
+						tmGroup.remove(tmGroup.children[0]);
 					if (tmList) {
 						for (const tn of tmList) {
 							const gMesh = new THREE.Mesh(tmGeo, tmMat);
 							const gEdge = new THREE.LineSegments(tmEdgeGeo, tmEdgeMat);
 							gMesh.add(gEdge);
-							gMesh.position.set(tn.grid[0] * GRID_STEP, 0.55, tn.grid[1] * GRID_STEP);
+							gMesh.position.set(
+								tn.grid[0] * GRID_STEP,
+								0.55,
+								tn.grid[1] * GRID_STEP,
+							);
 							tmGroup.add(gMesh);
 						}
 					}
@@ -4494,8 +4600,12 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					}
 				}
 
-				const reelRig = props.reelNodeId ? rigs.get(props.reelNodeId) : undefined;
-				const selRig = props.selectedId ? rigs.get(props.selectedId) : undefined;
+				const reelRig = props.reelNodeId
+					? rigs.get(props.reelNodeId)
+					: undefined;
+				const selRig = props.selectedId
+					? rigs.get(props.selectedId)
+					: undefined;
 
 				// Compute architectural floor sectors only when node/edge topology changes
 				let sectorsSig = "";
@@ -4522,18 +4632,29 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 							const cr = rigs.get(cur);
 							if (cr) comp.push(cr);
 							for (const e of props.connections) {
-								if (e.fromNode === cur && !visitedSec.has(e.toNode) && rigs.has(e.toNode)) {
+								if (
+									e.fromNode === cur &&
+									!visitedSec.has(e.toNode) &&
+									rigs.has(e.toNode)
+								) {
 									visitedSec.add(e.toNode);
 									q.push(e.toNode);
 								}
-								if (e.toNode === cur && !visitedSec.has(e.fromNode) && rigs.has(e.fromNode)) {
+								if (
+									e.toNode === cur &&
+									!visitedSec.has(e.fromNode) &&
+									rigs.has(e.fromNode)
+								) {
 									visitedSec.add(e.fromNode);
 									q.push(e.fromNode);
 								}
 							}
 						}
 						if (comp.length >= 2) {
-							let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+							let minX = Infinity,
+								maxX = -Infinity,
+								minZ = Infinity,
+								maxZ = -Infinity;
 							for (const cr of comp) {
 								minX = Math.min(minX, cr.node.grid[0]);
 								maxX = Math.max(maxX, cr.node.grid[0]);
@@ -4585,7 +4706,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				}
 
 				// Smooth in-shader CinemaScope 2.39:1 letterbox + optical focus-rack breath
-				const wantLb = props.letterboxActive || props.orbitalStandby ? 0.088 : 0.0;
+				const wantLb =
+					props.letterboxActive || props.orbitalStandby ? 0.088 : 0.0;
 				cinemaPass.uniforms.uLetterbox.value +=
 					(wantLb - cinemaPass.uniforms.uLetterbox.value) * 0.08;
 				cinemaPass.uniforms.uFocusRack.value = focusRackPulse;
@@ -4595,7 +4717,11 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				if (props.orbitalStandby && !reducedMotion && !camTween) {
 					const r = 24;
 					const ang = t * 0.1;
-					camera.position.set(Math.cos(ang) * r, 12.8 + Math.sin(t * 0.18) * 1.4, Math.sin(ang) * r);
+					camera.position.set(
+						Math.cos(ang) * r,
+						12.8 + Math.sin(t * 0.18) * 1.4,
+						Math.sin(ang) * r,
+					);
 					controls.target.set(0, 1.1, 0);
 					camera.lookAt(0, 1.1, 0);
 				}
@@ -4611,8 +4737,16 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					const tr = rigs.get(e.toNode);
 					if (fr && tr) {
 						ghostLinks.push({
-							from: { x: fr.holder.position.x, y: fr.holder.position.y, z: fr.holder.position.z },
-							to: { x: tr.holder.position.x, y: tr.holder.position.y, z: tr.holder.position.z },
+							from: {
+								x: fr.holder.position.x,
+								y: fr.holder.position.y,
+								z: fr.holder.position.z,
+							},
+							to: {
+								x: tr.holder.position.x,
+								y: tr.holder.position.y,
+								z: tr.holder.position.z,
+							},
 						});
 					}
 				}
@@ -4657,7 +4791,12 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					centerCandidates.sort((a, b) => a.dist - b.dist);
 					const cameraCenterNodes = centerCandidates
 						.slice(0, 3)
-						.map(({ id, label, status, kind }) => ({ id, label, status, kind }));
+						.map(({ id, label, status, kind }) => ({
+							id,
+							label,
+							status,
+							kind,
+						}));
 					const sig = `${hoveredNodeId ?? ""}|${cameraCenterNodes.map((c) => `${c.id}:${c.status}`).join(",")}`;
 					if (sig !== lastSpatialSig) {
 						lastSpatialSig = sig;
@@ -4731,6 +4870,15 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					threads: props.threads ?? [],
 					holodeck: props.holodeck ?? undefined,
 					epistemicClaims: props.epistemicClaims ?? [],
+					patinaNodes: [...rigs.values()]
+						.filter((r) => !r.isGhost)
+						.map((r) => ({
+							id: r.node.id,
+							x: r.holder.position.x,
+							y: r.holder.position.y,
+							z: r.holder.position.z,
+							patina: computeNodePatina(r.node, now),
+						})),
 					onMemoryStars: (stars: typeof latestMemoryStars) => {
 						latestMemoryStars = stars;
 					},
@@ -4785,11 +4933,17 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					if (!obj.name.startsWith("ext-")) continue;
 					if (obj.name === "ext-observatory-dome") {
 						obj.visible = showMinimalHide || Boolean(props.dawnActive);
-					} else if (obj.name === "ext-memory-sky" || obj.name === "ext-memory-sky-beam") {
+					} else if (
+						obj.name === "ext-memory-sky" ||
+						obj.name === "ext-memory-sky-beam"
+					) {
 						obj.visible = showMinimalHide || skyView;
 					} else if (obj.name === "ext-floor-sectors") {
 						obj.visible = showMinimalHide;
-					} else if (obj.name === "ext-hero-microworlds" || obj.name === "ext-artifact-monoliths") {
+					} else if (
+						obj.name === "ext-hero-microworlds" ||
+						obj.name === "ext-artifact-monoliths"
+					) {
 						obj.visible = density === "cinema";
 					}
 				}
@@ -4811,7 +4965,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						}
 					}
 					if (closestDist < 7.5 && closestKind && !skyView) {
-						const proximity = Math.max(0, Math.min(1, (7.5 - closestDist) / 3.8));
+						const proximity = Math.max(
+							0,
+							Math.min(1, (7.5 - closestDist) / 3.8),
+						);
 						props.onMacroFoley(true, closestKind, proximity);
 					} else {
 						props.onMacroFoley(false, null, 0);
@@ -4831,7 +4988,9 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 							visible: proj.z > -1 && proj.z < 1,
 						};
 					});
-					const mSig = mTags.map((m) => `${m.id}:${m.x},${m.y},${m.visible ? 1 : 0}`).join("|");
+					const mSig = mTags
+						.map((m) => `${m.id}:${m.x},${m.y},${m.visible ? 1 : 0}`)
+						.join("|");
 					if (mSig !== lastMemoryTagsSig) {
 						lastMemoryTagsSig = mSig;
 						setMemoryTags(mTags);
@@ -4867,7 +5026,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					if (c.conn.isGhost) continue;
 					const cableLit =
 						!hasSpotlight ||
-						(spotlightSet.has(c.conn.fromNode) && spotlightSet.has(c.conn.toNode));
+						(spotlightSet.has(c.conn.fromNode) &&
+							spotlightSet.has(c.conn.toNode));
 					c.tubeMat.uniforms.uAlpha.value = cableLit ? 0.95 : 0.22;
 				}
 				for (const rig of rigs.values()) {
@@ -4875,24 +5035,32 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					const inFocus = !hasSpotlight || spotlightSet.has(rig.node.id);
 					if (rig.holoScreen) {
 						rig.holoScreen.group.traverse((o) => {
-							if (o instanceof THREE.Mesh && o.material instanceof THREE.MeshBasicMaterial) {
+							if (
+								o instanceof THREE.Mesh &&
+								o.material instanceof THREE.MeshBasicMaterial
+							) {
 								o.material.opacity = inFocus ? 0.94 : 0.36;
 							}
 						});
 					}
 					rig.model.root.traverse((obj) => {
-						if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
+						if (
+							obj instanceof THREE.Mesh &&
+							obj.material instanceof THREE.MeshStandardMaterial
+						) {
 							obj.material.wireframe = false;
 							if (xray) {
 								if (obj.material.userData._origOpacity === undefined) {
 									obj.material.userData._origOpacity = obj.material.opacity;
-									obj.material.userData._origTransparent = obj.material.transparent;
+									obj.material.userData._origTransparent =
+										obj.material.transparent;
 								}
 								obj.material.transparent = true;
 								obj.material.opacity = 0.24;
 							} else if (obj.material.userData._origOpacity !== undefined) {
 								obj.material.opacity = obj.material.userData._origOpacity;
-								obj.material.transparent = obj.material.userData._origTransparent;
+								obj.material.transparent =
+									obj.material.userData._origTransparent;
 								delete obj.material.userData._origOpacity;
 								delete obj.material.userData._origTransparent;
 							}
@@ -4901,10 +5069,15 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				}
 
 				// Voice-coupled downward spotlight + atmospheric horizon breathing
-				voiceSpot.intensity = 0.65 + lips.rms * 2.8 + (headListening ? 0.55 : 0);
+				voiceSpot.intensity =
+					0.65 + lips.rms * 2.8 + (headListening ? 0.55 : 0);
 				voiceSpot.position.x = masterHead.root.position.x;
 				voiceSpot.position.z = masterHead.root.position.z;
-				voiceSpot.target.position.set(masterHead.root.position.x, 0, masterHead.root.position.z + 1.2);
+				voiceSpot.target.position.set(
+					masterHead.root.position.x,
+					0,
+					masterHead.root.position.z + 1.2,
+				);
 				voiceSpot.color.setHex(
 					headMood === "error"
 						? 0xf43f5e
@@ -4916,9 +5089,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 									? 0x34d399
 									: 0x38bdf8,
 				);
-				targetHorizonColor
-					.copy(baseHorizonColor)
-					.lerp(voiceSpot.color, 0.14);
+				targetHorizonColor.copy(baseHorizonColor).lerp(voiceSpot.color, 0.14);
 				skyMat.uniforms.uHorizonColor.value.lerp(targetHorizonColor, 0.03);
 				if (headMood === "error" && chromaPulse < 0.0018) {
 					chromaPulse = 0.0018;
@@ -5081,6 +5252,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 	return (
 		<div
 			class="iso-stage"
+			role="application"
+			aria-label="Observatory 3D spatial workspace"
 			ref={viewportEl}
 			data-placing={Boolean(props.placement || props.movingNodeId)}
 			onDragOver={(e) => {
@@ -5194,7 +5367,12 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 									🌍 Expand
 								</Control.Button>
 							</Show>
-							<Show when={props.nodes.find((n) => n.id === lbl().id)?.specialKind === "app-portal"}>
+							<Show
+								when={
+									props.nodes.find((n) => n.id === lbl().id)?.specialKind ===
+									"app-portal"
+								}
+							>
 								<Control.Button
 									variant="primary"
 									onClick={() => props.onOpenAppPortal?.(lbl().id)}
@@ -5203,7 +5381,12 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 									⤢ Open Portal
 								</Control.Button>
 							</Show>
-							<Show when={props.nodes.find((n) => n.id === lbl().id)?.specialKind === "module-group"}>
+							<Show
+								when={
+									props.nodes.find((n) => n.id === lbl().id)?.specialKind ===
+									"module-group"
+								}
+							>
 								<Control.Button
 									variant="primary"
 									onClick={() => props.onOpenModule?.(lbl().id)}
@@ -5372,7 +5555,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 										transform: `translate(${tag().x + 12}px, ${tag().y - 10}px)`,
 										"pointer-events": "auto",
 										cursor: "pointer",
-										"font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
+										"font-family":
+											"ui-monospace, SFMono-Regular, Menlo, monospace",
 										"font-size": "10px",
 										"letter-spacing": "0.1em",
 										"text-transform": "uppercase",

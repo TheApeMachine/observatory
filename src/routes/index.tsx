@@ -9,6 +9,10 @@ import {
 	Show,
 } from "solid-js";
 import {
+	type PublisherHudStatus,
+	startGlassesPublisher,
+} from "../../glasses/relay/publisher";
+import {
 	CommandBar,
 	Control,
 	type EdgePulseCommand,
@@ -30,20 +34,46 @@ import { AppPortalModal } from "../components/ui/app-portal-modal";
 import { FlamegraphDrawer } from "../components/ui/flamegraph-drawer";
 import { MemoryLens } from "../components/ui/memory-lens";
 import { WiretapDrawer } from "../components/ui/wiretap-drawer";
+import { ObservatoryAudioMixer } from "../lib/audio-mixer";
 import { computeTidyBoardLayout } from "../lib/auto-layout";
+import {
+	adaptCadenceFromSignal,
+	defaultPilotErgonomics,
+	formatErgonomicsForBrain,
+	recordPilotFriction,
+} from "../lib/ergonomics";
+import {
+	armGlassesVoice,
+	cancelGlassesVoice,
+	glassesRelayUrl,
+	pushGlassesHudStatus,
+	waitForGlassesTranscript,
+} from "../lib/glasses-voice";
+import type {
+	CodingMissionSummary,
+	GitRollbackPoint,
+	ManagedMcpToolInfo,
+	McpToolDescriptor,
+} from "../lib/graph-ir";
 import {
 	type AgentChatMessage,
 	type AgentSpeechBubble,
+	type CognitiveLens,
 	type ConstructionBeamEvent,
+	type CuriosityThread,
 	type DelegationBeamEvent,
 	type DirectorBeat,
+	type EpistemicClaim,
 	type ExecutionLatencySpan,
 	type GeoAlert,
 	type GeoEntity,
 	type GhostProposal,
 	type GraphEdge,
 	type GraphNode,
+	type HolodeckSimulation,
+	type HolographicPlate,
 	type HttpSinkDeliveryRecord,
+	type IdeaShard,
 	isPipelinePrimitiveKind,
 	type NodeConfig,
 	type NodeOutputSnapshot,
@@ -52,36 +82,19 @@ import {
 	type OsRuntimeErrorRecord,
 	type OsTask,
 	type PendingApprovalItem,
+	type PilotErgonomicsProfile,
 	REGION_PRESETS,
 	type RuntimeStatus,
 	SPECIAL_NODES,
-	shortModelName,
-	type CognitiveLens,
-	type CuriosityThread,
-	type EpistemicClaim,
-	type HolodeckSimulation,
-	type HolographicPlate,
-	type IdeaShard,
-	type PilotErgonomicsProfile,
 	type SpatialAttentionContext,
+	shortModelName,
 	type TimeMachineCheckpoint,
 	type UplinkBeamEvent,
 	type VoiceSettings,
 	type WorldIntelItem,
 } from "../lib/graph-ir";
-import {
-	adaptCadenceFromSignal,
-	defaultPilotErgonomics,
-	formatErgonomicsForBrain,
-	recordPilotFriction,
-} from "../lib/ergonomics";
 import { TabletopGestureController } from "../lib/hand-gestures";
-import {
-	captureScreenGlance,
-	captureWebcamFrame,
-	type RoomLightingScene,
-	triggerRoomLightingBridge,
-} from "../lib/vision-glance";
+import { classifyUtteranceIntent } from "../lib/intent-classifier";
 import {
 	createCuriosityThread,
 	inferMemoryTags,
@@ -89,19 +102,6 @@ import {
 	pickPriorityThreadForIdle,
 	retrieveHybridMemories,
 } from "../lib/memory-graph";
-import {
-	appendCheckpoint,
-	checkpointToGhostProposal,
-	computeTimeMachineDiff,
-	createCheckpoint,
-} from "../lib/time-machine";
-import { selectNextQueuedTasks } from "../lib/task-scheduler";
-import {
-	analyzeVisionImageFn,
-	computeEmbeddingFn,
-	executeHttpSourceNode,
-	executeLlmTransformNode,
-} from "../server/runtime-bridge";
 import { protocols, sharedProtocols } from "../lib/mockup-catalog";
 import {
 	pickNextAutoHealIncident,
@@ -128,7 +128,19 @@ import {
 	sanitizePersistedWorkspace,
 	savePersistedWorkspace,
 } from "../lib/os-storage";
+import {
+	computeNodePatina,
+	findArchiveEligibleNodes,
+	nodeToArchiveMemory,
+} from "../lib/patina";
 import { GraphPipelineEngine } from "../lib/pipeline-engine";
+import {
+	createInitialSalience,
+	formatSalienceForBrain,
+	noteTransitionMoment,
+	shouldTakeInitiative,
+	stepSalience,
+} from "../lib/salience-engine";
 import { ObservatorySoundEngine } from "../lib/sound-engine";
 import {
 	createIdleArchitectDirective,
@@ -139,7 +151,20 @@ import {
 	hasOpenUserGoals,
 	pickAgentForTask,
 	selectNextQueuedTask,
+	selectNextQueuedTasks,
 } from "../lib/task-scheduler";
+import {
+	appendCheckpoint,
+	checkpointToGhostProposal,
+	computeTimeMachineDiff,
+	createCheckpoint,
+} from "../lib/time-machine";
+import {
+	captureScreenGlance,
+	captureWebcamFrame,
+	type RoomLightingScene,
+	triggerRoomLightingBridge,
+} from "../lib/vision-glance";
 import {
 	isVoiceInputSupported,
 	ObservatoryVoiceEngine,
@@ -151,54 +176,46 @@ import {
 	instantiateBlueprintSmart,
 	parseWorkflowBlueprint,
 } from "../lib/workflow-blueprint";
-import { ObservatoryAudioMixer } from "../lib/audio-mixer";
-import { classifyUtteranceIntent } from "../lib/intent-classifier";
 import {
-	armGlassesVoice,
-	cancelGlassesVoice,
-	glassesRelayUrl,
-	pushGlassesHudStatus,
-	waitForGlassesTranscript,
-} from "../lib/glasses-voice";
+	mountMarkdownVaultFn,
+	scanLocalGitReposFn,
+} from "../server/gravity-bridge";
 import {
-	type PublisherHudStatus,
-	startGlassesPublisher,
-} from "../../glasses/relay/publisher";
-import {
-	type CodingMissionSummary,
-	type GitRollbackPoint,
-	type ManagedMcpToolInfo,
-	type McpToolDescriptor,
-} from "../lib/graph-ir";
+	analyzeVisionImageFn,
+	computeEmbeddingFn,
+	type DiscoveredProvider,
+	discoverLocalProviders,
+	executeHttpSinkNode,
+	executeHttpSourceNode,
+	executeLlmTransformNode,
+	loadOsState,
+	runLlmAgentTurn,
+	saveOsState,
+	synthesizeOpenAiSpeech,
+} from "../server/runtime-bridge";
 import {
 	CodingBridge,
 	type DreamJournalEntry,
 	type DreamStatus,
 } from "../services/codingBridge";
 import { type SidecarMode, VoiceBridge } from "../services/voiceBridge";
-import {
-	type DiscoveredProvider,
-	discoverLocalProviders,
-	executeHttpSinkNode,
-	loadOsState,
-	runLlmAgentTurn,
-	saveOsState,
-	synthesizeOpenAiSpeech,
-} from "../server/runtime-bridge";
 
 export const Route = createFileRoute("/")({ component: ObservatoryHome });
 
 /** localStorage read that survives SSR (Node exposes a throwing getter). */
 function readStoredMicSource(): "device" | "glasses" {
-  try {
-    if (typeof window !== "undefined" && typeof window.localStorage !== "undefined") {
-      const v = window.localStorage.getItem("ovg-mic-source");
-      if (v === "device" || v === "glasses") return v;
-    }
-  } catch {
-    // SSR / private mode — default applies
-  }
-  return "device";
+	try {
+		if (
+			typeof window !== "undefined" &&
+			typeof window.localStorage !== "undefined"
+		) {
+			const v = window.localStorage.getItem("ovg-mic-source");
+			if (v === "device" || v === "glasses") return v;
+		}
+	} catch {
+		// SSR / private mode — default applies
+	}
+	return "device";
 }
 
 function ObservatoryHome() {
@@ -450,7 +467,10 @@ function ObservatoryHome() {
 	);
 	createEffect(() => {
 		try {
-			if (typeof window !== "undefined" && typeof window.localStorage !== "undefined")
+			if (
+				typeof window !== "undefined" &&
+				typeof window.localStorage !== "undefined"
+			)
 				window.localStorage.setItem("ovg-mic-source", micSource());
 		} catch {
 			// SSR / private mode — persistence is best-effort
@@ -458,9 +478,15 @@ function ObservatoryHome() {
 	});
 	const [speakingNodeId, setSpeakingNodeId] = createSignal<string | null>(null);
 	const [duplexSpeaking, setDuplexSpeaking] = createSignal(false);
-	const [codingMissions, setCodingMissions] = createSignal<CodingMissionSummary[]>([]);
-	const [managedMcpTools, setManagedMcpTools] = createSignal<ManagedMcpToolInfo[]>([]);
-	const [rollbackPoints, setRollbackPoints] = createSignal<GitRollbackPoint[]>([]);
+	const [codingMissions, setCodingMissions] = createSignal<
+		CodingMissionSummary[]
+	>([]);
+	const [managedMcpTools, setManagedMcpTools] = createSignal<
+		ManagedMcpToolInfo[]
+	>([]);
+	const [rollbackPoints, setRollbackPoints] = createSignal<GitRollbackPoint[]>(
+		[],
+	);
 	const [dreamStatus, setDreamStatus] = createSignal<DreamStatus | null>(null);
 	const [dreamJournal, setDreamJournal] = createSignal<DreamJournalEntry[]>([]);
 	const [headerMenuOpen, setHeaderMenuOpen] = createSignal(false);
@@ -470,9 +496,13 @@ function ObservatoryHome() {
 	const [morningReelActive, setMorningReelActive] = createSignal(false);
 	const [rewindSeq, setRewindSeq] = createSignal(0);
 	const [galleryTriggerSeq, setGalleryTriggerSeq] = createSignal(0);
-	const [filmStock, setFilmStock] = createSignal<"observatory" | "andor" | "oblivion">("observatory");
+	const [filmStock, setFilmStock] = createSignal<
+		"observatory" | "andor" | "oblivion"
+	>("observatory");
 	const [reelCaption, setReelCaption] = createSignal("");
-	const [reelSnapshotUrl, setReelSnapshotUrl] = createSignal<string | null>(null);
+	const [reelSnapshotUrl, setReelSnapshotUrl] = createSignal<string | null>(
+		null,
+	);
 	const [reelNodeId, setReelNodeId] = createSignal<string | null>(null);
 	const [globeWarpFlash, setGlobeWarpFlash] = createSignal(false);
 	const [timeMachineOpen, setTimeMachineOpen] = createSignal(false);
@@ -521,7 +551,11 @@ function ObservatoryHome() {
 		save?: boolean;
 	} | null>(null);
 	let camCmdSeq = 0;
-	const triggerCamSlot = (slot: 1 | 2 | 3 | 4, hardCut = false, save = false) => {
+	const triggerCamSlot = (
+		slot: 1 | 2 | 3 | 4,
+		hardCut = false,
+		save = false,
+	) => {
 		camCmdSeq++;
 		setCamCommand({ seq: camCmdSeq, slot, hardCut, save });
 	};
@@ -562,16 +596,23 @@ function ObservatoryHome() {
 		prevErrorAlertState = active;
 	});
 	const [historyFrames, setHistoryFrames] = createSignal<
-		Array<{ at: number; label: string; nodes: Array<{ id: string; grid: [number, number] }> }>
+		Array<{
+			at: number;
+			label: string;
+			nodes: Array<{ id: string; grid: [number, number] }>;
+		}>
 	>([]);
 	// Pillars 1-9 new interactive state
 	const [wiretapEdgeId, setWiretapEdgeId] = createSignal<string | null>(null);
-	const [openPortalNodeId, setOpenPortalNodeId] = createSignal<string | null>(null);
+	const [openPortalNodeId, setOpenPortalNodeId] = createSignal<string | null>(
+		null,
+	);
 	const [sculptingPortal, setSculptingPortal] = createSignal(false);
 	const [ideaShards, setIdeaShards] = createSignal<IdeaShard[]>([]);
 	const [threads, setThreads] = createSignal<CuriosityThread[]>([]);
 	const [plates, setPlates] = createSignal<HolographicPlate[]>([]);
-	const [activePlateId, setActivePlateId] = createSignal<string>("plate-command");
+	const [activePlateId, setActivePlateId] =
+		createSignal<string>("plate-command");
 	const [spatialAttention, setSpatialAttention] = createSignal<{
 		hoveredNodeId: string | null;
 		hoveredNodeLabel: string | null;
@@ -582,23 +623,38 @@ function ObservatoryHome() {
 			kind: string;
 		}>;
 	}>({ hoveredNodeId: null, hoveredNodeLabel: null, cameraCenterNodes: [] });
-	const [recentlyTouchedIds, setRecentlyTouchedIds] = createSignal<string[]>([]);
+	const [recentlyTouchedIds, setRecentlyTouchedIds] = createSignal<string[]>(
+		[],
+	);
 	const [deskRevealItems, setDeskRevealItems] = createSignal<
 		Array<{ id: string; kind: string; title: string; at: number }>
 	>([]);
 	const [holodeck, setHolodeck] = createSignal<HolodeckSimulation | null>(null);
-	const [epistemicClaims, setEpistemicClaims] = createSignal<EpistemicClaim[]>([]);
-	const [cognitiveLens, setCognitiveLens] = createSignal<CognitiveLens>("default");
+	const [epistemicClaims, setEpistemicClaims] = createSignal<EpistemicClaim[]>(
+		[],
+	);
+	const [cognitiveLens, setCognitiveLens] =
+		createSignal<CognitiveLens>("default");
 	const [ergonomics, setErgonomics] = createSignal<PilotErgonomicsProfile>(
 		defaultPilotErgonomics(),
 	);
 	const [roomBridgeUrl, setRoomBridgeUrl] = createSignal<string>("");
 	const [handGesturesActive, setHandGesturesActive] = createSignal(false);
-	const [portalRecordsById, setPortalRecordsById] = createSignal<Record<string, WorldIntelItem[]>>({});
-	const [selectedMemoryId, setSelectedMemoryId] = createSignal<string | null>(null);
+	const [zeroChromeMode, setZeroChromeMode] = createSignal(false);
+	const [salience, setSalience] = createSignal(createInitialSalience());
+	const [portalRecordsById, setPortalRecordsById] = createSignal<
+		Record<string, WorldIntelItem[]>
+	>({});
+	const [selectedMemoryId, setSelectedMemoryId] = createSignal<string | null>(
+		null,
+	);
 	const [flamegraphOpen, setFlamegraphOpen] = createSignal(false);
-	const [highlightedNodeId, setHighlightedNodeId] = createSignal<string | null>(null);
-	const [voiceCascadeSpans, setVoiceCascadeSpans] = createSignal<ExecutionLatencySpan[]>([]);
+	const [highlightedNodeId, setHighlightedNodeId] = createSignal<string | null>(
+		null,
+	);
+	const [voiceCascadeSpans, setVoiceCascadeSpans] = createSignal<
+		ExecutionLatencySpan[]
+	>([]);
 	const [activeModuleId, setActiveModuleId] = createSignal<string | null>(null);
 	const [selectedIds, setSelectedIds] = createSignal<string[]>([]);
 	const toggleMultiSelect = (nid: string) => {
@@ -621,7 +677,9 @@ function ObservatoryHome() {
 	const handleCollapseToModule = (memberIdsArg?: string[]) => {
 		const ids = memberIdsArg ?? selectedIds();
 		const uniq = [...new Set(ids)].filter((id) =>
-			nodes().some((n) => !n.isGhost && n.id === id && n.specialKind !== "module-group"),
+			nodes().some(
+				(n) => !n.isGhost && n.id === id && n.specialKind !== "module-group",
+			),
 		);
 		if (uniq.length < 2) {
 			logWhisper("Shift+Click 2 or more nodes to collapse into a 3D Module.");
@@ -633,10 +691,18 @@ function ObservatoryHome() {
 		const innerEdges = edges().filter(
 			(e) => !e.isGhost && memberSet.has(e.fromNode) && memberSet.has(e.toNode),
 		);
-		const avgX = Math.round(innerNodes.reduce((s, n) => s + n.grid[0], 0) / innerNodes.length);
-		const avgZ = Math.round(innerNodes.reduce((s, n) => s + n.grid[1], 0) / innerNodes.length);
+		const avgX = Math.round(
+			innerNodes.reduce((s, n) => s + n.grid[0], 0) / innerNodes.length,
+		);
+		const avgZ = Math.round(
+			innerNodes.reduce((s, n) => s + n.grid[1], 0) / innerNodes.length,
+		);
 		const modId = `mod-${Date.now().toString(36)}`;
-		const boundaryEdges: Array<{ edge: GraphEdge; side: "in" | "out"; origNodeId: string }> = [];
+		const boundaryEdges: Array<{
+			edge: GraphEdge;
+			side: "in" | "out";
+			origNodeId: string;
+		}> = [];
 		const nextEdges: GraphEdge[] = [];
 		for (const e of edges()) {
 			if (e.isGhost) continue;
@@ -672,16 +738,23 @@ function ObservatoryHome() {
 				moduleBoundaryEdges: boundaryEdges,
 				moduleBoundarySummary: `${innerNodes.length} encapsulated nodes`,
 			},
-			runtimeState: { status: "idle", metrics: { entityCount: innerNodes.length } },
+			runtimeState: {
+				status: "idle",
+				metrics: { entityCount: innerNodes.length },
+			},
 		};
 		setNodes((prev) => [...prev.filter((n) => !memberSet.has(n.id)), modNode]);
 		setEdges(nextEdges);
 		setSelectedIds([]);
 		setSelectedId(modId);
-		logWhisper(`⊞ Collapsed ${innerNodes.length} nodes into composite 3D Module.`);
+		logWhisper(
+			`⊞ Collapsed ${innerNodes.length} nodes into composite 3D Module.`,
+		);
 	};
 	const handleUnpackModule = (modId: string) => {
-		const mod = nodes().find((n) => n.id === modId && n.specialKind === "module-group");
+		const mod = nodes().find(
+			(n) => n.id === modId && n.specialKind === "module-group",
+		);
 		if (!mod) return;
 		recordCheckpoint(`Before Unpack ${mod.label}`, "module");
 		const innerNodes = mod.config.moduleInternalNodes ?? [];
@@ -689,16 +762,24 @@ function ObservatoryHome() {
 		const boundary = mod.config.moduleBoundaryEdges ?? [];
 		const restoredEdges: GraphEdge[] = edges()
 			.filter((e) => e.fromNode !== modId && e.toNode !== modId)
-			.concat(innerEdges, boundary.map((b) => b.edge));
+			.concat(
+				innerEdges,
+				boundary.map((b) => b.edge),
+			);
 		setNodes((prev) => [...prev.filter((n) => n.id !== modId), ...innerNodes]);
 		setEdges(restoredEdges);
 		setActiveModuleId(null);
 		setPopover(null);
-		logWhisper(`⊟ Unpacked ${mod.label} (${innerNodes.length} nodes restored).`);
+		logWhisper(
+			`⊟ Unpacked ${mod.label} (${innerNodes.length} nodes restored).`,
+		);
 	};
 	const handlePromoteArtifact = (artifactId: string, title: string) => {
 		const existing = nodes().find(
-			(n) => !n.isGhost && n.specialKind === "app-portal" && n.config.portalArtifactId === artifactId,
+			(n) =>
+				!n.isGhost &&
+				n.specialKind === "app-portal" &&
+				n.config.portalArtifactId === artifactId,
 		);
 		if (existing) {
 			setOpenPortalNodeId(existing.id);
@@ -716,7 +797,11 @@ function ObservatoryHome() {
 			typeIndex: 0,
 			stateIndex: 0,
 			region: { label: "Forge", lng: 0, lat: 0 },
-			config: { portalArtifactId: artifactId, portalTitle: title, portalMode: "dashboard" },
+			config: {
+				portalArtifactId: artifactId,
+				portalTitle: title,
+				portalMode: "dashboard",
+			},
 			runtimeState: { status: "idle", metrics: {} },
 		};
 		commitMutation([portalNode], [], [], [], [], "forge-artifact");
@@ -726,31 +811,39 @@ function ObservatoryHome() {
 	const handleReplayMission = (task: OsTask) => {
 		const evs = task.replayEvents ?? [];
 		if (evs.length === 0) return;
-		logWhisper(`▶ Replaying "${task.title}" (${evs.length} events @ 2× speed)…`);
+		logWhisper(
+			`▶ Replaying "${task.title}" (${evs.length} events @ 2× speed)…`,
+		);
 		const baseAt = evs[0].at;
 		for (const ev of evs) {
-			const delay = Math.max(0, Math.min(6000, Math.round((ev.at - baseAt) / 2)));
+			const delay = Math.max(
+				0,
+				Math.min(6000, Math.round((ev.at - baseAt) / 2)),
+			);
 			window.setTimeout(() => {
 				if (ev.kind === "pulse" && ev.edgeId) {
 					pulseEdge(ev.edgeId);
 				} else if (ev.kind === "beam" && ev.fromId) {
+					const fromId = ev.fromId;
 					setConstructionBeams((prev) => [
 						...prev.slice(-10),
 						{
 							id: `rpl-b-${Date.now()}-${Math.random()}`,
-							fromNodeId: ev.fromId!,
+							fromNodeId: fromId,
 							targetGrid: [0, 0],
 							color: ev.color ?? "#38BDF8",
 							createdAt: Date.now(),
 						},
 					]);
 				} else if (ev.kind === "delegate" && ev.fromId && ev.toId) {
+					const fromId = ev.fromId;
+					const toId = ev.toId;
 					setDelegationBeams((prev) => [
 						...prev.slice(-10),
 						{
 							id: `rpl-d-${Date.now()}-${Math.random()}`,
-							fromNodeId: ev.fromId!,
-							toNodeId: ev.toId!,
+							fromNodeId: fromId,
+							toNodeId: toId,
 							label: ev.label ?? "Replay",
 							createdAt: Date.now(),
 						},
@@ -759,8 +852,12 @@ function ObservatoryHome() {
 			}, delay);
 		}
 	};
-	const [timeMachineCheckpoints, setTimeMachineCheckpoints] = createSignal<TimeMachineCheckpoint[]>([]);
-	const [pendingApprovals, setPendingApprovals] = createSignal<PendingApprovalItem[]>([]);
+	const [timeMachineCheckpoints, setTimeMachineCheckpoints] = createSignal<
+		TimeMachineCheckpoint[]
+	>([]);
+	const [pendingApprovals, setPendingApprovals] = createSignal<
+		PendingApprovalItem[]
+	>([]);
 	const [councilState, setCouncilState] = createSignal<{
 		active: boolean;
 		speakerNodeId?: string;
@@ -804,7 +901,12 @@ function ObservatoryHome() {
 	const handleConveneCouncil = (topicArg?: string, rolesArg?: string[]) => {
 		const topic =
 			topicArg?.trim() ||
-			window.prompt("Topic for the Spatial Council?", "Should we add a live diff watcher and alert gate?")?.trim();
+			window
+				.prompt(
+					"Topic for the Spatial Council?",
+					"Should we add a live diff watcher and alert gate?",
+				)
+				?.trim();
 		if (!topic) return;
 		const robots = nodes()
 			.filter((n) => !n.isGhost && Boolean(n.agentPresetId))
@@ -813,9 +915,17 @@ function ObservatoryHome() {
 			logWhisper("No robot agents on the board to convene a council.");
 			return;
 		}
-		const roles = rolesArg?.length ? rolesArg : ["Architect", "Risk Critic", "Researcher"];
-		setCouncilState({ active: true, participantIds: robots.map((r) => r.id), topic });
-		logWhisper(`⚖ Convening Spatial Council (${robots.map((r) => r.label).join(", ")}) on "${topic}"`);
+		const roles = rolesArg?.length
+			? rolesArg
+			: ["Architect", "Risk Critic", "Researcher"];
+		setCouncilState({
+			active: true,
+			participantIds: robots.map((r) => r.id),
+			topic,
+		});
+		logWhisper(
+			`⚖ Convening Spatial Council (${robots.map((r) => r.label).join(", ")}) on "${topic}"`,
+		);
 
 		void (async () => {
 			const blackboard: string[] = [];
@@ -830,10 +940,14 @@ function ObservatoryHome() {
 				});
 				const prompt = [
 					`SPATIAL COUNCIL TURN (${role}): Topic: "${topic}".`,
-					blackboard.length > 0 ? `Prior council takes:\n${blackboard.join("\n")}` : "You speak first.",
+					blackboard.length > 0
+						? `Prior council takes:\n${blackboard.join("\n")}`
+						: "You speak first.",
 					"Give a crisp, opinionated 1-2 sentence take from your role. Do NOT mutate the graph yet.",
 				].join("\n\n");
-				const res = await runArchitectOrAgent(robot.id, prompt, { isIdle: true });
+				const res = await runArchitectOrAgent(robot.id, prompt, {
+					isIdle: true,
+				});
 				const take = res.reply?.trim() || `Standing by as ${role} on ${topic}.`;
 				blackboard.push(`${robot.label} (${role}): ${take}`);
 				setSpeechBubble({
@@ -906,8 +1020,24 @@ function ObservatoryHome() {
 			commitMutation(
 				[srcNode, trNode, dispNode],
 				[
-					{ id: `${idBase}-e1`, fromNode: srcNode.id, fromPort: 0, toNode: trNode.id, toPort: 0, protocol: "https", contract: "data_stream" },
-					{ id: `${idBase}-e2`, fromNode: trNode.id, fromPort: 0, toNode: dispNode.id, toPort: 0, protocol: "sse", contract: "data_stream" },
+					{
+						id: `${idBase}-e1`,
+						fromNode: srcNode.id,
+						fromPort: 0,
+						toNode: trNode.id,
+						toPort: 0,
+						protocol: "https",
+						contract: "data_stream",
+					},
+					{
+						id: `${idBase}-e2`,
+						fromNode: trNode.id,
+						fromPort: 0,
+						toNode: dispNode.id,
+						toPort: 0,
+						protocol: "sse",
+						contract: "data_stream",
+					},
 				],
 				[],
 				[],
@@ -933,7 +1063,9 @@ function ObservatoryHome() {
 							apiKey: llm?.config.apiKey,
 						},
 					});
-					const text = res.ok ? res.analysis : `Dropped image: ${f.name} (${res.error ?? "no VLM online"})`;
+					const text = res.ok
+						? res.analysis
+						: `Dropped image: ${f.name} (${res.error ?? "no VLM online"})`;
 					setManualIntel((prev) => [
 						{
 							id: `img-${Date.now()}`,
@@ -945,7 +1077,11 @@ function ObservatoryHome() {
 						},
 						...prev,
 					]);
-					logWhisper(res.ok ? `Vision analyzed "${f.name}".` : `Vision fallback: ${res.error}`);
+					logWhisper(
+						res.ok
+							? `Vision analyzed "${f.name}".`
+							: `Vision fallback: ${res.error}`,
+					);
 				};
 				reader.readAsDataURL(f);
 				return;
@@ -956,27 +1092,42 @@ function ObservatoryHome() {
 				if (f.name.toLowerCase().endsWith(".json")) {
 					const parsed = JSON.parse(rawText);
 					const arr = Array.isArray(parsed) ? parsed : [parsed];
-					items = arr.slice(0, 60).map((row: Record<string, unknown>, idx: number) => ({
-						id: `file-${Date.now()}-${idx}`,
-						title: String(row.title ?? row.name ?? `${f.name} #${idx + 1}`),
-						summary: String(row.summary ?? row.description ?? JSON.stringify(row).slice(0, 140)),
-						source: f.name,
-						category: String(row.category ?? "dataset"),
-						lat: Number.isFinite(Number(row.lat)) ? Number(row.lat) : undefined,
-						lng: Number.isFinite(Number(row.lng ?? row.lon)) ? Number(row.lng ?? row.lon) : undefined,
-						timestamp: Date.now(),
-					}));
+					items = arr
+						.slice(0, 60)
+						.map((row: Record<string, unknown>, idx: number) => ({
+							id: `file-${Date.now()}-${idx}`,
+							title: String(row.title ?? row.name ?? `${f.name} #${idx + 1}`),
+							summary: String(
+								row.summary ??
+									row.description ??
+									JSON.stringify(row).slice(0, 140),
+							),
+							source: f.name,
+							category: String(row.category ?? "dataset"),
+							lat: Number.isFinite(Number(row.lat))
+								? Number(row.lat)
+								: undefined,
+							lng: Number.isFinite(Number(row.lng ?? row.lon))
+								? Number(row.lng ?? row.lon)
+								: undefined,
+							timestamp: Date.now(),
+						}));
 				} else if (f.name.toLowerCase().endsWith(".csv")) {
 					const lines = rawText.split(/\r?\n/).filter((l) => l.trim());
-					const hdrs = (lines[0] ?? "").split(",").map((h) => h.trim().toLowerCase());
+					const hdrs = (lines[0] ?? "")
+						.split(",")
+						.map((h) => h.trim().toLowerCase());
 					items = lines.slice(1, 61).map((ln, idx) => {
 						const vals = ln.split(",").map((v) => v.trim());
 						const row: Record<string, string> = {};
-						hdrs.forEach((h, i) => { row[h] = vals[i] ?? ""; });
+						hdrs.forEach((h, i) => {
+							row[h] = vals[i] ?? "";
+						});
 						return {
 							id: `csv-${Date.now()}-${idx}`,
 							title: row.title || row.name || `${f.name} row ${idx + 1}`,
-							summary: row.summary || row.description || vals.slice(0, 3).join(" · "),
+							summary:
+								row.summary || row.description || vals.slice(0, 3).join(" · "),
 							source: f.name,
 							category: row.category || "csv",
 							lat: row.lat ? Number(row.lat) : undefined,
@@ -1002,7 +1153,10 @@ function ObservatoryHome() {
 				stateIndex: 0,
 				region: { label: "Local", lng: 0, lat: 0 },
 				config: {},
-				runtimeState: { status: "streaming", metrics: { entityCount: items.length } },
+				runtimeState: {
+					status: "streaming",
+					metrics: { entityCount: items.length },
+				},
 			};
 			const dispNode: GraphNode = {
 				id: `${idBase}-disp`,
@@ -1030,8 +1184,13 @@ function ObservatoryHome() {
 					contract: "data_stream",
 				},
 			];
-			const existingGlobe = nodes().find((n) => !n.isGhost && n.specialKind === "world-globe");
-			if (existingGlobe && items.some((it) => it.lat !== undefined && it.lng !== undefined)) {
+			const existingGlobe = nodes().find(
+				(n) => !n.isGhost && n.specialKind === "world-globe",
+			);
+			if (
+				existingGlobe &&
+				items.some((it) => it.lat !== undefined && it.lng !== undefined)
+			) {
 				newEdges.push({
 					id: `${idBase}-to-globe`,
 					fromNode: storeNode.id,
@@ -1046,7 +1205,9 @@ function ObservatoryHome() {
 			commitMutation(newNodes, newEdges, [], [], [], "drag-drop");
 			setManualIntel((prev) => [...items.slice(0, 12), ...prev].slice(0, 48));
 			void runPipelinePass();
-			logWhisper(`Ingested ${items.length} records from "${f.name}" → Dataset Store + Holo Display.`);
+			logWhisper(
+				`Ingested ${items.length} records from "${f.name}" → Dataset Store + Holo Display.`,
+			);
 		}
 	};
 	const timeMachineDiff = createMemo(() => {
@@ -1143,27 +1304,39 @@ function ObservatoryHome() {
 			logWhisper("✋ Hand Gesture: Palm Freeze — room & voice paused.");
 			reflectG2Hud("VOX", "PALM FREEZE", 3000);
 		} else if (ev.gesture === "pinch_commit") {
-			const candidate = ideaShards().filter((s) => s.stage !== "solid").at(-1);
+			const candidate = ideaShards()
+				.filter((s) => s.stage !== "solid")
+				.at(-1);
 			if (candidate) {
 				soundEngine.playDirectionalFoley("shard_chime", ev.pan);
-				logWhisper(`🤏 Hand Gesture: ${commitShardToSolid(candidate, "portal")}`);
+				logWhisper(
+					`🤏 Hand Gesture: ${commitShardToSolid(candidate, "portal")}`,
+				);
 			} else {
-				logWhisper("🤏 Hand Gesture: Pinch detected (no floating Idea Shard to commit).");
+				logWhisper(
+					"🤏 Hand Gesture: Pinch detected (no floating Idea Shard to commit).",
+				);
 			}
 		} else if (ev.gesture === "flick_dismiss") {
 			if (ghostProposal()) {
 				setGhostProposal(null);
 				logWhisper("👋 Hand Gesture: Flicked Ghost Proposal into the void.");
 			} else {
-				const last = ideaShards().filter((s) => s.stage !== "solid").at(-1);
+				const last = ideaShards()
+					.filter((s) => s.stage !== "solid")
+					.at(-1);
 				if (last) {
 					setIdeaShards((prev) => prev.filter((x) => x.id !== last.id));
 					logWhisper(`👋 Hand Gesture: Flicked shard "${last.title}" away.`);
 				}
 			}
 		} else if (ev.gesture === "two_hand_spread") {
-			const portal = nodes().find((n) => !n.isGhost && n.specialKind === "app-portal");
-			const globe = nodes().find((n) => !n.isGhost && n.specialKind === "world-globe");
+			const portal = nodes().find(
+				(n) => !n.isGhost && n.specialKind === "app-portal",
+			);
+			const globe = nodes().find(
+				(n) => !n.isGhost && n.specialKind === "world-globe",
+			);
 			if (portal) {
 				setOpenPortalNodeId(portal.id);
 				soundEngine.playDirectionalFoley("artifact_click", 0);
@@ -1187,7 +1360,9 @@ function ObservatoryHome() {
 		if (res.ok) {
 			setHandGesturesActive(true);
 			soundEngine.playDirectionalFoley("gesture_snap", 0);
-			logWhisper("✋ Minority Report tabletop gestures live (palm freeze · pinch commit · flick dismiss · spread open).");
+			logWhisper(
+				"✋ Minority Report tabletop gestures live (palm freeze · pinch commit · flick dismiss · spread open).",
+			);
 			return "Tabletop webcam hand gestures are now active.";
 		}
 		setHandGesturesActive(false);
@@ -1201,7 +1376,9 @@ function ObservatoryHome() {
 	): Promise<string> => {
 		logWhisper(`👁 Taking single-frame ${source} glance…`);
 		const shot =
-			source === "screen" ? await captureScreenGlance() : await captureWebcamFrame();
+			source === "screen"
+				? await captureScreenGlance()
+				: await captureWebcamFrame();
 		if (!shot.ok || !shot.imageDataUrl) {
 			return shot.error ?? `Could not capture ${source} frame.`;
 		}
@@ -1255,9 +1432,13 @@ function ObservatoryHome() {
 		}
 		if (action === "status") {
 			const cur = holodeck();
-			if (!cur || !cur.active) return "No Holodeck simulation is currently active.";
+			if (!cur || !cur.active)
+				return "No Holodeck simulation is currently active.";
 			return cur.timelines
-				.map((t) => `${t.name} (stress ${Math.round(t.stressScore * 100)}%): ${t.summary}`)
+				.map(
+					(t) =>
+						`${t.name} (stress ${Math.round(t.stressScore * 100)}%): ${t.summary}`,
+				)
 				.join("\n");
 		}
 		const cur = holodeck();
@@ -1277,11 +1458,21 @@ function ObservatoryHome() {
 					id: "tl-base",
 					name: "Baseline",
 					kind: "baseline",
-					summary: `Steady execution on "${q}"${stressed ? ` under ${Object.entries(vars).map(([k, v]) => `${k}=${v}`).join(", ")}` : ""}.`,
+					summary: `Steady execution on "${q}"${
+						stressed
+							? ` under ${Object.entries(vars)
+									.map(([k, v]) => `${k}=${v}`)
+									.join(", ")}`
+							: ""
+					}.`,
 					stressScore: stressed ? 0.45 : 0.22,
 					nodes: [
 						{ label: "Core Delivery", status: "ok", note: "On schedule" },
-						{ label: "Resource Burn", status: stressed ? "warn" : "ok", note: stressed ? "Tightening" : "Nominal" },
+						{
+							label: "Resource Burn",
+							status: stressed ? "warn" : "ok",
+							note: stressed ? "Tightening" : "Nominal",
+						},
 						{ label: "Risk Surface", status: "ok", note: "Contained" },
 					],
 				},
@@ -1294,7 +1485,11 @@ function ObservatoryHome() {
 					nodes: [
 						{ label: "Adoption", status: "ok", note: "Ahead of plan" },
 						{ label: "Runway", status: "ok", note: "Expanding" },
-						{ label: "Scale Load", status: "warn", note: "Needs capacity watch" },
+						{
+							label: "Scale Load",
+							status: "warn",
+							note: "Needs capacity watch",
+						},
 					],
 				},
 				{
@@ -1304,9 +1499,21 @@ function ObservatoryHome() {
 					summary: `Adversarial breakdown of "${q}" targeting weakest assumptions first.`,
 					stressScore: stressed ? 0.88 : 0.68,
 					nodes: [
-						{ label: "Single Point of Failure", status: "crit", note: "Exposed under shock" },
-						{ label: "Dependency Bottleneck", status: stressed ? "crit" : "warn", note: "High sensitivity" },
-						{ label: "Fallback Plan", status: "warn", note: "Needs pre-commitment" },
+						{
+							label: "Single Point of Failure",
+							status: "crit",
+							note: "Exposed under shock",
+						},
+						{
+							label: "Dependency Bottleneck",
+							status: stressed ? "crit" : "warn",
+							note: "High sensitivity",
+						},
+						{
+							label: "Fallback Plan",
+							status: "warn",
+							note: "Needs pre-commitment",
+						},
 					],
 				},
 			],
@@ -1328,24 +1535,41 @@ function ObservatoryHome() {
 					},
 				});
 				if (res.ok && res.recordsJson) {
-					const parsed = JSON.parse(res.recordsJson) as Array<Partial<HolodeckSimulation["timelines"][number]>>;
-					if (Array.isArray(parsed) && parsed.length >= 3 && parsed[0]?.summary) {
+					const parsed = JSON.parse(res.recordsJson) as Array<
+						Partial<HolodeckSimulation["timelines"][number]>
+					>;
+					if (
+						Array.isArray(parsed) &&
+						parsed.length >= 3 &&
+						parsed[0]?.summary
+					) {
 						sim = {
 							...sim,
 							timelines: parsed.slice(0, 3).map((tl, idx) => ({
 								id: `tl-${idx}`,
 								name: String(tl.name ?? sim.timelines[idx].name),
 								kind:
-									tl.kind === "baseline" || tl.kind === "optimistic" || tl.kind === "adversarial"
+									tl.kind === "baseline" ||
+									tl.kind === "optimistic" ||
+									tl.kind === "adversarial"
 										? tl.kind
 										: sim.timelines[idx].kind,
 								summary: String(tl.summary ?? sim.timelines[idx].summary),
-								stressScore: Math.max(0, Math.min(1, Number(tl.stressScore ?? sim.timelines[idx].stressScore))),
+								stressScore: Math.max(
+									0,
+									Math.min(
+										1,
+										Number(tl.stressScore ?? sim.timelines[idx].stressScore),
+									),
+								),
 								nodes:
 									Array.isArray(tl.nodes) && tl.nodes.length > 0
 										? tl.nodes.slice(0, 4).map((n) => ({
 												label: String(n.label ?? "Factor"),
-												status: n.status === "crit" || n.status === "warn" ? n.status : "ok",
+												status:
+													n.status === "crit" || n.status === "warn"
+														? n.status
+														: "ok",
 												note: String(n.note ?? ""),
 											}))
 										: sim.timelines[idx].nodes,
@@ -1362,7 +1586,10 @@ function ObservatoryHome() {
 		soundEngine.playDirectionalFoley("artifact_click", 0.5);
 		flashCamSlate("HOLODECK · 3 PARALLEL TIMELINES");
 		return sim.timelines
-			.map((t) => `${t.name} (${Math.round(t.stressScore * 100)}% stress): ${t.summary}`)
+			.map(
+				(t) =>
+					`${t.name} (${Math.round(t.stressScore * 100)}% stress): ${t.summary}`,
+			)
 			.join(" ");
 	};
 
@@ -1390,12 +1617,17 @@ function ObservatoryHome() {
 		const chosen: CognitiveLens = lens ?? "security_auditor";
 		setCognitiveLens(chosen);
 		if (chosen === "dieter_rams") setVisualDensity("minimal");
-		flashCamSlate(`COGNITIVE LENS · ${chosen.replace(/_/g, " ").toUpperCase()}`);
+		flashCamSlate(
+			`COGNITIVE LENS · ${chosen.replace(/_/g, " ").toUpperCase()}`,
+		);
 		soundEngine.playDirectionalFoley("shard_chime", 0.35);
 		return `Switched Cognitive Lens to ${chosen.replace(/_/g, " ")}. All critiques and annotations will now evaluate the board through that lens.`;
 	};
 
-	const synthesizeMicroTool = async (topic: string, patternSlug?: string): Promise<string> => {
+	const synthesizeMicroTool = async (
+		topic: string,
+		patternSlug?: string,
+	): Promise<string> => {
 		const msg = await sculptAppPortal(
 			`Build a sleek, focused interactive micro-tool for: ${topic}. Include instant interactive controls, clear KPIs, and clean dark Observatory styling.`,
 			`Micro-Tool: ${topic.slice(0, 26)}`,
@@ -1415,7 +1647,10 @@ function ObservatoryHome() {
 	};
 
 	const reflectG2Hud = (tag: "VOX" | "ARCH", text: string, ttlMs = 6000) => {
-		const clean = text.replace(/[^\x20-\x7E]/g, " ").trim().slice(0, 48);
+		const clean = text
+			.replace(/[^\x20-\x7E]/g, " ")
+			.trim()
+			.slice(0, 48);
 		const now = Date.now();
 		setG2HudStatus(
 			clean ? { tag, text: clean, at: now, expiresAt: now + ttlMs } : null,
@@ -1433,7 +1668,10 @@ function ObservatoryHome() {
 				.slice(-4)
 				.map((it) => `${it.kind}: ${it.title}`)
 				.join(" · ");
-			logWhisper(`✦ Desk Reveal (${items.length} materialized while walking): ${summary}`);
+			logWhisper(
+				`✦ Desk Reveal (${items.length} materialized while walking): ${summary}`,
+			);
+			setSalience((p) => noteTransitionMoment(p, "desk_return"));
 			voiceBridge.sendOsEvent({
 				kind: "desk_reveal",
 				summary: `Materialized on the 3D desk while walking: ${summary}`,
@@ -1443,21 +1681,32 @@ function ObservatoryHome() {
 	});
 
 	const recordDeskRevealIfAway = (kind: string, title: string) => {
-		if (micSource() === "glasses" || (typeof document !== "undefined" && document.hidden)) {
+		if (
+			micSource() === "glasses" ||
+			(typeof document !== "undefined" && document.hidden)
+		) {
 			setDeskRevealItems((prev) => [
 				...prev.slice(-11),
-				{ id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, kind, title, at: Date.now() },
+				{
+					id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+					kind,
+					title,
+					at: Date.now(),
+				},
 			]);
-			reflectG2Hud("ARCH", `${kind.toUpperCase()}: ${title.slice(0, 22)}`, 5500);
+			reflectG2Hud(
+				"ARCH",
+				`${kind.toUpperCase()}: ${title.slice(0, 22)}`,
+				5500,
+			);
 		}
 	};
 
 	const touchNodeAttention = (nodeId: string | null) => {
 		if (!nodeId) return;
-		setRecentlyTouchedIds((prev) => [
-			nodeId,
-			...prev.filter((x) => x !== nodeId),
-		].slice(0, 8));
+		setRecentlyTouchedIds((prev) =>
+			[nodeId, ...prev.filter((x) => x !== nodeId)].slice(0, 8),
+		);
 	};
 
 	// Pillar 1: Silent speculative Pathfinder recon (Vapor -> Liquid) with zero interruption
@@ -1485,7 +1734,9 @@ function ObservatoryHome() {
 					evidence.push(body.AbstractText.trim().slice(0, 220));
 				}
 				if (Array.isArray(body.RelatedTopics)) {
-					for (const rt of (body.RelatedTopics as Array<{ Text?: string }>).slice(0, 2)) {
+					for (const rt of (
+						body.RelatedTopics as Array<{ Text?: string }>
+					).slice(0, 2)) {
 						if (typeof rt?.Text === "string" && rt.Text.trim()) {
 							evidence.push(rt.Text.trim().slice(0, 180));
 						}
@@ -1499,7 +1750,10 @@ function ObservatoryHome() {
 		const updated: IdeaShard = {
 			...shard,
 			stage: "liquid",
-			evidence: evidence.length > 0 ? evidence : [`Monitored quietly: ${shard.summary}`],
+			evidence:
+				evidence.length > 0
+					? evidence
+					: [`Monitored quietly: ${shard.summary}`],
 			updatedAt: Date.now(),
 		};
 		setIdeaShards((prev) => prev.map((s) => (s.id === shard.id ? updated : s)));
@@ -1558,11 +1812,16 @@ function ObservatoryHome() {
 				s.id === shard.id ? { ...s, stage: "solid", updatedAt: Date.now() } : s,
 			),
 		);
-		recordDeskRevealIfAway(commitAs === "portal" ? "PORTAL" : "PIPELINE", shard.title);
+		recordDeskRevealIfAway(
+			commitAs === "portal" ? "PORTAL" : "PIPELINE",
+			shard.title,
+		);
 		if (commitAs === "portal") {
 			const safeTitle = shard.title.replace(/</g, "&lt;");
 			const evHtml = (shard.evidence ?? [shard.summary])
-				.map((e) => `<div class="row"><div>${e.replace(/</g, "&lt;")}</div></div>`)
+				.map(
+					(e) => `<div class="row"><div>${e.replace(/</g, "&lt;")}</div></div>`,
+				)
 				.join("");
 			const html = `<!doctype html><html><head><meta charset="utf-8"/><style>body{margin:0;padding:18px;background:#070d18;color:#e2e8f0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}.card{background:rgba(15,23,42,.88);border:1px solid rgba(56,189,248,.3);border-radius:10px;padding:14px;margin-bottom:12px}.row{padding:10px;border-bottom:1px solid rgba(148,163,184,.16);line-height:1.45}.muted{color:#94a3b8;font-size:12px}</style></head><body><div class="card"><div class="muted">CRYSTALLIZED ARTIFACT · READY FOR LIVE SCULPTING</div><h2>${safeTitle}</h2><p>${shard.summary.replace(/</g, "&lt;")}</p></div><div class="card"><div class="muted">PATHFINDER EVIDENCE</div>${evHtml}</div></body></html>`;
 			const cell = findOpenGridCell(nodes(), [2, 2]);
@@ -1579,13 +1838,19 @@ function ObservatoryHome() {
 				turn: 0,
 				typeIndex: 0,
 				config: { portalTitle: shard.title, portalHtml: html },
-				runtimeState: { status: "idle", metrics: {}, lastEvent: "Crystallized from Idea Shard" },
+				runtimeState: {
+					status: "idle",
+					metrics: {},
+					lastEvent: "Crystallized from Idea Shard",
+				},
 			};
 			commitMutation([portalNode], [], [], [], [], "shard-commit");
 			setOpenPortalNodeId(portalId);
 			return `Crystallized "${shard.title}" into an interactive App Portal and opened it for live sculpting.`;
 		}
-		const goal = shard.goal || `Build a live 3D tracking pipeline for: ${shard.title} — ${shard.summary}`;
+		const goal =
+			shard.goal ||
+			`Build a live 3D tracking pipeline for: ${shard.title} — ${shard.summary}`;
 		enqueueUserGoal(goal, {
 			fromVoice: true,
 			speakReply: false,
@@ -1608,7 +1873,11 @@ function ObservatoryHome() {
 		setThreads((prev) => {
 			const next = [...prev];
 			for (const inc of incoming) {
-				const matches = matchCuriosityThreads(next, `${inc.title} ${inc.summary}`, 1);
+				const matches = matchCuriosityThreads(
+					next,
+					`${inc.title} ${inc.summary}`,
+					1,
+				);
 				if (matches[0] && matches[0].score >= 0.38) {
 					const idx = next.findIndex((t) => t.id === matches[0].thread.id);
 					if (idx >= 0) {
@@ -1623,10 +1892,14 @@ function ObservatoryHome() {
 						continue;
 					}
 				}
-				const relMems = retrieveHybridMemories(memories(), `${inc.title} ${inc.summary}`, {
-					limit: 3,
-					minScore: 0.2,
-				}).map((m) => m.entry.id);
+				const relMems = retrieveHybridMemories(
+					memories(),
+					`${inc.title} ${inc.summary}`,
+					{
+						limit: 3,
+						minScore: 0.2,
+					},
+				).map((m) => m.entry.id);
 				const created = createCuriosityThread({
 					title: inc.title,
 					summary: inc.summary,
@@ -1649,7 +1922,9 @@ function ObservatoryHome() {
 	): Promise<string> => {
 		let targetId = openPortalNodeId();
 		if (!targetId) {
-			const portals = nodes().filter((n) => !n.isGhost && n.specialKind === "app-portal");
+			const portals = nodes().filter(
+				(n) => !n.isGhost && n.specialKind === "app-portal",
+			);
 			if (portalTitle) {
 				const hit = portals.find((p) =>
 					(p.config.portalTitle || p.label)
@@ -1693,10 +1968,11 @@ function ObservatoryHome() {
 		setSculptingPortal(true);
 		reflectG2Hud("ARCH", "FORGE: SCULPTING", 6000);
 		try {
-			const currentHtml = targetNode?.config.portalHtml?.trim() || "(empty starter dashboard)";
+			const currentHtml =
+				targetNode?.config.portalHtml?.trim() || "(empty starter dashboard)";
 			const prompt = [
 				"You are sculpting a live single-file HTML/CSS/JS interactive mini-app inside Observatory's sandboxed AppPortal iframe.",
-				"Return a JSON array with one object: [{\"title\":\"portal\",\"summary\":\"updated\",\"html\":\"<!doctype html>...</html>\"}].",
+				'Return a JSON array with one object: [{"title":"portal","summary":"updated","html":"<!doctype html>...</html>"}].',
 				"Dark sci-fi slate aesthetic (#070d18 background, #e2e8f0 text, #38bdf8 accents). Preserve `window.addEventListener('message', ev => { if (ev.data?.type === 'observatory:records') ... })` so live board records keep streaming in.",
 				`OPERATOR SCULPT INSTRUCTION: ${instruction}`,
 			].join("\n");
@@ -1709,27 +1985,39 @@ function ObservatoryHome() {
 					apiKey: llm.config.apiKey,
 					apiKeyEnvVar: llm.config.apiKeyEnvVar,
 					promptTemplate: prompt,
-					itemsJson: JSON.stringify([{ currentHtml: currentHtml.slice(0, 12_000) }]),
+					itemsJson: JSON.stringify([
+						{ currentHtml: currentHtml.slice(0, 12_000) },
+					]),
 				},
 			});
 			let raw = (res.recordsJson ?? "").trim();
 			try {
-				const parsed = JSON.parse(raw) as Array<{ html?: string; summary?: string }>;
+				const parsed = JSON.parse(raw) as Array<{
+					html?: string;
+					summary?: string;
+				}>;
 				if (Array.isArray(parsed) && typeof parsed[0]?.html === "string") {
 					raw = parsed[0].html;
 				}
 			} catch {
 				// Fallback to raw HTML extraction
 			}
-			const htmlMatch = raw.match(/<!doctype html[\s\S]*<\/html>|<html[\s\S]*<\/html>/i);
+			const htmlMatch = raw.match(
+				/<!doctype html[\s\S]*<\/html>|<html[\s\S]*<\/html>/i,
+			);
 			const nextHtml = htmlMatch ? htmlMatch[0] : raw;
 			if (!res.ok || !nextHtml.includes("<")) {
 				return `Could not sculpt portal: ${res.error ?? "model returned non-HTML output"}`;
 			}
 			updateNodeConfig(targetId, { portalHtml: nextHtml });
 			setNodeStatus(targetId, "idle", `Sculpted: ${instruction.slice(0, 42)}`);
-			logWhisper(`✦ Live-sculpted App Portal "${targetNode?.config.portalTitle || targetNode?.label}"`);
-			recordDeskRevealIfAway("PORTAL", targetNode?.config.portalTitle || "Sculpted Portal");
+			logWhisper(
+				`✦ Live-sculpted App Portal "${targetNode?.config.portalTitle || targetNode?.label}"`,
+			);
+			recordDeskRevealIfAway(
+				"PORTAL",
+				targetNode?.config.portalTitle || "Sculpted Portal",
+			);
 			return `Updated and hot-reloaded the App Portal with: ${instruction}`;
 		} catch (err) {
 			return `Portal sculpting failed: ${err instanceof Error ? err.message : "unknown error"}`;
@@ -1744,7 +2032,9 @@ function ObservatoryHome() {
 		return cur?.name ?? "Command Table";
 	});
 
-	const saveCurrentIntoPlates = (list: HolographicPlate[]): HolographicPlate[] => {
+	const saveCurrentIntoPlates = (
+		list: HolographicPlate[],
+	): HolographicPlate[] => {
 		const curId = activePlateId();
 		const curNodes = nodes().filter((n) => !n.isGhost);
 		const curEdges = edges().filter((e) => !e.isGhost);
@@ -1753,7 +2043,8 @@ function ObservatoryHome() {
 		const snap: HolographicPlate = {
 			id: curId,
 			name: idx >= 0 ? list[idx].name : "Command Table",
-			description: idx >= 0 ? list[idx].description : "Primary Observatory workspace",
+			description:
+				idx >= 0 ? list[idx].description : "Primary Observatory workspace",
 			nodes: curNodes,
 			edges: curEdges,
 			ideaShards: curShards,
@@ -1782,7 +2073,9 @@ function ObservatoryHome() {
 		if (!cleanName) return "Please specify a Holographic Plate name.";
 
 		if (action === "create") {
-			const existing = saved.find((p) => p.name.toLowerCase() === cleanName.toLowerCase());
+			const existing = saved.find(
+				(p) => p.name.toLowerCase() === cleanName.toLowerCase(),
+			);
 			if (existing) {
 				return switchHolographicPlate("switch", existing.name);
 			}
@@ -1818,7 +2111,8 @@ function ObservatoryHome() {
 		}
 
 		if (action === "delete") {
-			if (saved.length <= 1) return "Cannot delete the last remaining Holographic Plate.";
+			if (saved.length <= 1)
+				return "Cannot delete the last remaining Holographic Plate.";
 			const remaining = saved.filter((p) => p.id !== target.id);
 			setPlates(remaining);
 			if (target.id === activePlateId()) {
@@ -1839,7 +2133,9 @@ function ObservatoryHome() {
 		setSelectedId(null);
 		setOpenPortalNodeId(null);
 		flashCamSlate(`HOLOGRAPHIC PLATE · ${target.name.toUpperCase()}`);
-		logWhisper(`✦ Raised Holographic Plate "${target.name}" (${target.nodes.length} nodes)`);
+		logWhisper(
+			`✦ Raised Holographic Plate "${target.name}" (${target.nodes.length} nodes)`,
+		);
 		return `Switched to the "${target.name}" Holographic Plate (${target.nodes.length} nodes).`;
 	};
 
@@ -1847,7 +2143,10 @@ function ObservatoryHome() {
 		const vs = voiceSettings();
 		voiceBridge.setVoice(vs.voiceName);
 		voiceBridge.setToolsEnabled(vs.voiceToolsEnabled !== false);
-		voiceBridge.setThinking(vs.voiceThinking === true, vs.thinkingBudget ?? 512);
+		voiceBridge.setThinking(
+			vs.voiceThinking === true,
+			vs.thinkingBudget ?? 512,
+		);
 	});
 
 	createEffect(() => {
@@ -1885,14 +2184,18 @@ function ObservatoryHome() {
 						baseUrl: llm.config.baseUrl,
 						apiKey: llm.config.apiKey,
 					},
-				}).then((res) => {
-					if (res.ok && res.embedding) {
-						const vec = res.embedding;
-						setMemories((prev) =>
-							prev.map((m) => (m.id === entry.id ? { ...m, embedding: vec } : m)),
-						);
-					}
-				}).catch(() => {});
+				})
+					.then((res) => {
+						if (res.ok && res.embedding) {
+							const vec = res.embedding;
+							setMemories((prev) =>
+								prev.map((m) =>
+									m.id === entry.id ? { ...m, embedding: vec } : m,
+								),
+							);
+						}
+					})
+					.catch(() => {});
 			}
 		}
 	};
@@ -2228,7 +2531,10 @@ function ObservatoryHome() {
 		if (!node) return nodeId;
 		if (node.specialKind === "audio-output") return "alert";
 		if (node.agentPresetId) return node.agentPresetId;
-		if (node.id === "warden-guard" || node.label.toLowerCase().includes("warden"))
+		if (
+			node.id === "warden-guard" ||
+			node.label.toLowerCase().includes("warden")
+		)
 			return "warden";
 		if (node.id === "architect" || node.label.toLowerCase().includes("biscuit"))
 			return "biscuit";
@@ -2250,7 +2556,12 @@ function ObservatoryHome() {
 		// J.A.R.V.I.S. Social Timing Rule: Peripheral First, Interrupt Rarely.
 		// When a live voice session is active, never interrupt mid-thought —
 		// feed the update quietly into Master Core's working memory + G2 glint.
-		if (voiceBridge.isActive || listening() || duplexSpeaking() || audioMixer.isDuplexSpeaking) {
+		if (
+			voiceBridge.isActive ||
+			listening() ||
+			duplexSpeaking() ||
+			audioMixer.isDuplexSpeaking
+		) {
 			voiceBridge.sendOsEvent({ kind: role, summary: clean });
 			reflectG2Hud("ARCH", clean.slice(0, 36), 4500);
 			return;
@@ -2314,11 +2625,7 @@ function ObservatoryHome() {
 		if (!top) return;
 		lastIntelNarrationAt = now;
 		const source = top.source ? `${top.source}` : "a live feed";
-		narrateAsMasterOs(
-			`New update from ${source}: ${top.title}.`,
-			"os",
-			6000,
-		);
+		narrateAsMasterOs(`New update from ${source}: ${top.title}.`, "os", 6000);
 	});
 
 	const speakAsNode = (nodeId: string, text: string, resumeConv = false) => {
@@ -2734,11 +3041,17 @@ function ObservatoryHome() {
 							(it) => !seen.has(`${it.title}|${it.source}`.toLowerCase()),
 						);
 			if (candidates.length === 0) continue;
-			if (!forced && (now - lastAt < cooldownMs || listening() || !voiceReplyEnabled())) {
+			if (
+				!forced &&
+				(now - lastAt < cooldownMs || listening() || !voiceReplyEnabled())
+			) {
 				continue;
 			}
 
-			const maxItems = Math.max(1, Math.min(3, node.config.maxSpokenItems ?? 1));
+			const maxItems = Math.max(
+				1,
+				Math.min(3, node.config.maxSpokenItems ?? 1),
+			);
 			const toSpeak = candidates.slice(0, maxItems);
 			for (const it of toSpeak) {
 				seen.add(`${it.title}|${it.source}`.toLowerCase());
@@ -2758,7 +3071,11 @@ function ObservatoryHome() {
 			lastAudioSpeakAt.set(node.id, now);
 			if (node.config.playChime !== false) soundEngine.playAlert();
 			speakAsNode(node.id, spoken, false);
-			setNodeStatus(node.id, "streaming", `Speaking: ${toSpeak[0].title.slice(0, 48)}`);
+			setNodeStatus(
+				node.id,
+				"streaming",
+				`Speaking: ${toSpeak[0].title.slice(0, 48)}`,
+			);
 			logWhisper(`[${node.label}] ${toSpeak[0].title}`);
 		}
 	};
@@ -2882,7 +3199,10 @@ function ObservatoryHome() {
 									runtimeState: {
 										...n.runtimeState,
 										status: "streaming",
-										metrics: { ...m, sentCount } as typeof n.runtimeState.metrics,
+										metrics: {
+											...m,
+											sentCount,
+										} as typeof n.runtimeState.metrics,
 										lastEvent: `HTTP ${res.status} (${res.latencyMs}ms) · ${it.title.slice(0, 36)}`,
 										error: undefined,
 										lastUpdatedAt: Date.now(),
@@ -3146,7 +3466,8 @@ function ObservatoryHome() {
 
 	// Automatic Room-Tone sidechain ducking (-18 dB when listening or speaking)
 	createEffect(() => {
-		const speakingNow = listening() || anyVoiceSpeaking() || audioMixer.isAlertSpeaking;
+		const speakingNow =
+			listening() || anyVoiceSpeaking() || audioMixer.isAlertSpeaking;
 		soundEngine.duckAmbient(speakingNow);
 	});
 
@@ -3157,14 +3478,19 @@ function ObservatoryHome() {
 		const sig = live.map((n) => `${n.id}@${n.grid[0]},${n.grid[1]}`).join("|");
 		setHistoryFrames((prev) => {
 			const last = prev[prev.length - 1];
-			const lastSig = last ? last.nodes.map((n) => `${n.id}@${n.grid[0]},${n.grid[1]}`).join("|") : "";
+			const lastSig = last
+				? last.nodes.map((n) => `${n.id}@${n.grid[0]},${n.grid[1]}`).join("|")
+				: "";
 			if (sig === lastSig) return prev;
 			const next = [
 				...prev.slice(-23),
 				{
 					at: Date.now(),
 					label: `${live.length}n · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`,
-					nodes: live.map((n) => ({ id: n.id, grid: [n.grid[0], n.grid[1]] as [number, number] })),
+					nodes: live.map((n) => ({
+						id: n.id,
+						grid: [n.grid[0], n.grid[1]] as [number, number],
+					})),
 				},
 			];
 			return next;
@@ -3211,7 +3537,9 @@ function ObservatoryHome() {
 		const sel = selectedId();
 		const gov = governanceMode();
 		const selNodeObj = sel ? curNodes.find((n) => n.id === sel) : undefined;
-		const portalNodeObj = curPortalId ? curNodes.find((n) => n.id === curPortalId) : undefined;
+		const portalNodeObj = curPortalId
+			? curNodes.find((n) => n.id === curPortalId)
+			: undefined;
 		const fullAttention: SpatialAttentionContext = {
 			hoveredNodeId: curAttention.hoveredNodeId,
 			hoveredNodeLabel: curAttention.hoveredNodeLabel,
@@ -3220,8 +3548,10 @@ function ObservatoryHome() {
 			cameraCenterNodes: curAttention.cameraCenterNodes,
 			recentlyTouchedIds: curRecent,
 			activePortalId: curPortalId,
-			activePortalTitle: portalNodeObj?.config.portalTitle || portalNodeObj?.label || null,
-			g2SelectedNode: micSource() === "glasses" ? (selNodeObj?.label ?? null) : null,
+			activePortalTitle:
+				portalNodeObj?.config.portalTitle || portalNodeObj?.label || null,
+			g2SelectedNode:
+				micSource() === "glasses" ? (selNodeObj?.label ?? null) : null,
 			activePlateName: curPlateName,
 		};
 		const timer = window.setTimeout(() => {
@@ -3269,32 +3599,39 @@ function ObservatoryHome() {
 					value: m.value,
 					category: m.category,
 				})),
-				forgeMissions: codingMissions().slice(0, 4).map((m) => ({
-					id: m.id,
-					tier: m.tier,
-					title: m.title,
-					phase: m.phase,
-				})),
+				forgeMissions: codingMissions()
+					.slice(0, 4)
+					.map((m) => ({
+						id: m.id,
+						tier: m.tier,
+						title: m.title,
+						phase: m.phase,
+					})),
 				managedTools: managedMcpTools().map((t) => ({
 					slug: t.slug,
 					mcpUrl: t.mcpUrl,
 					status: t.status,
 				})),
 				lastRollbackPoint: rollbackPoints()[0]?.ref ?? null,
-				dreamStatus: dreamStatus()
-					? {
-							enabled: dreamStatus()!.config.enabled,
-							phase: dreamStatus()!.phase,
-							quietVoiceActive: dreamStatus()!.quietVoiceActive,
-							promoted: dreamStatus()!.stats.promoted,
-						}
-					: undefined,
-				dreamJournal: dreamJournal().slice(-8).map((j) => ({
-					title: j.title,
-					cycleType: j.cycleType,
-					status: j.status,
-					visualScore: j.visualScore,
-				})),
+				dreamStatus: (() => {
+					const ds = dreamStatus();
+					return ds
+						? {
+								enabled: ds.config.enabled,
+								phase: ds.phase,
+								quietVoiceActive: ds.quietVoiceActive,
+								promoted: ds.stats.promoted,
+							}
+						: undefined;
+				})(),
+				dreamJournal: dreamJournal()
+					.slice(-8)
+					.map((j) => ({
+						title: j.title,
+						cycleType: j.cycleType,
+						status: j.status,
+						visualScore: j.visualScore,
+					})),
 				selectedNode: sel,
 				governanceMode: gov,
 				spatialAttention: fullAttention,
@@ -3316,19 +3653,28 @@ function ObservatoryHome() {
 				activePlateName: curPlateName,
 				cognitiveLens: cognitiveLens(),
 				holodeck: holodeck(),
-				epistemicClaims: epistemicClaims().slice(-12).map((c) => ({
-					id: c.id,
-					statement: c.statement,
-					source: c.source,
-					status: c.status,
-					contradictsIds: c.contradictsIds,
-				})),
+				epistemicClaims: epistemicClaims()
+					.slice(-12)
+					.map((c) => ({
+						id: c.id,
+						statement: c.statement,
+						source: c.source,
+						status: c.status,
+						contradictsIds: c.contradictsIds,
+					})),
 				pilotCadence: formatErgonomicsForBrain(ergonomics()),
+				salience: formatSalienceForBrain(salience()),
 			});
 			void codingBridge.sendDreamContext({
 				nodeCount: curNodes.length,
-				nodes: curNodes.slice(0, 14).map((n) => ({ label: n.label, kind: n.specialKind ?? n.componentId })),
-				incidents: curIncidents.filter((i) => i.status !== "resolved").slice(0, 6).map((i) => i.title),
+				nodes: curNodes.slice(0, 14).map((n) => ({
+					label: n.label,
+					kind: n.specialKind ?? n.componentId,
+				})),
+				incidents: curIncidents
+					.filter((i) => i.status !== "resolved")
+					.slice(0, 6)
+					.map((i) => i.title),
 				memories: curMem.slice(-8).map((m) => `${m.key}=${m.value}`),
 				managedTools: managedMcpTools().map((t) => t.slug),
 			});
@@ -3481,13 +3827,19 @@ function ObservatoryHome() {
 					res.ok && res.stateJson
 						? sanitizePersistedWorkspace(JSON.parse(res.stateJson))
 						: null;
-				if (diskSaved && (!localSaved || diskSaved.savedAt > localSaved.savedAt)) {
+				if (
+					diskSaved &&
+					(!localSaved || diskSaved.savedAt > localSaved.savedAt)
+				) {
 					applyPersistedWorkspace(diskSaved, true);
 					savePersistedWorkspace(diskSaved);
 					logWhisper(
 						`Restored OS from disk (${diskSaved.nodes.length} nodes · ${diskSaved.memories.length} memories).`,
 					);
-				} else if (localSaved && (!diskSaved || localSaved.savedAt > diskSaved.savedAt)) {
+				} else if (
+					localSaved &&
+					(!diskSaved || localSaved.savedAt > diskSaved.savedAt)
+				) {
 					void saveOsState({ data: { stateJson: JSON.stringify(localSaved) } });
 				}
 			})
@@ -3645,26 +3997,64 @@ function ObservatoryHome() {
 				const focus = String(args.focus ?? "all").toLowerCase();
 				const parts: string[] = [];
 				if (focus === "all" || focus === "nodes") {
-					const list = nodes().slice(0, 14).map((n) => `${n.label} (${n.runtimeState.status})`);
+					const list = nodes()
+						.slice(0, 14)
+						.map((n) => `${n.label} (${n.runtimeState.status})`);
 					parts.push(`Nodes (${nodes().length}): ${list.join(", ") || "none"}`);
 				}
 				if (focus === "all" || focus === "incidents") {
-					const open = incidents().filter((i) => i.status !== "resolved" && i.status !== "suppressed");
-					parts.push(`Open incidents (${open.length}): ${open.slice(0, 5).map((i) => `${i.title}: ${i.message}`).join("; ") || "none"}`);
+					const open = incidents().filter(
+						(i) => i.status !== "resolved" && i.status !== "suppressed",
+					);
+					parts.push(
+						`Open incidents (${open.length}): ${
+							open
+								.slice(0, 5)
+								.map((i) => `${i.title}: ${i.message}`)
+								.join("; ") || "none"
+						}`,
+					);
 				}
 				if (focus === "all" || focus === "tasks") {
-					const active = tasks().filter((t) => t.status === "running" || t.status === "queued");
-					parts.push(`Active tasks (${active.length}): ${active.slice(0, 5).map((t) => `${t.title} [${t.status}]`).join("; ") || "none"}`);
+					const active = tasks().filter(
+						(t) => t.status === "running" || t.status === "queued",
+					);
+					parts.push(
+						`Active tasks (${active.length}): ${
+							active
+								.slice(0, 5)
+								.map((t) => `${t.title} [${t.status}]`)
+								.join("; ") || "none"
+						}`,
+					);
 				}
 				if (focus === "all" || focus === "intel") {
-					parts.push(`Latest intel: ${intelFeed().slice(0, 5).map((h) => h.title).join("; ") || "none"}`);
+					parts.push(
+						`Latest intel: ${
+							intelFeed()
+								.slice(0, 5)
+								.map((h) => h.title)
+								.join("; ") || "none"
+						}`,
+					);
 				}
 				if (focus === "all" || focus === "memories") {
-					parts.push(`Memories (${memories().length}): ${memories().slice(-6).map((m) => `${m.key}=${m.value}`).join("; ") || "none"}`);
+					parts.push(
+						`Memories (${memories().length}): ${
+							memories()
+								.slice(-6)
+								.map((m) => `${m.key}=${m.value}`)
+								.join("; ") || "none"
+						}`,
+					);
 				}
 				if (focus === "all" || focus === "dream") {
 					const ds = dreamStatus();
-					parts.push(ds ? `Dream Mode: ${ds.config.enabled ? "ON" : "OFF"} (${ds.phase}, promoted=${ds.stats.promoted})` : "Dream Mode: offline");
+					parts.push(
+						ds
+							? `Dream Mode: ${ds.config.enabled ? "ON" : "OFF"} (${ds.phase}, promoted=${ds.stats.promoted})`
+							: "Dream Mode: offline",
+					);
 				}
 				return parts.join("\n");
 			}
@@ -3716,7 +4106,12 @@ function ObservatoryHome() {
 					.join("\n");
 			}
 			if (name === "os_focus_camera") {
-				if (typeof args.density === "string" && (args.density === "minimal" || args.density === "balanced" || args.density === "cinema")) {
+				if (
+					typeof args.density === "string" &&
+					(args.density === "minimal" ||
+						args.density === "balanced" ||
+						args.density === "cinema")
+				) {
 					setVisualDensity(args.density);
 				}
 				if (typeof args.skyView === "boolean") {
@@ -3728,7 +4123,8 @@ function ObservatoryHome() {
 				if (typeof args.node === "string" && args.node.trim()) {
 					const q = args.node.trim().toLowerCase();
 					const hit = nodes().find(
-						(n) => n.id.toLowerCase() === q || n.label.toLowerCase().includes(q),
+						(n) =>
+							n.id.toLowerCase() === q || n.label.toLowerCase().includes(q),
 					);
 					if (hit) {
 						setSelectedId(hit.id);
@@ -3739,7 +4135,8 @@ function ObservatoryHome() {
 				return "Updated camera and view settings.";
 			}
 			if (name === "os_convene_council") {
-				const topic = String(args.topic ?? "").trim() || "Current workspace priorities";
+				const topic =
+					String(args.topic ?? "").trim() || "Current workspace priorities";
 				handleConveneCouncil(topic);
 				return `Convened Spatial Council to discuss: ${topic}.`;
 			}
@@ -3781,12 +4178,18 @@ function ObservatoryHome() {
 						res.ok && res.payloadJson
 							? (JSON.parse(res.payloadJson) as Record<string, unknown>)
 							: undefined;
-					const abstract = typeof body?.AbstractText === "string" ? body.AbstractText.trim() : "";
+					const abstract =
+						typeof body?.AbstractText === "string"
+							? body.AbstractText.trim()
+							: "";
 					const topics = Array.isArray(body?.RelatedTopics)
 						? (body.RelatedTopics as Array<{ Text?: string }>)
-								.filter((t) => typeof t?.Text === "string" && t.Text.trim())
+								.flatMap((t) =>
+									typeof t?.Text === "string" && t.Text.trim()
+										? [t.Text.trim()]
+										: [],
+								)
 								.slice(0, 4)
-								.map((t) => t.Text!.trim())
 						: [];
 					if (abstract || topics.length > 0) {
 						return [abstract, ...topics].filter(Boolean).join("\n");
@@ -3797,7 +4200,11 @@ function ObservatoryHome() {
 				}
 			}
 			if (name === "os_start_briefing") {
-				const cue = String(args.cue ?? "start").toLowerCase() as "start" | "next" | "skip" | "fix";
+				const cue = String(args.cue ?? "start").toLowerCase() as
+					| "start"
+					| "next"
+					| "skip"
+					| "fix";
 				voiceBridge.sendBriefingCommand(cue);
 				return `Briefing action '${cue}' triggered.`;
 			}
@@ -3807,13 +4214,17 @@ function ObservatoryHome() {
 					const list = ideaShards().filter((s) => s.stage !== "solid");
 					if (list.length === 0) return "No floating Idea Shards right now.";
 					return list
-						.map((s) => `[${s.stage.toUpperCase()}] ${s.title}: ${s.summary}${s.evidence?.length ? ` (${s.evidence.length} findings)` : ""}`)
+						.map(
+							(s) =>
+								`[${s.stage.toUpperCase()}] ${s.title}: ${s.summary}${s.evidence?.length ? ` (${s.evidence.length} findings)` : ""}`,
+						)
 						.join("\n");
 				}
 				if (action === "create_vapor") {
 					const title = String(args.title ?? "New Idea").trim();
 					const summary = String(args.summary ?? title).trim();
-					const goal = typeof args.goal === "string" ? args.goal.trim() : undefined;
+					const goal =
+						typeof args.goal === "string" ? args.goal.trim() : undefined;
 					const sh: IdeaShard = {
 						id: `shard-${Date.now()}`,
 						title,
@@ -3827,11 +4238,17 @@ function ObservatoryHome() {
 					precipitateIdeaShards([sh]);
 					return `Precipitated Vapor Idea Shard "${title}". Pathfinder is quietly checking evidence in the background.`;
 				}
-				const q = String(args.shardIdOrTitle ?? args.title ?? "").trim().toLowerCase();
+				const q = String(args.shardIdOrTitle ?? args.title ?? "")
+					.trim()
+					.toLowerCase();
 				const hit =
 					ideaShards().find(
-						(s) => s.id.toLowerCase() === q || s.title.toLowerCase().includes(q),
-					) ?? ideaShards().filter((s) => s.stage !== "solid").at(-1);
+						(s) =>
+							s.id.toLowerCase() === q || s.title.toLowerCase().includes(q),
+					) ??
+					ideaShards()
+						.filter((s) => s.stage !== "solid")
+						.at(-1);
 				if (!hit) return "No matching Idea Shard found.";
 				if (action === "dismiss") {
 					setIdeaShards((prev) => prev.filter((s) => s.id !== hit.id));
@@ -3851,25 +4268,41 @@ function ObservatoryHome() {
 				const action = String(args.action ?? "list").toLowerCase();
 				if (action === "list") {
 					const list = threads();
-					if (list.length === 0) return "No Curiosity Threads in Memory Sky yet.";
+					if (list.length === 0)
+						return "No Curiosity Threads in Memory Sky yet.";
 					return list
-						.map((th) => `[${th.lifecycle}] ${th.title}: ${th.summary}${th.nextQuestion ? ` (Next: ${th.nextQuestion})` : ""}`)
+						.map(
+							(th) =>
+								`[${th.lifecycle}] ${th.title}: ${th.summary}${th.nextQuestion ? ` (Next: ${th.nextQuestion})` : ""}`,
+						)
 						.join("\n");
 				}
 				if (action === "match") {
 					const q = String(args.title ?? args.summary ?? "").trim();
 					const hits = matchCuriosityThreads(threads(), q, 4);
-					if (hits.length === 0) return `No existing Curiosity Threads match "${q}".`;
+					if (hits.length === 0)
+						return `No existing Curiosity Threads match "${q}".`;
 					triggerMemoryRecall(hits[0].thread.id, hits[0].thread.title);
 					return hits
-						.map((h) => `[${h.thread.lifecycle}] ${h.thread.title}: ${h.thread.summary}`)
+						.map(
+							(h) =>
+								`[${h.thread.lifecycle}] ${h.thread.title}: ${h.thread.summary}`,
+						)
 						.join("\n");
 				}
 				const title = String(args.title ?? "Curiosity Thread").trim();
 				const summary = String(args.summary ?? title).trim();
-				const rawLc = String(args.lifecycle ?? (action === "advance" ? "active" : "spark")).toLowerCase();
+				const rawLc = String(
+					args.lifecycle ?? (action === "advance" ? "active" : "spark"),
+				).toLowerCase();
 				const lifecycle = (
-					["spark", "exploring", "active", "waiting_on_you", "dormant"].includes(rawLc)
+					[
+						"spark",
+						"exploring",
+						"active",
+						"waiting_on_you",
+						"dormant",
+					].includes(rawLc)
 						? rawLc
 						: "spark"
 				) as CuriosityThread["lifecycle"];
@@ -3878,19 +4311,28 @@ function ObservatoryHome() {
 						title,
 						summary,
 						lifecycle,
-						nextQuestion: typeof args.nextQuestion === "string" ? args.nextQuestion : undefined,
+						nextQuestion:
+							typeof args.nextQuestion === "string"
+								? args.nextQuestion
+								: undefined,
 					},
 				]);
 				return `Updated Curiosity Thread "${title}" (${lifecycle}) in Memory Sky.`;
 			}
 			if (name === "os_sculpt_portal") {
 				const instruction = String(args.instruction ?? "").trim();
-				if (!instruction) return "Please tell me how you want to sculpt the App Portal.";
-				const portalTitle = typeof args.portalTitle === "string" ? args.portalTitle : undefined;
+				if (!instruction)
+					return "Please tell me how you want to sculpt the App Portal.";
+				const portalTitle =
+					typeof args.portalTitle === "string" ? args.portalTitle : undefined;
 				return await sculptAppPortal(instruction, portalTitle);
 			}
 			if (name === "os_switch_plate") {
-				const action = String(args.action ?? "list").toLowerCase() as "list" | "switch" | "create" | "delete";
+				const action = String(args.action ?? "list").toLowerCase() as
+					| "list"
+					| "switch"
+					| "create"
+					| "delete";
 				return switchHolographicPlate(
 					action,
 					typeof args.name === "string" ? args.name : undefined,
@@ -3900,7 +4342,8 @@ function ObservatoryHome() {
 			if (name === "os_forge_connector") {
 				const connector = String(args.connector ?? "mcp-connector").trim();
 				const spec = String(args.specification ?? "").trim();
-				if (!spec) return "Please describe what the connector should read or draft.";
+				if (!spec)
+					return "Please describe what the connector should read or draft.";
 				void codingBridge.deployMission({
 					tier: "mcp_tool",
 					title: `MCP Connector: ${connector}`,
@@ -3913,7 +4356,8 @@ function ObservatoryHome() {
 			}
 			if (name === "os_vision_glance") {
 				const source = args.source === "screen" ? "screen" : "camera";
-				const question = typeof args.question === "string" ? args.question : undefined;
+				const question =
+					typeof args.question === "string" ? args.question : undefined;
 				const action =
 					args.action === "pipeline" || args.action === "inspect"
 						? args.action
@@ -3922,13 +4366,18 @@ function ObservatoryHome() {
 			}
 			if (name === "os_room_lighting") {
 				const scene = (
-					["eclipse", "warm_tungsten", "approval_pulse", "daylight", "midnight"].includes(
-						String(args.scene),
-					)
+					[
+						"eclipse",
+						"warm_tungsten",
+						"approval_pulse",
+						"daylight",
+						"midnight",
+					].includes(String(args.scene))
 						? String(args.scene)
 						: "warm_tungsten"
 				) as RoomLightingScene;
-				const dur = typeof args.durationMin === "number" ? args.durationMin : undefined;
+				const dur =
+					typeof args.durationMin === "number" ? args.durationMin : undefined;
 				if (scene === "eclipse") {
 					setVisualDensity("minimal");
 					setErgonomics((p) => adaptCadenceFromSignal(p, "eclipse"));
@@ -3943,7 +4392,9 @@ function ObservatoryHome() {
 			}
 			if (name === "os_holodeck_simulate") {
 				const action = (
-					["start", "poke_variable", "status", "clear"].includes(String(args.action))
+					["start", "poke_variable", "status", "clear"].includes(
+						String(args.action),
+					)
 						? String(args.action)
 						: "start"
 				) as "start" | "poke_variable" | "status" | "clear";
@@ -3961,7 +4412,17 @@ function ObservatoryHome() {
 					if (list.length === 0) return "No epistemic claims mapped yet.";
 					const contested = list.filter((c) => c.status === "contested");
 					const unknowns = list.filter((c) => c.status === "unknown");
-					return `${list.length} claims total. ${contested.length} contested friction arc(s): ${contested.slice(0, 3).map((c) => c.statement).join("; ") || "none"}. ${unknowns.length} hollow unknown pedestal(s): ${unknowns.slice(0, 3).map((c) => c.statement).join("; ") || "none"}.`;
+					return `${list.length} claims total. ${contested.length} contested friction arc(s): ${
+						contested
+							.slice(0, 3)
+							.map((c) => c.statement)
+							.join("; ") || "none"
+					}. ${unknowns.length} hollow unknown pedestal(s): ${
+						unknowns
+							.slice(0, 3)
+							.map((c) => c.statement)
+							.join("; ") || "none"
+					}.`;
 				}
 				const statement = String(args.statement ?? "").trim();
 				const source = String(args.source ?? "Conversation").trim();
@@ -3970,7 +4431,8 @@ function ObservatoryHome() {
 						epistemicClaims().find(
 							(c) =>
 								c.status === "unknown" &&
-								(!statement || c.statement.toLowerCase().includes(statement.toLowerCase())),
+								(!statement ||
+									c.statement.toLowerCase().includes(statement.toLowerCase())),
 						) ?? epistemicClaims().find((c) => c.status === "unknown");
 					if (!gap) return "No hollow unknown pedestals to fill.";
 					enqueueUserGoal(
@@ -4011,19 +4473,21 @@ function ObservatoryHome() {
 						createdAt: now,
 						updatedAt: now,
 					};
-					setEpistemicClaims((prev) => [
-						...prev.map((c) =>
-							target && c.id === target.id
-								? {
-										...c,
-										status: "contested" as const,
-										contradictsIds: [...(c.contradictsIds ?? []), newId],
-										updatedAt: now,
-									}
-								: c,
-						),
-						contested,
-					].slice(-40));
+					setEpistemicClaims((prev) =>
+						[
+							...prev.map((c) =>
+								target && c.id === target.id
+									? {
+											...c,
+											status: "contested" as const,
+											contradictsIds: [...(c.contradictsIds ?? []), newId],
+											updatedAt: now,
+										}
+									: c,
+							),
+							contested,
+						].slice(-40),
+					);
 					soundEngine.playDirectionalFoley("gate_pulse", 0.4);
 					return `Wired glowing amber friction arc between "${statement}" (${source}) and "${target?.statement ?? "prior claim"}".`;
 				}
@@ -4041,13 +4505,17 @@ function ObservatoryHome() {
 			}
 			if (name === "os_cognitive_mirror") {
 				const mode = (
-					["rubber_duck", "lens", "steelman", "reset"].includes(String(args.mode))
+					["rubber_duck", "lens", "steelman", "reset"].includes(
+						String(args.mode),
+					)
 						? String(args.mode)
 						: "lens"
 				) as "rubber_duck" | "lens" | "steelman" | "reset";
 				return applyCognitiveLens(
 					mode,
-					typeof args.lens === "string" ? (args.lens as CognitiveLens) : undefined,
+					typeof args.lens === "string"
+						? (args.lens as CognitiveLens)
+						: undefined,
 					typeof args.assumption === "string" ? args.assumption : undefined,
 				);
 			}
@@ -4079,8 +4547,95 @@ function ObservatoryHome() {
 				const topic =
 					typeof args.topic === "string" && args.topic.trim()
 						? args.topic.trim()
-						: ergonomics().frictionPatterns[0]?.label || "Daily Comparison Dashboard";
+						: ergonomics().frictionPatterns[0]?.label ||
+							"Daily Comparison Dashboard";
 				return await synthesizeMicroTool(topic);
+			}
+			if (name === "os_cockpit_mode") {
+				const on = Boolean(args.enabled);
+				setZeroChromeMode(on);
+				flashCamSlate(on ? "ZERO-CHROME COCKPIT · PURE 3D" : "HUD RESTORED");
+				return on
+					? "Entered Zero-Chrome Cockpit Mode. All floating HUD panels are hidden; press Z or ask me to bring the HUD back anytime."
+					: "Restored the Observatory HUD.";
+			}
+			if (name === "os_gravity_mount") {
+				const kind =
+					args.kind === "markdown_vault" ? "markdown_vault" : "git_repos";
+				const p = typeof args.path === "string" ? args.path : undefined;
+				if (kind === "markdown_vault") {
+					const res = await mountMarkdownVaultFn({ data: { vaultDir: p } });
+					if (!res.ok) return res.error ?? "Failed mounting markdown vault.";
+					upsertMemories(res.notes);
+					triggerMemoryRecall(res.notes[0]?.id, res.notes[0]?.key);
+					soundEngine.playDirectionalFoley("shard_chime", 0);
+					return `Mounted ${res.notes.length} markdown notes from ${res.vaultDir} straight into Memory Sky.`;
+				}
+				const res = await scanLocalGitReposFn({ data: { rootDir: p } });
+				if (!res.ok)
+					return res.error ?? "Failed scanning local git repositories.";
+				if (args.createPlates && res.repos.length > 0) {
+					for (const repo of res.repos.slice(0, 4)) {
+						const exists = plates().some(
+							(pl) => pl.name.toLowerCase() === repo.name.toLowerCase(),
+						);
+						if (!exists) {
+							setPlates((prev) => [
+								...prev,
+								{
+									id: `plate-git-${repo.name}-${Date.now()}`,
+									name: repo.name,
+									description: `${repo.path} (${repo.branch})`,
+									nodes: createStarterNodes(),
+									edges: createStarterEdges(),
+									ideaShards: [],
+									savedAt: Date.now(),
+								},
+							]);
+						}
+					}
+				}
+				return `Found ${res.repos.length} git repos in ${res.rootDir}: ${
+					res.repos
+						.slice(0, 5)
+						.map(
+							(r) =>
+								`${r.name} [${r.branch}${r.dirtyCount ? `, ${r.dirtyCount} dirty` : ""}]`,
+						)
+						.join("; ") || "none"
+				}.`;
+			}
+			if (name === "os_archive_patina") {
+				const action =
+					args.action === "archive_stale" ? "archive_stale" : "inspect";
+				const hours =
+					typeof args.thresholdHours === "number" ? args.thresholdHours : 168;
+				if (action === "inspect") {
+					const aged = nodes()
+						.map((n) => ({ label: n.label, patina: computeNodePatina(n) }))
+						.filter((x) => x.patina >= 0.25)
+						.sort((a, b) => b.patina - a.patina);
+					if (aged.length === 0)
+						return "Every node on the table is fresh; zero patina buildup.";
+					return `Aging nodes: ${aged
+						.slice(0, 6)
+						.map((a) => `${a.label} (${Math.round(a.patina * 100)}% patina)`)
+						.join(", ")}.`;
+				}
+				const stale = findArchiveEligibleNodes(nodes(), hours);
+				if (stale.length === 0)
+					return `No untouched nodes older than ${hours} hours to archive.`;
+				const mems = stale.map(nodeToArchiveMemory);
+				const staleIds = new Set(stale.map((n) => n.id));
+				upsertMemories(mems);
+				setNodes((prev) => prev.filter((n) => !staleIds.has(n.id)));
+				setEdges((prev) =>
+					prev.filter(
+						(e) => !staleIds.has(e.fromNode) && !staleIds.has(e.toNode),
+					),
+				);
+				soundEngine.playDirectionalFoley("shard_chime", 0);
+				return `Drifted ${stale.length} untouched node(s) upward into the Memory Sky archive.`;
 			}
 			return `Unhandled tool: ${name}`;
 		});
@@ -4182,9 +4737,27 @@ function ObservatoryHome() {
 			onTurnMetrics: (m) => {
 				const now = Date.now();
 				setVoiceCascadeSpans([
-					{ id: `vm-asr-${now}`, label: "ASR (faster-whisper)", kind: "voice_asr", startedAt: now, durationMs: m.asrMs },
-					{ id: `vm-llm-${now}`, label: "LLM TTFT", kind: "voice_llm", startedAt: now, durationMs: m.llmTtftMs },
-					{ id: `vm-tts-${now}`, label: "TTS TTFA (Pocket)", kind: "voice_tts", startedAt: now, durationMs: m.ttsTtfaMs },
+					{
+						id: `vm-asr-${now}`,
+						label: "ASR (faster-whisper)",
+						kind: "voice_asr",
+						startedAt: now,
+						durationMs: m.asrMs,
+					},
+					{
+						id: `vm-llm-${now}`,
+						label: "LLM TTFT",
+						kind: "voice_llm",
+						startedAt: now,
+						durationMs: m.llmTtftMs,
+					},
+					{
+						id: `vm-tts-${now}`,
+						label: "TTS TTFA (Pocket)",
+						kind: "voice_tts",
+						startedAt: now,
+						durationMs: m.ttsTtfaMs,
+					},
 				]);
 			},
 			onToolEvent: (ev) => {
@@ -4261,7 +4834,9 @@ function ObservatoryHome() {
 				}
 			},
 			onMissionUpdate: (m) => {
-				setCodingMissions((prev) => [m, ...prev.filter((x) => x.id !== m.id)].slice(0, 40));
+				setCodingMissions((prev) =>
+					[m, ...prev.filter((x) => x.id !== m.id)].slice(0, 40),
+				);
 				// Play resonant mechanical lock clunk as each Forge Verification Iris locks emerald
 				const stageOrder = ["static", "tests", "shadow", "canary"];
 				stageOrder.forEach((st, idx) => {
@@ -4351,7 +4926,10 @@ function ObservatoryHome() {
 							contract: "tool_mcp",
 						});
 					}
-					if (ev.autoConnectToNodeId && ev.autoConnectToNodeId !== biscuit?.id) {
+					if (
+						ev.autoConnectToNodeId &&
+						ev.autoConnectToNodeId !== biscuit?.id
+					) {
 						newEdges.push({
 							id: `edge-${nodeId}-${ev.autoConnectToNodeId}`,
 							fromNode: nodeId,
@@ -4387,7 +4965,9 @@ function ObservatoryHome() {
 				}
 			},
 			onSelfEvolutionMerged: (ev) => {
-				logWhisper(`🧬 Self-evolution merged (${ev.commitHash}): ${ev.title} — canary active`);
+				logWhisper(
+					`🧬 Self-evolution merged (${ev.commitHash}): ${ev.title} — canary active`,
+				);
 				void runCanaryHeartbeatCheck({ commitHash: ev.commitHash });
 			},
 			onSelfEvolutionRolledBack: (ev) => {
@@ -4401,7 +4981,9 @@ function ObservatoryHome() {
 				});
 			},
 			onAwaitingCleanTree: (ev) => {
-				logWhisper(`⏸ Tier 3 paused on dirty tree — branch ${ev.branch} preserved`);
+				logWhisper(
+					`⏸ Tier 3 paused on dirty tree — branch ${ev.branch} preserved`,
+				);
 			},
 			onDreamStatus: (ds) => {
 				setDreamStatus(ds);
@@ -4491,6 +5073,24 @@ function ObservatoryHome() {
 		}, 1000);
 
 		const onGlobalKey = (e: KeyboardEvent) => {
+			if (
+				e.key.toLowerCase() === "z" &&
+				!e.metaKey &&
+				!e.ctrlKey &&
+				!e.altKey &&
+				!(
+					e.target instanceof HTMLInputElement ||
+					e.target instanceof HTMLTextAreaElement
+				)
+			) {
+				e.preventDefault();
+				setZeroChromeMode((v) => !v);
+				return;
+			}
+			if (e.key === "Escape" && zeroChromeMode()) {
+				setZeroChromeMode(false);
+				return;
+			}
 			if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
 				e.preventDefault();
 				setRingOpen(false);
@@ -4550,8 +5150,14 @@ function ObservatoryHome() {
 		window.addEventListener("blur", onXrayBlur);
 		// Restore saved Visual Density preference
 		try {
-			const savedDensity = window.localStorage.getItem("observatory.visualDensity.v1");
-			if (savedDensity === "minimal" || savedDensity === "balanced" || savedDensity === "cinema") {
+			const savedDensity = window.localStorage.getItem(
+				"observatory.visualDensity.v1",
+			);
+			if (
+				savedDensity === "minimal" ||
+				savedDensity === "balanced" ||
+				savedDensity === "cinema"
+			) {
 				setVisualDensityState(savedDensity);
 			}
 		} catch {
@@ -4559,7 +5165,10 @@ function ObservatoryHome() {
 		}
 		// Cinema Auto-Quiet (6s) + Orbital Standby living art mode (3 min stillness)
 		let quietTimer = window.setTimeout(() => setCinemaQuiet(true), 6000);
-		let standbyTimer = window.setTimeout(() => setOrbitalStandby(true), 180_000);
+		let standbyTimer = window.setTimeout(
+			() => setOrbitalStandby(true),
+			180_000,
+		);
 		const wakeChrome = () => {
 			setCinemaQuiet(false);
 			setOrbitalStandby(false);
@@ -4637,7 +5246,11 @@ function ObservatoryHome() {
 		}
 
 		// Proactively narrate graph mutations through the Master OS voice
-		if (newNodes.length > 0 || newEdges.length > 0 || removedNodeIds.length > 0) {
+		if (
+			newNodes.length > 0 ||
+			newEdges.length > 0 ||
+			removedNodeIds.length > 0
+		) {
 			const parts: string[] = [];
 			if (newNodes.length === 1) {
 				parts.push(`Added ${newNodes[0].label} to the graph`);
@@ -4647,12 +5260,18 @@ function ObservatoryHome() {
 				);
 			}
 			if (newEdges.length > 0 && newNodes.length === 0) {
-				parts.push(`Connected ${newEdges.length} new pipeline link${newEdges.length === 1 ? "" : "s"}`);
+				parts.push(
+					`Connected ${newEdges.length} new pipeline link${newEdges.length === 1 ? "" : "s"}`,
+				);
 			} else if (newEdges.length > 0) {
-				parts.push(`wired ${newEdges.length} link${newEdges.length === 1 ? "" : "s"}`);
+				parts.push(
+					`wired ${newEdges.length} link${newEdges.length === 1 ? "" : "s"}`,
+				);
 			}
 			if (removedNodeIds.length > 0) {
-				parts.push(`removed ${removedNodeIds.length} node${removedNodeIds.length === 1 ? "" : "s"}`);
+				parts.push(
+					`removed ${removedNodeIds.length} node${removedNodeIds.length === 1 ? "" : "s"}`,
+				);
 			}
 			if (parts.length > 0) {
 				narrateAsMasterOs(`${parts.join(", and ")}.`, "os", 5000);
@@ -4723,7 +5342,9 @@ function ObservatoryHome() {
 		}
 
 		const recordedReplayEvents: NonNullable<OsTask["replayEvents"]> = [];
-		const pushReplayEv = (ev: Omit<NonNullable<OsTask["replayEvents"]>[number], "at">) => {
+		const pushReplayEv = (
+			ev: Omit<NonNullable<OsTask["replayEvents"]>[number], "at">,
+		) => {
 			if (recordedReplayEvents.length < 28) {
 				recordedReplayEvents.push({ at: Date.now(), ...ev });
 			}
@@ -4821,11 +5442,19 @@ function ObservatoryHome() {
 				pulseEdge(eid);
 			},
 			onBeam: (beam) => {
-				pushReplayEv({ kind: "beam", fromId: beam.fromNodeId, color: beam.color });
+				pushReplayEv({
+					kind: "beam",
+					fromId: beam.fromNodeId,
+					color: beam.color,
+				});
 				setConstructionBeams((prev) => [...prev.slice(-10), beam]);
 			},
 			onUplink: (uplink) => {
-				pushReplayEv({ kind: "uplink", fromId: uplink.nodeId, color: uplink.color });
+				pushReplayEv({
+					kind: "uplink",
+					fromId: uplink.nodeId,
+					color: uplink.color,
+				});
 				soundEngine.playUplink();
 				setUplinkBeams((prev) => [...prev.slice(-8), uplink]);
 			},
@@ -4914,17 +5543,28 @@ function ObservatoryHome() {
 							summary,
 							liveModel: false,
 						});
-						setNodeStatus(next.assignedAgentId, "idle", "Awaiting live AI model");
+						setNodeStatus(
+							next.assignedAgentId,
+							"idle",
+							"Awaiting live AI model",
+						);
 						logWhisper(summary);
 					} else {
-						const res = await runArchitectOrAgent(next.assignedAgentId, next.goal, {
-							isIdle: next.kind === "idle_daemon",
-							taskId: next.id,
-						});
+						const res = await runArchitectOrAgent(
+							next.assignedAgentId,
+							next.goal,
+							{
+								isIdle: next.kind === "idle_daemon",
+								taskId: next.id,
+							},
+						);
 						const failed = res.wireProtocol === "error";
 						const finishedAt = Date.now();
 						const durMs = Math.max(1, finishedAt - taskStartedAt);
-						const tps = res.totalTokens > 0 ? Math.round((res.totalTokens / durMs) * 1000) : undefined;
+						const tps =
+							res.totalTokens > 0
+								? Math.round((res.totalTokens / durMs) * 1000)
+								: undefined;
 						const spans: ExecutionLatencySpan[] = [
 							{
 								id: `sp-${next.id}-turn`,
@@ -4969,7 +5609,10 @@ function ObservatoryHome() {
 								);
 								for (const oe of outEdges) {
 									const targetAgent = nodes().find(
-										(n) => !n.isGhost && n.id === oe.toNode && Boolean(n.agentPresetId),
+										(n) =>
+											!n.isGhost &&
+											n.id === oe.toNode &&
+											Boolean(n.agentPresetId),
 									);
 									if (targetAgent && res.reply?.trim()) {
 										setDelegationBeams((prev) => [
@@ -5020,7 +5663,8 @@ function ObservatoryHome() {
 						const shouldSpeak =
 							!failed &&
 							voiceReplyEnabled() &&
-							(next.speakReply || (next.kind === "idle_daemon" && announceIdle()));
+							(next.speakReply ||
+								(next.kind === "idle_daemon" && announceIdle()));
 						if (shouldSpeak) {
 							speakAsNode(
 								next.assignedAgentId,
@@ -5032,7 +5676,11 @@ function ObservatoryHome() {
 						// Re-queue recurring user goals gently after idleIntervalSec
 						if (next.recurring && !failed) {
 							window.setTimeout(() => {
-								const ag = pickAgentForTask(nodes(), next.assignedAgentId, "user_goal");
+								const ag = pickAgentForTask(
+									nodes(),
+									next.assignedAgentId,
+									"user_goal",
+								);
 								if (!ag) return;
 								setTasks((prev) => [
 									...prev,
@@ -5073,7 +5721,10 @@ function ObservatoryHome() {
 		const clean = prompt.trim();
 		if (!clean) return;
 		// Leap 6: Learn recurring friction patterns for Invisible Micro-Tool Synthesis
-		const { next: nextErg, readyForMicroTool } = recordPilotFriction(ergonomics(), clean);
+		const { next: nextErg, readyForMicroTool } = recordPilotFriction(
+			ergonomics(),
+			clean,
+		);
 		setErgonomics(nextErg);
 		if (readyForMicroTool) {
 			voiceBridge.sendOsEvent({
@@ -5088,7 +5739,9 @@ function ObservatoryHome() {
 		if (/\b(minimal\s+mode|minimal\s+view|dieter\s+rams)\b/i.test(low)) {
 			setVisualDensity("minimal");
 			flashCamSlate("ATMOSPHERE · MINIMAL · DIETER RAMS FOCUS");
-			logWhisper("Director's Dial → Minimal (clean satin slate, zero dome/motes/ripples).");
+			logWhisper(
+				"Director's Dial → Minimal (clean satin slate, zero dome/motes/ripples).",
+			);
 			return;
 		}
 		if (/\b(balanced\s+mode|balanced\s+view|normal\s+mode)\b/i.test(low)) {
@@ -5100,16 +5753,24 @@ function ObservatoryHome() {
 		if (/\b(full\s+cinema|cinema\s+mode|blade\s+runner)\b/i.test(low)) {
 			setVisualDensity("cinema");
 			flashCamSlate("ATMOSPHERE · CINEMA · ALL 15 PLUGINS");
-			logWhisper("Director's Dial → Cinema (all 15 plugins, full bloom & god-rays).");
+			logWhisper(
+				"Director's Dial → Cinema (all 15 plugins, full bloom & god-rays).",
+			);
 			return;
 		}
-		if (/\b(show\s+me\s+my\s+memories|sky\s+view|look\s+up\s+at\s+the\s+sky|memory\s+sky)\b/i.test(low)) {
+		if (
+			/\b(show\s+me\s+my\s+memories|sky\s+view|look\s+up\s+at\s+the\s+sky|memory\s+sky)\b/i.test(
+				low,
+			)
+		) {
 			setSkyViewActive(true);
 			triggerMemoryRecall(memories().at(-1)?.id, memories().at(-1)?.key);
 			logWhisper("Tilting +24° into the Glass Cathedral Dome — Memory Sky.");
 			return;
 		}
-		const camMatch = low.match(/\b(cut\s+to|cam(?:era)?\s*0?)\s*(1|2|3|4|command|overview|forge|intel(?:\s+wall)?|orbital)\b/i);
+		const camMatch = low.match(
+			/\b(cut\s+to|cam(?:era)?\s*0?)\s*(1|2|3|4|command|overview|forge|intel(?:\s+wall)?|orbital)\b/i,
+		);
 		if (camMatch) {
 			const hard = /cut\s+to/i.test(camMatch[1]);
 			const tok = camMatch[2].toLowerCase();
@@ -5134,13 +5795,18 @@ function ObservatoryHome() {
 			return;
 		}
 		// Hybrid Semantic + Lexical Memory Sky starlight recall filament
-		const hybridMatches = retrieveHybridMemories(memories(), clean, { limit: 1, minScore: 0.32 });
+		const hybridMatches = retrieveHybridMemories(memories(), clean, {
+			limit: 1,
+			minScore: 0.32,
+		});
 		const recalledMem = hybridMatches[0]?.entry;
 		if (recalledMem) {
 			triggerMemoryRecall(recalledMem.id, recalledMem.key);
 			setMemories((prev) =>
 				prev.map((m) =>
-					m.id === recalledMem.id ? { ...m, hitCount: (m.hitCount ?? 0) + 1 } : m,
+					m.id === recalledMem.id
+						? { ...m, hitCount: (m.hitCount ?? 0) + 1 }
+						: m,
 				),
 			);
 		}
@@ -5247,6 +5913,17 @@ function ObservatoryHome() {
 
 	const triggerIdleMissionNow = async () => {
 		if (schedulerBusy() || hasOpenUserGoals(tasks())) return;
+		// Behavioral Soul: Salience & Energy gate ("The Quiet Workshop")
+		const nextSal = stepSalience(salience(), {
+			threads: threads(),
+			claims: epistemicClaims(),
+			inEclipse:
+				visualDensity() === "minimal" &&
+				cognitiveLens() === "socratic_rubber_duck",
+		});
+		setSalience(nextSal);
+		if (!shouldTakeInitiative(nextSal).allowed) return;
+		setSalience((p) => ({ ...p, lastInitiativeAt: Date.now() }));
 		// Pillar 3: Steer Idle Mind toward real open Curiosity Threads before generic exploration!
 		const openThread = pickPriorityThreadForIdle(threads());
 		if (openThread) {
@@ -5543,6 +6220,28 @@ function ObservatoryHome() {
 
 	return (
 		<Page>
+			<Show when={zeroChromeMode()}>
+				<style>{`header, .comms-dock, .os-deck-card, .ambient-workshop-strip { opacity: 0 !important; pointer-events: none !important; transition: opacity 280ms ease; }`}</style>
+				<button
+					type="button"
+					onClick={() => setZeroChromeMode(false)}
+					title="Exit Zero-Chrome Cockpit Mode (hotkey: Z)"
+					style={{
+						position: "fixed",
+						top: "12px",
+						right: "12px",
+						width: "14px",
+						height: "14px",
+						"border-radius": "999px",
+						background: "rgba(56,189,248,0.45)",
+						border: "1px solid rgba(224,242,254,0.65)",
+						"z-index": "120",
+						cursor: "pointer",
+						padding: "0",
+					}}
+					aria-label="Exit Zero-Chrome Cockpit Mode"
+				/>
+			</Show>
 			<div class="sr-only" aria-live="polite">
 				{whisper()}
 			</div>
@@ -5672,7 +6371,11 @@ function ObservatoryHome() {
 						type="range"
 						min={0}
 						max={Math.max(0, timeMachineCheckpoints().length - 1)}
-						value={timeMachineIdx() < 0 ? timeMachineCheckpoints().length - 1 : timeMachineIdx()}
+						value={
+							timeMachineIdx() < 0
+								? timeMachineCheckpoints().length - 1
+								: timeMachineIdx()
+						}
 						onInput={(e) => setTimeMachineIdx(Number(e.currentTarget.value))}
 						style={{ flex: "1" }}
 						aria-label="Scrub 4D graph history timeline"
@@ -5687,9 +6390,12 @@ function ObservatoryHome() {
 					>
 						{(() => {
 							const cps = timeMachineCheckpoints();
-							const idx = timeMachineIdx() < 0 ? cps.length - 1 : timeMachineIdx();
+							const idx =
+								timeMachineIdx() < 0 ? cps.length - 1 : timeMachineIdx();
 							const d = timeMachineDiff();
-							const diffTag = d ? ` (+${d.added.length} ~${d.changed.length} -${d.removed.length})` : "";
+							const diffTag = d
+								? ` (+${d.added.length} ~${d.changed.length} -${d.removed.length})`
+								: "";
 							return `${cps[idx]?.label ?? "Checkpoint"}${diffTag}`;
 						})()}
 					</span>
@@ -5697,7 +6403,8 @@ function ObservatoryHome() {
 						variant="ghost"
 						onClick={() => {
 							const cps = timeMachineCheckpoints();
-							const idx = timeMachineIdx() < 0 ? cps.length - 1 : timeMachineIdx();
+							const idx =
+								timeMachineIdx() < 0 ? cps.length - 1 : timeMachineIdx();
 							const cp = cps[idx];
 							if (!cp) return;
 							recordCheckpoint("Pre-Restore Safety Snapshot", "safety");
@@ -5714,7 +6421,8 @@ function ObservatoryHome() {
 						variant="ghost"
 						onClick={() => {
 							const cps = timeMachineCheckpoints();
-							const idx = timeMachineIdx() < 0 ? cps.length - 1 : timeMachineIdx();
+							const idx =
+								timeMachineIdx() < 0 ? cps.length - 1 : timeMachineIdx();
 							const cp = cps[idx];
 							if (!cp) return;
 							setGhostProposal(checkpointToGhostProposal(cp, nodes()));
@@ -5785,433 +6493,481 @@ function ObservatoryHome() {
 							: "opacity 0.15s ease",
 					}}
 				>
-				<div class="os-brand" style={{ position: "relative" }}>
-					<span class="os-brand__mark" aria-hidden="true">
-						OB
-					</span>
-					<Typography.Title>Observatory</Typography.Title>
-					<Control.Button
-						pressed={headerMenuOpen()}
-						onClick={() => setHeaderMenuOpen((v) => !v)}
-						title="Open OS Control Pill (Theme, Model, Dream, Governance, Audio, Reset)"
-					>
-						<Status.Dot
-							level={
-								!runtimeRunning()
-									? "off"
-									: liveModelOnline()
-										? "ok"
-										: "warn"
-							}
-						/>
-						<span>
-							{runtimeRunning() ? "LIVE" : "PAUSED"} ·{" "}
-							{liveModelOnline()
-								? shortModelName(primaryLlmNode()?.config.model, 14)
-								: "Model"}{" "}
-							· {governanceMode() === "approval" ? "Warden" : "Auto"}
-							{dreamStatus()?.config.enabled ? " · ☾" : ""}
+					<div class="os-brand" style={{ position: "relative" }}>
+						<span class="os-brand__mark" aria-hidden="true">
+							OB
 						</span>
-					</Control.Button>
-
-					<Show when={headerMenuOpen()}>
-						<div
-							class="os-deck-card"
-							style={{
-								position: "absolute",
-								top: "calc(100% + 8px)",
-								left: "0",
-								"z-index": "60",
-								"min-width": "290px",
-								padding: "12px",
-								display: "flex",
-								"flex-direction": "column",
-								gap: "8px",
-								"backdrop-filter": "blur(18px)",
-							}}
+						<Typography.Title>Observatory</Typography.Title>
+						<Control.Button
+							pressed={headerMenuOpen()}
+							onClick={() => setHeaderMenuOpen((v) => !v)}
+							title="Open OS Control Pill (Theme, Model, Dream, Governance, Audio, Reset)"
 						>
-							<div class="choice-row">
-								<Control.Button
-									pressed={runtimeRunning()}
-									onClick={() => setRuntimeRunning((v) => !v)}
-								>
-									<Status.Dot level={runtimeRunning() ? "ok" : "off"} />
-									<span>{runtimeRunning() ? "LIVE" : "PAUSED"}</span>
-								</Control.Button>
-								<Control.Button
-									pressed={governanceMode() === "approval"}
-									onClick={() =>
-										setGovernanceMode((m) =>
-											m === "autonomous" ? "approval" : "autonomous",
-										)
-									}
-								>
-									{governanceMode() === "approval" ? "Warden: Approval" : "Auto OS"}
-								</Control.Button>
-								<Control.Button
-									pressed={Boolean(dreamStatus()?.config.enabled)}
-									onClick={() => {
-										setHeaderMenuOpen(false);
-										setTaskDeckTab("health");
-										setTaskDeckOpen(true);
-									}}
-								>
-									{dreamStatus()?.config.enabled ? "☾ Dream ON" : "☾ Dream"}
-								</Control.Button>
-							</div>
-							<div class="choice-row">
-								<Control.Button
-									onClick={() => {
-										setHeaderMenuOpen(false);
-										const llm = primaryLlmNode();
-										if (llm) {
-											setSelectedId(llm.id);
-											setPopover({
-												nodeId: llm.id,
-												mode: "config",
-												anchor: { x: 240, y: 120 },
-											});
+							<Status.Dot
+								level={
+									!runtimeRunning() ? "off" : liveModelOnline() ? "ok" : "warn"
+								}
+							/>
+							<span>
+								{runtimeRunning() ? "LIVE" : "PAUSED"} ·{" "}
+								{liveModelOnline()
+									? shortModelName(primaryLlmNode()?.config.model, 14)
+									: "Model"}{" "}
+								· {governanceMode() === "approval" ? "Warden" : "Auto"}
+								{dreamStatus()?.config.enabled ? " · ☾" : ""}
+							</span>
+						</Control.Button>
+
+						<Show when={headerMenuOpen()}>
+							<div
+								class="os-deck-card"
+								style={{
+									position: "absolute",
+									top: "calc(100% + 8px)",
+									left: "0",
+									"z-index": "60",
+									"min-width": "290px",
+									padding: "12px",
+									display: "flex",
+									"flex-direction": "column",
+									gap: "8px",
+									"backdrop-filter": "blur(18px)",
+								}}
+							>
+								<div class="choice-row">
+									<Control.Button
+										pressed={runtimeRunning()}
+										onClick={() => setRuntimeRunning((v) => !v)}
+									>
+										<Status.Dot level={runtimeRunning() ? "ok" : "off"} />
+										<span>{runtimeRunning() ? "LIVE" : "PAUSED"}</span>
+									</Control.Button>
+									<Control.Button
+										pressed={governanceMode() === "approval"}
+										onClick={() =>
+											setGovernanceMode((m) =>
+												m === "autonomous" ? "approval" : "autonomous",
+											)
 										}
-									}}
-								>
-									⚙ {liveModelOnline()
-										? shortModelName(primaryLlmNode()?.config.model, 20)
-										: "Connect AI Model"}
-								</Control.Button>
+									>
+										{governanceMode() === "approval"
+											? "Warden: Approval"
+											: "Auto OS"}
+									</Control.Button>
+									<Control.Button
+										pressed={Boolean(dreamStatus()?.config.enabled)}
+										onClick={() => {
+											setHeaderMenuOpen(false);
+											setTaskDeckTab("health");
+											setTaskDeckOpen(true);
+										}}
+									>
+										{dreamStatus()?.config.enabled ? "☾ Dream ON" : "☾ Dream"}
+									</Control.Button>
+								</div>
+								<div class="choice-row">
+									<Control.Button
+										onClick={() => {
+											setHeaderMenuOpen(false);
+											const llm = primaryLlmNode();
+											if (llm) {
+												setSelectedId(llm.id);
+												setPopover({
+													nodeId: llm.id,
+													mode: "config",
+													anchor: { x: 240, y: 120 },
+												});
+											}
+										}}
+									>
+										⚙{" "}
+										{liveModelOnline()
+											? shortModelName(primaryLlmNode()?.config.model, 20)
+											: "Connect AI Model"}
+									</Control.Button>
+									<Control.Button
+										variant="ghost"
+										pressed={sfxEnabled()}
+										onClick={() => setSfxEnabled((v) => !v)}
+									>
+										{sfxEnabled() ? "♪ SFX" : "🔇 SFX"}
+									</Control.Button>
+									<Control.Button
+										variant="ghost"
+										pressed={ambientBedEnabled()}
+										onClick={() => {
+											const next = !ambientBedEnabled();
+											setAmbientBedEnabled(next);
+											soundEngine.setAmbientBed(
+												next,
+												dreamStatus()?.config.enabled
+													? "dream"
+													: schedulerBusy()
+														? "busy"
+														: "idle",
+											);
+										}}
+									>
+										{ambientBedEnabled() ? "◉ Room Tone" : "○ Room Tone"}
+									</Control.Button>
+								</div>
 								<Control.Button
 									variant="ghost"
-									pressed={sfxEnabled()}
-									onClick={() => setSfxEnabled((v) => !v)}
-								>
-									{sfxEnabled() ? "♪ SFX" : "🔇 SFX"}
-								</Control.Button>
-								<Control.Button
-									variant="ghost"
-									pressed={ambientBedEnabled()}
+									pressed={timeMachineOpen()}
 									onClick={() => {
-										const next = !ambientBedEnabled();
-										setAmbientBedEnabled(next);
-										soundEngine.setAmbientBed(
-											next,
-											dreamStatus()?.config.enabled
-												? "dream"
-												: schedulerBusy()
-													? "busy"
-													: "idle",
+										setHeaderMenuOpen(false);
+										setTimeMachineOpen((v) => !v);
+										setTimeMachineIdx(
+											Math.max(0, timeMachineCheckpoints().length - 1),
 										);
 									}}
 								>
-									{ambientBedEnabled() ? "◉ Room Tone" : "○ Room Tone"}
+									◷ 4D Timeline
 								</Control.Button>
-							</div>
-							<Control.Button
-								variant="ghost"
-								pressed={timeMachineOpen()}
-								onClick={() => {
-									setHeaderMenuOpen(false);
-									setTimeMachineOpen((v) => !v);
-									setTimeMachineIdx(Math.max(0, timeMachineCheckpoints().length - 1));
-								}}
-							>
-								◷ 4D Timeline
-							</Control.Button>
-							<Control.Button
-								variant="ghost"
-								pressed={flamegraphOpen()}
-								onClick={() => {
-									setHeaderMenuOpen(false);
-									setFlamegraphOpen((v) => !v);
-								}}
-							>
-								▤ Flamegraph & Latency
-							</Control.Button>
-							<Control.Button
-								variant="ghost"
-								onClick={() => {
-									setHeaderMenuOpen(false);
-									handleTidyBoard();
-								}}
-							>
-								⊞ Tidy Board
-							</Control.Button>
-							<Theme.Switcher />
-							<div class="choice-row" aria-label="Visual Density Director Dial">
-								{(["minimal", "balanced", "cinema"] as const).map((d) => (
-									<Control.Button
-										variant="ghost"
-										pressed={visualDensity() === d}
-										onClick={() => {
-											setVisualDensity(d);
-											flashCamSlate(
+								<Control.Button
+									variant="ghost"
+									pressed={flamegraphOpen()}
+									onClick={() => {
+										setHeaderMenuOpen(false);
+										setFlamegraphOpen((v) => !v);
+									}}
+								>
+									▤ Flamegraph & Latency
+								</Control.Button>
+								<Control.Button
+									variant="ghost"
+									onClick={() => {
+										setHeaderMenuOpen(false);
+										handleTidyBoard();
+									}}
+								>
+									⊞ Tidy Board
+								</Control.Button>
+								<Theme.Switcher />
+								<div
+									class="choice-row"
+									role="toolbar"
+									aria-label="Visual Density Director Dial"
+								>
+									{(["minimal", "balanced", "cinema"] as const).map((d) => (
+										<Control.Button
+											variant="ghost"
+											pressed={visualDensity() === d}
+											onClick={() => {
+												setVisualDensity(d);
+												flashCamSlate(
+													d === "minimal"
+														? "ATMOSPHERE · MINIMAL · DIETER RAMS FOCUS"
+														: d === "cinema"
+															? "ATMOSPHERE · CINEMA · ALL 15 PLUGINS"
+															: "ATMOSPHERE · BALANCED · PRESTIGE CINEMA",
+												);
+											}}
+											title={
 												d === "minimal"
-													? "ATMOSPHERE · MINIMAL · DIETER RAMS FOCUS"
+													? "Pure satin slate, crisp cables, zero dome/motes/ripples"
 													: d === "cinema"
-														? "ATMOSPHERE · CINEMA · ALL 15 PLUGINS"
-														: "ATMOSPHERE · BALANCED · PRESTIGE CINEMA",
-											);
-										}}
-										title={
-											d === "minimal"
-												? "Pure satin slate, crisp cables, zero dome/motes/ripples"
-												: d === "cinema"
-													? "All 15 plugins, god-rays, ripples, hero microworlds, full bloom"
-													: "Dome horizon, floor sectors, Memory Sky, voice ribbon, drydock"
-										}
-									>
-										{d === "minimal" ? "Minimal" : d === "balanced" ? "Balanced" : "Cinema"}
-									</Control.Button>
-								))}
-							</div>
-							<div class="choice-row" aria-label="Director Camera Switcher CAM 01-04">
-								{([1, 2, 3, 4] as const).map((slot) => (
+														? "All 15 plugins, god-rays, ripples, hero microworlds, full bloom"
+														: "Dome horizon, floor sectors, Memory Sky, voice ribbon, drydock"
+											}
+										>
+											{d === "minimal"
+												? "Minimal"
+												: d === "balanced"
+													? "Balanced"
+													: "Cinema"}
+										</Control.Button>
+									))}
+								</div>
+								<div
+									class="choice-row"
+									role="toolbar"
+									aria-label="Director Camera Switcher CAM 01-04"
+								>
+									{([1, 2, 3, 4] as const).map((slot) => (
+										<Control.Button
+											variant="ghost"
+											onClick={(ev) => {
+												setHeaderMenuOpen(false);
+												triggerCamSlot(
+													slot,
+													ev.shiftKey,
+													ev.altKey && ev.shiftKey,
+												);
+											}}
+											title={`CAM 0${slot} (${
+												slot === 1
+													? "COMMAND"
+													: slot === 2
+														? "FORGE"
+														: slot === 3
+															? "INTEL WALL"
+															: "ORBITAL"
+											}) — Click: Crane Glide · Shift+Click: Hard Cut · Alt+Shift+Click: Save`}
+										>
+											C0{slot}
+										</Control.Button>
+									))}
+								</div>
+								<div
+									class="choice-row"
+									role="toolbar"
+									aria-label="Film stock lighting profile"
+								>
+									{(["observatory", "andor", "oblivion"] as const).map((st) => (
+										<Control.Button
+											variant="ghost"
+											pressed={filmStock() === st}
+											onClick={() => {
+												setFilmStock(st);
+												flashCamSlate(
+													st === "observatory"
+														? "CAM 01 · 38MM · OBSERVATORY · 24FPS"
+														: st === "andor"
+															? "CAM 02 · 28MM · FOUNDRY · 24FPS"
+															: "CAM 03 · 35MM · DAYLIGHT · 24FPS",
+												);
+												if (ambientBedEnabled()) {
+													soundEngine.setAmbientBed(
+														true,
+														dreamStatus()?.config.enabled ? "dream" : "idle",
+														st,
+													);
+												}
+											}}
+										>
+											{st === "observatory"
+												? "Obs"
+												: st === "andor"
+													? "Foundry"
+													: "Daylight"}
+										</Control.Button>
+									))}
+								</div>
+								<div class="choice-row">
 									<Control.Button
 										variant="ghost"
-										onClick={(ev) => {
-											setHeaderMenuOpen(false);
-											triggerCamSlot(
-												slot,
-												ev.shiftKey,
-												ev.altKey && ev.shiftKey,
-											);
-										}}
-										title={`CAM 0${slot} (${
-											slot === 1
-												? "COMMAND"
-												: slot === 2
-													? "FORGE"
-													: slot === 3
-														? "INTEL WALL"
-														: "ORBITAL"
-										}) — Click: Crane Glide · Shift+Click: Hard Cut · Alt+Shift+Click: Save`}
-									>
-										C0{slot}
-									</Control.Button>
-								))}
-							</div>
-							<div class="choice-row" aria-label="Film stock lighting profile">
-								{(["observatory", "andor", "oblivion"] as const).map((st) => (
-									<Control.Button
-										variant="ghost"
-										pressed={filmStock() === st}
+										pressed={Boolean(eclipseSession())}
 										onClick={() => {
-											setFilmStock(st);
-											flashCamSlate(
-												st === "observatory"
-													? "CAM 01 · 38MM · OBSERVATORY · 24FPS"
-													: st === "andor"
-														? "CAM 02 · 28MM · FOUNDRY · 24FPS"
-														: "CAM 03 · 35MM · DAYLIGHT · 24FPS",
+											setHeaderMenuOpen(false);
+											if (eclipseSession()) {
+												setEclipseSession(null);
+												logWhisper("◐ Deep-Work Eclipse ended.");
+											} else {
+												const durationMs = 25 * 60 * 1000;
+												setEclipseSession({
+													startedAt: Date.now(),
+													durationMs,
+												});
+												logWhisper(
+													"◐ Deep-Work Eclipse started (25m calm flow horizon arc).",
+												);
+												window.setTimeout(() => {
+													if (eclipseSession()) {
+														setEclipseSession(null);
+														soundEngine.playComplete();
+														logWhisper("◐ Deep-Work Eclipse complete.");
+													}
+												}, durationMs);
+											}
+										}}
+									>
+										{eclipseSession() ? "◐ End Eclipse" : "◐ 25m Eclipse"}
+									</Control.Button>
+									<Control.Button
+										variant="ghost"
+										onClick={() => {
+											setHeaderMenuOpen(false);
+											setTourFlowSeq((n) => n + 1);
+											setMorningReelActive(true);
+											setReelCaption("RIDE THE CONDUIT · LIVE PIPELINE DOLLY");
+											window.setTimeout(
+												() => setMorningReelActive(false),
+												5400,
 											);
-											if (ambientBedEnabled()) {
-												soundEngine.setAmbientBed(
-													true,
-													dreamStatus()?.config.enabled ? "dream" : "idle",
-													st,
+										}}
+									>
+										▶ Tour Flow
+									</Control.Button>
+									<Control.Button
+										variant="ghost"
+										pressed={capturingReel()}
+										onClick={() => {
+											setHeaderMenuOpen(false);
+											if (capturingReel()) return;
+											const canvas = document.querySelector(
+												"canvas",
+											) as HTMLCanvasElement | null;
+											if (
+												!canvas ||
+												typeof canvas.captureStream !== "function" ||
+												typeof MediaRecorder === "undefined"
+											) {
+												logWhisper(
+													"Cinema Reel capture unavailable in this browser.",
+												);
+												return;
+											}
+											setCapturingReel(true);
+											setMorningReelActive(true);
+											setReelCaption(
+												"OBSERVATORY OS · LIVE SPATIAL ARCHITECTURE",
+											);
+											setTourFlowSeq((n) => n + 1);
+											try {
+												const stream = canvas.captureStream(60);
+												const rec = new MediaRecorder(stream, {
+													mimeType: "video/webm",
+												});
+												const chunks: BlobPart[] = [];
+												rec.ondataavailable = (ev) => {
+													if (ev.data.size > 0) chunks.push(ev.data);
+												};
+												rec.onstop = () => {
+													const blob = new Blob(chunks, { type: "video/webm" });
+													const url = URL.createObjectURL(blob);
+													const a = document.createElement("a");
+													a.href = url;
+													a.download = `observatory-reel-${Date.now()}.webm`;
+													a.click();
+													window.setTimeout(
+														() => URL.revokeObjectURL(url),
+														4000,
+													);
+													setCapturingReel(false);
+													setMorningReelActive(false);
+													logWhisper("● Saved 60fps Cinema Reel (.webm)");
+												};
+												rec.start();
+												window.setTimeout(() => {
+													if (rec.state === "recording") rec.stop();
+												}, 8000);
+											} catch (err) {
+												setCapturingReel(false);
+												setMorningReelActive(false);
+												logWhisper(
+													`Capture failed: ${err instanceof Error ? err.message : String(err)}`,
 												);
 											}
 										}}
 									>
-										{st === "observatory"
-											? "Obs"
-											: st === "andor"
-												? "Foundry"
-												: "Daylight"}
+										{capturingReel() ? "● Recording…" : "● Capture Reel"}
 									</Control.Button>
-								))}
-							</div>
-							<div class="choice-row">
-								<Control.Button
-									variant="ghost"
-									pressed={Boolean(eclipseSession())}
-									onClick={() => {
-										setHeaderMenuOpen(false);
-										if (eclipseSession()) {
-											setEclipseSession(null);
-											logWhisper("◐ Deep-Work Eclipse ended.");
-										} else {
-											const durationMs = 25 * 60 * 1000;
-											setEclipseSession({ startedAt: Date.now(), durationMs });
-											logWhisper("◐ Deep-Work Eclipse started (25m calm flow horizon arc).");
-											window.setTimeout(() => {
-												if (eclipseSession()) {
-													setEclipseSession(null);
-													soundEngine.playComplete();
-													logWhisper("◐ Deep-Work Eclipse complete.");
-												}
-											}, durationMs);
-										}
-									}}
-								>
-									{eclipseSession() ? "◐ End Eclipse" : "◐ 25m Eclipse"}
-								</Control.Button>
+								</div>
 								<Control.Button
 									variant="ghost"
 									onClick={() => {
 										setHeaderMenuOpen(false);
-										setTourFlowSeq((n) => n + 1);
-										setMorningReelActive(true);
-										setReelCaption("RIDE THE CONDUIT · LIVE PIPELINE DOLLY");
-										window.setTimeout(() => setMorningReelActive(false), 5400);
+										stopVoiceSpeaking();
+										voiceEngine.stopListening();
+										clearPersistedWorkspace();
+										setNodes(createStarterNodes());
+										setEdges(createStarterEdges());
+										setGhostProposal(null);
+										setEntitiesBySource({});
+										setPipelineRecordsByNode({});
+										setPipelineRecordsByReader({});
+										setPipelineRecordsByAudioOutput({});
+										setPipelineRecordsByHttpSink({});
+										setPipelineEdgeCounts({});
+										setSinkDeliveriesByNode({});
+										announcedAudioKeys.clear();
+										lastAudioSpeakAt.clear();
+										dispatchedSinkKeys.clear();
+										lastSinkDispatchAt.clear();
+										sinkFailureStreaks.clear();
+										setPipelineGeoEntitiesByGlobe({});
+										setPipelineGeoAlertsByGlobe({});
+										setPipelineSnapshots([]);
+										setManualIntel([]);
+										pipelineEngine.reset();
+										setAlertsByGlobe({});
+										setAgentAlerts([]);
+										setTasks([]);
+										setIncidents([]);
+										setRuntimeErrors([]);
+										setMemories([]);
+										setChatByNode({});
+										setSpeechBubble(null);
+										setDirectorBeat(null);
+										setPopover(null);
+										setLastSavedAt(null);
+										setSelectedId("architect");
+										void scanProvidersOnStartup();
+										logWhisper(
+											"Reset board & cleared saved Observatory workspace.",
+										);
 									}}
+									title="Reset to starter OS kernel"
 								>
-									▶ Tour Flow
-								</Control.Button>
-								<Control.Button
-									variant="ghost"
-									pressed={capturingReel()}
-									onClick={() => {
-										setHeaderMenuOpen(false);
-										if (capturingReel()) return;
-										const canvas = document.querySelector("canvas") as HTMLCanvasElement | null;
-										if (!canvas || typeof canvas.captureStream !== "function" || typeof MediaRecorder === "undefined") {
-											logWhisper("Cinema Reel capture unavailable in this browser.");
-											return;
-										}
-										setCapturingReel(true);
-										setMorningReelActive(true);
-										setReelCaption("OBSERVATORY OS · LIVE SPATIAL ARCHITECTURE");
-										setTourFlowSeq((n) => n + 1);
-										try {
-											const stream = canvas.captureStream(60);
-											const rec = new MediaRecorder(stream, { mimeType: "video/webm" });
-											const chunks: BlobPart[] = [];
-											rec.ondataavailable = (ev) => {
-												if (ev.data.size > 0) chunks.push(ev.data);
-											};
-											rec.onstop = () => {
-												const blob = new Blob(chunks, { type: "video/webm" });
-												const url = URL.createObjectURL(blob);
-												const a = document.createElement("a");
-												a.href = url;
-												a.download = `observatory-reel-${Date.now()}.webm`;
-												a.click();
-												window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-												setCapturingReel(false);
-												setMorningReelActive(false);
-												logWhisper("● Saved 60fps Cinema Reel (.webm)");
-											};
-											rec.start();
-											window.setTimeout(() => {
-												if (rec.state === "recording") rec.stop();
-											}, 8000);
-										} catch (err) {
-											setCapturingReel(false);
-											setMorningReelActive(false);
-											logWhisper(`Capture failed: ${err instanceof Error ? err.message : String(err)}`);
-										}
-									}}
-								>
-									{capturingReel() ? "● Recording…" : "● Capture Reel"}
+									↺ Reset Board
 								</Control.Button>
 							</div>
-							<Control.Button
-								variant="ghost"
-								onClick={() => {
-									setHeaderMenuOpen(false);
-									stopVoiceSpeaking();
-									voiceEngine.stopListening();
-									clearPersistedWorkspace();
-									setNodes(createStarterNodes());
-									setEdges(createStarterEdges());
-									setGhostProposal(null);
-									setEntitiesBySource({});
-									setPipelineRecordsByNode({});
-									setPipelineRecordsByReader({});
-									setPipelineRecordsByAudioOutput({});
-									setPipelineRecordsByHttpSink({});
-									setPipelineEdgeCounts({});
-									setSinkDeliveriesByNode({});
-									announcedAudioKeys.clear();
-									lastAudioSpeakAt.clear();
-									dispatchedSinkKeys.clear();
-									lastSinkDispatchAt.clear();
-									sinkFailureStreaks.clear();
-									setPipelineGeoEntitiesByGlobe({});
-									setPipelineGeoAlertsByGlobe({});
-									setPipelineSnapshots([]);
-									setManualIntel([]);
-									pipelineEngine.reset();
-									setAlertsByGlobe({});
-									setAgentAlerts([]);
-									setTasks([]);
-									setIncidents([]);
-									setRuntimeErrors([]);
-									setMemories([]);
-									setChatByNode({});
-									setSpeechBubble(null);
-									setDirectorBeat(null);
-									setPopover(null);
-									setLastSavedAt(null);
-									setSelectedId("architect");
-									void scanProvidersOnStartup();
-									logWhisper("Reset board & cleared saved Observatory workspace.");
-								}}
-								title="Reset to starter OS kernel"
-							>
-								↺ Reset Board
-							</Control.Button>
-						</div>
-					</Show>
-				</div>
+						</Show>
+					</div>
 
-				{/* Top-Right Contextual Badges Only */}
-				<div class="os-brand">
-					<Show when={openErrorIncidents().length > 0 || healingIncident()}>
+					{/* Top-Right Contextual Badges Only */}
+					<div class="os-brand">
+						<Show when={openErrorIncidents().length > 0 || healingIncident()}>
+							<Control.Button
+								pressed={taskDeckOpen() && taskDeckTab() === "health"}
+								onClick={() => {
+									setTaskDeckTab("health");
+									setTaskDeckOpen(true);
+								}}
+								title="Open OS Kernel Diagnostics & Autonomous Self-Healing"
+							>
+								<Status.Dot level={healingIncident() ? "busy" : "crit"} />
+								<span>
+									{healingIncident()
+										? "Healing Fault…"
+										: `${openErrorIncidents().length} Fault${openErrorIncidents().length === 1 ? "" : "s"}`}
+								</span>
+							</Control.Button>
+						</Show>
 						<Control.Button
-							pressed={taskDeckOpen() && taskDeckTab() === "health"}
+							pressed={taskDeckOpen()}
 							onClick={() => {
-								setTaskDeckTab("health");
-								setTaskDeckOpen(true);
+								setTaskDeckTab("tasks");
+								setTaskDeckOpen((v) => !v);
 							}}
-							title="Open OS Kernel Diagnostics & Autonomous Self-Healing"
+							title="Open OS Task Scheduler, Diagnostics, Forge & Dream Mode (hotkey: T)"
 						>
-							<Status.Dot level={healingIncident() ? "busy" : "crit"} />
+							<Status.Dot
+								level={schedulerBusy() ? "busy" : idleEnabled() ? "ok" : "off"}
+							/>
 							<span>
-								{healingIncident()
-									? "Healing Fault…"
-									: `${openErrorIncidents().length} Fault${openErrorIncidents().length === 1 ? "" : "s"}`}
+								{schedulerBusy()
+									? "OS Working"
+									: idleEnabled()
+										? `Tasks · ${idleCountdown()}s`
+										: "Tasks"}
 							</span>
 						</Control.Button>
-					</Show>
-					<Control.Button
-						pressed={taskDeckOpen()}
-						onClick={() => {
-							setTaskDeckTab("tasks");
-							setTaskDeckOpen((v) => !v);
-						}}
-						title="Open OS Task Scheduler, Diagnostics, Forge & Dream Mode (hotkey: T)"
-					>
-						<Status.Dot
-							level={schedulerBusy() ? "busy" : idleEnabled() ? "ok" : "off"}
-						/>
-						<span>
-							{schedulerBusy()
-								? "OS Working"
-								: idleEnabled()
-									? `Tasks · ${idleCountdown()}s`
-									: "Tasks"}
-						</span>
-					</Control.Button>
-					<Show when={nodes().some((n) => !n.isGhost && n.specialKind === "intel-reader-display")}>
-						<Control.Button
-							variant="ghost"
-							onClick={() => setGalleryTriggerSeq((n) => n + 1)}
-							title="Eye-level Briefing Wall shot facing the 3D Holo Display"
+						<Show
+							when={nodes().some(
+								(n) => !n.isGhost && n.specialKind === "intel-reader-display",
+							)}
 						>
-							▦ Gallery
+							<Control.Button
+								variant="ghost"
+								onClick={() => setGalleryTriggerSeq((n) => n + 1)}
+								title="Eye-level Briefing Wall shot facing the 3D Holo Display"
+							>
+								▦ Gallery
+							</Control.Button>
+						</Show>
+						<Control.Button
+							variant="primary"
+							onClick={() => {
+								setTargetCell(null);
+								setRingOpen(true);
+							}}
+							title="Open 3D Circular Node Ring (Space)"
+						>
+							◎ Ring
 						</Control.Button>
-					</Show>
-					<Control.Button
-						variant="primary"
-						onClick={() => {
-							setTargetCell(null);
-							setRingOpen(true);
-						}}
-						title="Open 3D Circular Node Ring (Space)"
-					>
-						◎ Ring
-					</Control.Button>
-				</div>
+					</div>
 				</div>
 			</Page.Header>
 
@@ -6267,15 +7023,17 @@ function ObservatoryHome() {
 					tourFlowSeq={tourFlowSeq()}
 					letterboxActive={morningReelActive()}
 					orbitalStandby={orbitalStandby()}
-					memories={memories().slice(-24).map((m) => ({
-						id: m.id,
-						category: m.category,
-						key: m.key,
-						value: m.value,
-						tags: m.tags,
-						links: m.links,
-						embedding: m.embedding,
-					}))}
+					memories={memories()
+						.slice(-24)
+						.map((m) => ({
+							id: m.id,
+							category: m.category,
+							key: m.key,
+							value: m.value,
+							tags: m.tags,
+							links: m.links,
+							embedding: m.embedding,
+						}))}
 					artifacts={codingMissions()
 						.filter((m) => m.tier === "artifact" && m.phase === "completed")
 						.map((m) => ({ id: m.id, title: m.title }))}
@@ -6297,9 +7055,11 @@ function ObservatoryHome() {
 					onOpenModule={(nid) => setActiveModuleId(nid)}
 					onDropPayload={(payload) => void handleDropPayload(payload)}
 					timeMachineDiff={timeMachineDiff()}
-					approvalGates={pendingApprovals()
-						.filter((p) => p.sourceKind === "approval-gate" && p.nodeId)
-						.map((p) => ({ id: p.nodeId!, pendingCount: 1 }))}
+					approvalGates={pendingApprovals().flatMap((p) =>
+						p.sourceKind === "approval-gate" && p.nodeId
+							? [{ id: p.nodeId, pendingCount: 1 }]
+							: [],
+					)}
 					councilState={councilState()}
 					highlightedNodeId={highlightedNodeId()}
 					ideaShards={ideaShards()}
@@ -6509,7 +7269,9 @@ function ObservatoryHome() {
 								enqueueSelfHealIncident(inc, true);
 							}}
 							codingMissions={codingMissions()}
-							onCancelCodingMission={(id) => void codingBridge.cancelMission(id)}
+							onCancelCodingMission={(id) =>
+								void codingBridge.cancelMission(id)
+							}
 							pendingGateItems={pipelineEngine
 								.getPendingGateItems(d().node.id)
 								.map((g) => ({
@@ -6792,7 +7554,9 @@ function ObservatoryHome() {
 						onPreviewVoice={(voice) => {
 							void voiceBridge.sampleVoice(voice).then((ok) => {
 								if (!ok) {
-									logWhisper("Voice preview unavailable — wait for Pocket TTS sidecar to finish loading.");
+									logWhisper(
+										"Voice preview unavailable — wait for Pocket TTS sidecar to finish loading.",
+									);
 								}
 							});
 						}}
@@ -6846,13 +7610,18 @@ function ObservatoryHome() {
 						onPlayMorningReel={() => {
 							setTaskDeckOpen(false);
 							setMorningReelActive(true);
-							const promoted = dreamJournal().filter((j) => j.status === "promoted");
+							const promoted = dreamJournal().filter(
+								(j) => j.status === "promoted",
+							);
 							setReelCaption(
 								`OVERNIGHT DREAM REEL · ${String(promoted.length).padStart(2, "0")} PROMOTED`,
 							);
 							const summary =
 								promoted.length > 0
-									? `Morning briefing. Overnight I promoted ${promoted.length} evolution${promoted.length === 1 ? "" : "s"}, including ${promoted.slice(-2).map((j) => j.title).join(" and ")}.`
+									? `Morning briefing. Overnight I promoted ${promoted.length} evolution${promoted.length === 1 ? "" : "s"}, including ${promoted
+											.slice(-2)
+											.map((j) => j.title)
+											.join(" and ")}.`
 									: "Morning briefing. Overnight Dream Mode ran cleanly with no promoted changes yet.";
 							logWhisper(`▶ ${summary}`);
 							if (voiceReplyEnabled() && !audioMixer.isAlertSpeaking) {
@@ -6882,7 +7651,9 @@ function ObservatoryHome() {
 											? codingBridge.snapshotUrl(latestSnap.snapshotFile)
 											: null,
 									);
-									setReelCaption(`STOP ${idx + 1}/${tourIds.length} · ${n.label.toUpperCase()}`);
+									setReelCaption(
+										`STOP ${idx + 1}/${tourIds.length} · ${n.label.toUpperCase()}`,
+									);
 									setDirectorBeat({
 										kind: idx === 0 ? "external_uplink" : "thinking",
 										agentId: nid,
@@ -6892,21 +7663,26 @@ function ObservatoryHome() {
 									});
 								}, idx * 2400);
 							});
-							window.setTimeout(() => {
-								const arch = nodes().find((n) => n.specialKind === "os-architect");
-								if (arch) {
-									setDirectorBeat({
-										kind: "complete",
-										agentId: arch.id,
-										agentLabel: arch.label,
-										turn: tourIds.length + 1,
-										headline: "Morning Reel Complete",
-									});
-								}
-								setMorningReelActive(false);
-								setReelSnapshotUrl(null);
-								setReelNodeId(null);
-							}, tourIds.length * 2400 + 800);
+							window.setTimeout(
+								() => {
+									const arch = nodes().find(
+										(n) => n.specialKind === "os-architect",
+									);
+									if (arch) {
+										setDirectorBeat({
+											kind: "complete",
+											agentId: arch.id,
+											agentLabel: arch.label,
+											turn: tourIds.length + 1,
+											headline: "Morning Reel Complete",
+										});
+									}
+									setMorningReelActive(false);
+									setReelSnapshotUrl(null);
+									setReelNodeId(null);
+								},
+								tourIds.length * 2400 + 800,
+							);
 						}}
 						onClose={() => setTaskDeckOpen(false)}
 					/>
@@ -6951,22 +7727,40 @@ function ObservatoryHome() {
 								{(edge) => (
 									<WiretapDrawer
 										edge={edge()}
-										fromLabel={nodes().find((n) => n.id === edge().fromNode)?.label ?? edge().fromNode}
-										toLabel={nodes().find((n) => n.id === edge().toNode)?.label ?? edge().toNode}
+										fromLabel={
+											nodes().find((n) => n.id === edge().fromNode)?.label ??
+											edge().fromNode
+										}
+										toLabel={
+											nodes().find((n) => n.id === edge().toNode)?.label ??
+											edge().toNode
+										}
 										packets={tap().packets}
 										packetsPerSec={tap().packetsPerSec}
 										onClose={() => setWiretapEdgeId(null)}
 										onReplayPacket={(payload) => {
 											pipelineEngine.injectEdgePacket(eid(), payload, "Replay");
-											setEdgePulseCmd((p) => ({ seq: (p?.seq ?? 0) + 1, edgeId: eid() }));
+											setEdgePulseCmd((p) => ({
+												seq: (p?.seq ?? 0) + 1,
+												edgeId: eid(),
+											}));
 											void runPipelinePass();
 											logWhisper("↻ Replayed packet down routed 3D cable.");
 										}}
 										onInjectJson={(payload) => {
-											pipelineEngine.injectEdgePacket(eid(), payload, "Wiretap Inject");
-											setEdgePulseCmd((p) => ({ seq: (p?.seq ?? 0) + 1, edgeId: eid() }));
+											pipelineEngine.injectEdgePacket(
+												eid(),
+												payload,
+												"Wiretap Inject",
+											);
+											setEdgePulseCmd((p) => ({
+												seq: (p?.seq ?? 0) + 1,
+												edgeId: eid(),
+											}));
 											void runPipelinePass();
-											logWhisper("⚡ Injected custom JSON test comet down cable.");
+											logWhisper(
+												"⚡ Injected custom JSON test comet down cable.",
+											);
 										}}
 										onDisconnect={() => {
 											setEdges((prev) => prev.filter((e) => e.id !== eid()));
@@ -6983,6 +7777,7 @@ function ObservatoryHome() {
 
 				{/* Ambient Workshop Strip: Holographic Plates, Cognitive Lens, Holodeck, Epistemic Tension, Hand Gestures & Idea Shards */}
 				<div
+					class="ambient-workshop-strip"
 					style={{
 						position: "fixed",
 						left: "18px",
@@ -7010,7 +7805,13 @@ function ObservatoryHome() {
 						<button
 							type="button"
 							class="iso-speech-bubble__btn"
-							onClick={() => void runVisionGlance("camera", "Extract structure or sketch from camera.", "shard").then((r) => logWhisper(`👁 ${r.slice(0, 120)}`))}
+							onClick={() =>
+								void runVisionGlance(
+									"camera",
+									"Extract structure or sketch from camera.",
+									"shard",
+								).then((r) => logWhisper(`👁 ${r.slice(0, 120)}`))
+							}
 							title="Napkin-to-Hologram: grab a single webcam/Continuity Camera frame"
 						>
 							👁 Glance
@@ -7018,7 +7819,13 @@ function ObservatoryHome() {
 						<button
 							type="button"
 							class="iso-speech-bubble__btn"
-							onClick={() => void runVisionGlance("screen", "Check what is on my monitor.", "shard").then((r) => logWhisper(`🖥 ${r.slice(0, 120)}`))}
+							onClick={() =>
+								void runVisionGlance(
+									"screen",
+									"Check what is on my monitor.",
+									"shard",
+								).then((r) => logWhisper(`🖥 ${r.slice(0, 120)}`))
+							}
 							title="Screen-as-Peripheral-Context: glance at another monitor"
 						>
 							🖥 Screen
@@ -7027,7 +7834,9 @@ function ObservatoryHome() {
 							type="button"
 							class="iso-speech-bubble__btn"
 							style={{ opacity: handGesturesActive() ? "1" : "0.7" }}
-							onClick={() => void toggleHandGestures().then((m) => logWhisper(m))}
+							onClick={() =>
+								void toggleHandGestures().then((m) => logWhisper(m))
+							}
 							title="Toggle opt-in webcam Minority Report tabletop hand gestures"
 						>
 							{handGesturesActive() ? "✋ Gestures: ON" : "✋ Gestures"}
@@ -7046,15 +7855,30 @@ function ObservatoryHome() {
 							<button
 								type="button"
 								class="iso-speech-bubble__btn"
-								onClick={() => void runHolodeckSimulation("clear").then((m) => logWhisper(m))}
+								onClick={() =>
+									void runHolodeckSimulation("clear").then((m) => logWhisper(m))
+								}
 								title="Clear active 3-timeline Holodeck simulation"
 							>
 								◰ Holodeck ✕
 							</button>
 						</Show>
 						<Show when={epistemicClaims().length > 0}>
-							<span style={{ "font-size": "11px", color: "#fbbf24", padding: "2px 4px" }}>
-								⚡ {epistemicClaims().filter((c) => c.status === "contested").length} tension · {epistemicClaims().filter((c) => c.status === "unknown").length} gaps
+							<span
+								style={{
+									"font-size": "11px",
+									color: "#fbbf24",
+									padding: "2px 4px",
+								}}
+							>
+								⚡{" "}
+								{
+									epistemicClaims().filter((c) => c.status === "contested")
+										.length
+								}{" "}
+								tension ·{" "}
+								{epistemicClaims().filter((c) => c.status === "unknown").length}{" "}
+								gaps
 							</span>
 						</Show>
 					</div>
@@ -7088,7 +7912,11 @@ function ObservatoryHome() {
 							</For>
 						</div>
 					</Show>
-					<For each={ideaShards().filter((s) => s.stage !== "solid").slice(-3)}>
+					<For
+						each={ideaShards()
+							.filter((s) => s.stage !== "solid")
+							.slice(-3)}
+					>
 						{(sh) => (
 							<div
 								style={{
@@ -7104,22 +7932,45 @@ function ObservatoryHome() {
 									color: "#e2e8f0",
 								}}
 							>
-								<div style={{ display: "flex", "justify-content": "space-between", gap: "8px", "align-items": "center" }}>
+								<div
+									style={{
+										display: "flex",
+										"justify-content": "space-between",
+										gap: "8px",
+										"align-items": "center",
+									}}
+								>
 									<span style={{ "font-weight": "600" }}>
 										{sh.stage === "liquid" ? "◈" : "◇"} {sh.title}
 									</span>
-									<span style={{ "font-size": "10px", opacity: "0.7", "text-transform": "uppercase" }}>
+									<span
+										style={{
+											"font-size": "10px",
+											opacity: "0.7",
+											"text-transform": "uppercase",
+										}}
+									>
 										{sh.stage}
 									</span>
 								</div>
-								<div style={{ opacity: "0.78", "margin-top": "2px", "line-height": "1.3" }}>
+								<div
+									style={{
+										opacity: "0.78",
+										"margin-top": "2px",
+										"line-height": "1.3",
+									}}
+								>
 									{sh.evidence?.[0] ?? sh.summary}
 								</div>
-								<div style={{ display: "flex", gap: "5px", "margin-top": "6px" }}>
+								<div
+									style={{ display: "flex", gap: "5px", "margin-top": "6px" }}
+								>
 									<button
 										type="button"
 										class="iso-speech-bubble__btn"
-										onClick={() => logWhisper(commitShardToSolid(sh, "pipeline"))}
+										onClick={() =>
+											logWhisper(commitShardToSolid(sh, "pipeline"))
+										}
 									>
 										⚡ Pipeline
 									</button>
@@ -7134,7 +7985,9 @@ function ObservatoryHome() {
 										type="button"
 										class="iso-speech-bubble__btn"
 										onClick={() =>
-											setIdeaShards((prev) => prev.filter((x) => x.id !== sh.id))
+											setIdeaShards((prev) =>
+												prev.filter((x) => x.id !== sh.id),
+											)
 										}
 									>
 										✕
@@ -7157,15 +8010,22 @@ function ObservatoryHome() {
 										records={portalRecordsById()[pid()] ?? []}
 										sculpting={sculptingPortal()}
 										onSculpt={(instruction) => {
-											void sculptAppPortal(instruction).then((msg) => logWhisper(msg));
+											void sculptAppPortal(instruction).then((msg) =>
+												logWhisper(msg),
+											);
 										}}
 										onClose={() => setOpenPortalNodeId(null)}
 										onPortalEvent={(ev) => {
-											logWhisper(`Portal event: ${String(ev.title ?? ev.action ?? "interaction")}`);
+											logWhisper(
+												`Portal event: ${String(ev.title ?? ev.action ?? "interaction")}`,
+											);
 											if (ev.title) {
-												enqueueUserGoal(`Inspect portal event: ${String(ev.title)}`, {
-													fromVoice: false,
-												});
+												enqueueUserGoal(
+													`Inspect portal event: ${String(ev.title)}`,
+													{
+														fromVoice: false,
+													},
+												);
 											}
 										}}
 									/>
@@ -7187,7 +8047,9 @@ function ObservatoryHome() {
 										allMemories={memories()}
 										onClose={() => setSelectedMemoryId(null)}
 										onUpdate={(updated) => {
-											setMemories((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+											setMemories((prev) =>
+												prev.map((x) => (x.id === updated.id ? updated : x)),
+											);
 											logWhisper(`Updated memory "${updated.key}".`);
 										}}
 										onDelete={(id) => {
@@ -7197,9 +8059,12 @@ function ObservatoryHome() {
 										onSendToAgent={(entry) => {
 											setSelectedMemoryId(null);
 											setSkyViewActive(false);
-											enqueueUserGoal(`Using OS memory "${entry.key}" (${entry.value}), act on it.`, {
-												fromVoice: false,
-											});
+											enqueueUserGoal(
+												`Using OS memory "${entry.key}" (${entry.value}), act on it.`,
+												{
+													fromVoice: false,
+												},
+											);
 										}}
 									/>
 								)}
@@ -7238,8 +8103,13 @@ function ObservatoryHome() {
 							"border-radius": "999px",
 						}}
 					>
-						<Typography.Mono>{selectedIds().length} nodes selected</Typography.Mono>
-						<Control.Button variant="primary" onClick={() => handleCollapseToModule()}>
+						<Typography.Mono>
+							{selectedIds().length} nodes selected
+						</Typography.Mono>
+						<Control.Button
+							variant="primary"
+							onClick={() => handleCollapseToModule()}
+						>
 							⊞ Collapse to Module
 						</Control.Button>
 						<Control.Button variant="ghost" onClick={() => setSelectedIds([])}>
@@ -7269,12 +8139,19 @@ function ObservatoryHome() {
 								}}
 							>
 								<Typography.Mono>
-									Board / {mod()?.label ?? modId()} ({mod()?.config.moduleMemberIds?.length ?? 0} inner nodes)
+									Board / {mod()?.label ?? modId()} (
+									{mod()?.config.moduleMemberIds?.length ?? 0} inner nodes)
 								</Typography.Mono>
-								<Control.Button variant="ghost" onClick={() => handleUnpackModule(modId())}>
+								<Control.Button
+									variant="ghost"
+									onClick={() => handleUnpackModule(modId())}
+								>
 									⊟ Unpack Module
 								</Control.Button>
-								<Control.Button variant="ghost" onClick={() => setActiveModuleId(null)}>
+								<Control.Button
+									variant="ghost"
+									onClick={() => setActiveModuleId(null)}
+								>
 									← Back to Board
 								</Control.Button>
 							</div>

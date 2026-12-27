@@ -1,3 +1,4 @@
+import dns from "node:dns/promises";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -28,7 +29,13 @@ export interface PolicyCheckResult {
 const POLICY_DIR = path.resolve(process.cwd(), ".observatory");
 const POLICY_PATH = path.join(POLICY_DIR, "warden-policy.json");
 
-export const BLOCKED_LOCAL_SIDECAR_PORTS = new Set([8765, 8766, 3010]);
+export const BLOCKED_LOCAL_SIDECAR_PORTS = new Set([3000, 3010, 8765, 8766]);
+
+export function isBlockedLocalServicePort(port: number): boolean {
+	return (
+		BLOCKED_LOCAL_SIDECAR_PORTS.has(port) || (port >= 3200 && port <= 3299)
+	);
+}
 
 export class WardenPolicyError extends Error {
 	constructor(message: string) {
@@ -214,16 +221,21 @@ export function checkOutboundUrlPolicy(
 		return { ok: false, reason: `Warden blocked cloud metadata host (${host})` };
 	}
 
-	// Always block local Observatory sidecar control planes from outbound agent fetches/webhooks
+	// Always block local Observatory sidecar/Vite/MCP control planes from outbound agent fetches/webhooks
 	if (
 		opts?.kind !== "llm" &&
 		isPrivateOrMetadataHost(host) &&
-		BLOCKED_LOCAL_SIDECAR_PORTS.has(port)
+		isBlockedLocalServicePort(port)
 	) {
-		return {
-			ok: false,
-			reason: `Warden SSRF guard blocked local sidecar port ${port} on "${host}".`,
-		};
+		const portAllowlisted = policy.allowedPrivateHosts.some(
+			(h) => h.trim().toLowerCase() === `${host}:${port}`,
+		);
+		if (!portAllowlisted) {
+			return {
+				ok: false,
+				reason: `Warden SSRF guard blocked local service/sidecar port ${port} on "${host}".`,
+			};
+		}
 	}
 
 	for (const blocked of policy.blockedDomains) {
@@ -268,6 +280,138 @@ export function checkOutboundUrlPolicy(
 	return { ok: true };
 }
 
+export type DnsLookupFn = (
+	hostname: string,
+	options: { all: true },
+) => Promise<Array<{ address: string; family?: number }>>;
+
+/**
+ * Asynchronous SSRF guard that resolves DNS A/AAAA records and verifies every
+ * returned IP against `isPrivateOrMetadataHost`, stopping DNS-rebinding domains
+ * (e.g. `127.0.0.1.nip.io`, `localtest.me`) and local service port probes.
+ */
+export async function checkOutboundUrlPolicyWithDns(
+	rawUrl: string,
+	opts?: {
+		kind?: "fetch" | "webhook" | "llm";
+		policy?: WardenPolicy;
+		lookupFn?: DnsLookupFn;
+	},
+): Promise<PolicyCheckResult> {
+	const syncRes = checkOutboundUrlPolicy(rawUrl, opts);
+	if (!syncRes.ok) return syncRes;
+
+	let parsed: URL;
+	try {
+		parsed = new URL(rawUrl);
+	} catch {
+		return { ok: false, reason: `Invalid URL: ${rawUrl}` };
+	}
+
+	const policy = opts?.policy ?? getWardenPolicy();
+	const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+	const port = effectivePort(parsed);
+
+	// Recognize nip.io / sslip.io / localtest.me / lvh.me rebinding patterns even offline
+	const nipMatch = host.match(
+		/(?:^|\.)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\.(?:nip\.io|sslip\.io|xip\.io)$/i,
+	);
+	if (nipMatch) {
+		const embeddedIp = nipMatch[1];
+		if (isCloudMetadataHost(embeddedIp)) {
+			return {
+				ok: false,
+				reason: `Warden DNS-rebinding guard blocked cloud metadata IP (${embeddedIp}) in "${host}"`,
+			};
+		}
+		if (isPrivateOrMetadataHost(embeddedIp)) {
+			if (opts?.kind !== "llm" && isBlockedLocalServicePort(port)) {
+				return {
+					ok: false,
+					reason: `Warden DNS-rebinding guard blocked local port ${port} on "${host}" (${embeddedIp}).`,
+				};
+			}
+			const explicitlyAllowed = policy.allowedPrivateHosts.some((h) =>
+				hostMatchesRule(host, h),
+			);
+			if (!policy.allowPrivateIps && opts?.kind !== "llm" && !explicitlyAllowed) {
+				return {
+					ok: false,
+					reason: `Warden DNS-rebinding SSRF guard blocked "${host}" resolving to private/local IP "${embeddedIp}".`,
+				};
+			}
+		}
+	}
+	if (host === "localtest.me" || host.endsWith(".localtest.me") || host === "lvh.me" || host.endsWith(".lvh.me")) {
+		if (opts?.kind !== "llm" && isBlockedLocalServicePort(port)) {
+			return {
+				ok: false,
+				reason: `Warden DNS-rebinding guard blocked local port ${port} on "${host}".`,
+			};
+		}
+		const explicitlyAllowed = policy.allowedPrivateHosts.some((h) =>
+			hostMatchesRule(host, h),
+		);
+		if (!policy.allowPrivateIps && opts?.kind !== "llm" && !explicitlyAllowed) {
+			return {
+				ok: false,
+				reason: `Warden DNS-rebinding SSRF guard blocked loopback domain "${host}".`,
+			};
+		}
+	}
+
+	// If host is already an IP literal or known local host, sync check already handled it
+	if (isPrivateOrMetadataHost(host) || /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":")) {
+		return syncRes;
+	}
+
+	const lookup = opts?.lookupFn ?? ((h: string, o: { all: true }) => dns.lookup(h, o));
+	let records: Array<{ address: string; family?: number }> = [];
+	try {
+		records = await lookup(host, { all: true });
+	} catch {
+		// If DNS fails in an offline/mocked test environment without lookupFn, allow fetchImpl to handle network error
+		return syncRes;
+	}
+
+	for (const rec of records) {
+		const addr = String(rec?.address ?? "").trim();
+		if (!addr) continue;
+		if (isCloudMetadataHost(addr)) {
+			return {
+				ok: false,
+				reason: `Warden DNS guard blocked "${host}" resolving to cloud metadata IP (${addr})`,
+			};
+		}
+		if (isPrivateOrMetadataHost(addr)) {
+			if (opts?.kind !== "llm" && isBlockedLocalServicePort(port)) {
+				const portAllowlisted = policy.allowedPrivateHosts.some(
+					(h) => h.trim().toLowerCase() === `${host}:${port}`,
+				);
+				if (!portAllowlisted) {
+					return {
+						ok: false,
+						reason: `Warden DNS guard blocked local service/sidecar port ${port} on "${host}" (${addr}).`,
+					};
+				}
+			}
+			if (!policy.allowPrivateIps && opts?.kind !== "llm") {
+				const explicitlyAllowed = policy.allowedPrivateHosts.some((h) =>
+					hostMatchesRule(host, h),
+				);
+				if (!explicitlyAllowed) {
+					return {
+						ok: false,
+						reason: `Warden DNS-rebinding SSRF guard blocked "${host}" resolving to private/local IP "${addr}".`,
+					};
+				}
+			}
+		}
+	}
+
+	return { ok: true };
+}
+
 export async function fetchWithRedirectGuard(
 	rawUrl: string,
 	init: RequestInit = {},
@@ -277,6 +421,7 @@ export async function fetchWithRedirectGuard(
 		timeoutMs?: number;
 		maxRedirects?: number;
 		fetchImpl?: typeof fetch;
+		lookupFn?: DnsLookupFn;
 	},
 ): Promise<Response> {
 	const doFetch = opts?.fetchImpl ?? fetch;
@@ -293,9 +438,10 @@ export async function fetchWithRedirectGuard(
 
 	try {
 		for (let hop = 0; hop <= maxRedirects; hop++) {
-			const pol = checkOutboundUrlPolicy(currentUrl, {
+			const pol = await checkOutboundUrlPolicyWithDns(currentUrl, {
 				kind,
 				policy: opts?.policy,
+				lookupFn: opts?.lookupFn,
 			});
 			if (!pol.ok) {
 				throw new WardenPolicyError(

@@ -588,6 +588,9 @@ class CollaborativeBrain:
         cadence = ctx.get("pilotCadence")
         if isinstance(cadence, str) and cadence.strip():
             lines.append(f"PILOT CADENCE: {cadence.strip()}")
+        salience = ctx.get("salience")
+        if isinstance(salience, str) and salience.strip():
+            lines.append(f"QUIET WORKSHOP SALIENCE: {salience.strip()}")
         if self.recent_events:
             ev_txt = "; ".join(
                 f"{e.get('kind')}: {e.get('summary')}" for e in self.recent_events[-5:]

@@ -401,10 +401,38 @@ export class CodingBridge {
 		return r?.entries ?? [];
 	}
 
-	async sendDreamContext(context: Record<string, unknown>): Promise<boolean> {
+	async sendDreamContext(
+		context: Record<string, unknown>,
+		userActive = false,
+	): Promise<boolean> {
 		const r = await this.jsonReq<{ ok: boolean }>("/api/dream/context", {
 			method: "POST",
-			body: JSON.stringify({ context }),
+			body: JSON.stringify({ context, userActive }),
+		});
+		return Boolean(r?.ok);
+	}
+
+	async reportUserActivity(): Promise<boolean> {
+		const r = await this.jsonReq<{ ok: boolean }>("/api/dream/user-activity", {
+			method: "POST",
+			body: JSON.stringify({ userActive: true }),
+		});
+		return Boolean(r?.ok);
+	}
+
+	async getDreamRoadmap(): Promise<Array<Record<string, unknown>>> {
+		const r = await this.jsonReq<{ items?: Array<Record<string, unknown>> }>(
+			"/api/dream/roadmap",
+		);
+		return r?.items ?? [];
+	}
+
+	async saveDreamRoadmap(
+		items: Array<Record<string, unknown>>,
+	): Promise<boolean> {
+		const r = await this.jsonReq<{ ok: boolean }>("/api/dream/roadmap", {
+			method: "POST",
+			body: JSON.stringify({ items }),
 		});
 		return Boolean(r?.ok);
 	}

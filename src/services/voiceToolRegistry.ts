@@ -493,6 +493,60 @@ export const OBSERVATORY_VOICE_TOOLS: OpenAiToolSpec[] = [
 			},
 		},
 	},
+	{
+		type: "function",
+		function: {
+			name: "os_cockpit_mode",
+			description:
+				"Zero-Chrome True Cockpit Mode: hide all floating HUD drawers, bars, and pills leaving only the pure 3D table, Master Core, voice, gestures, and G2 glasses.",
+			parameters: {
+				type: "object",
+				properties: {
+					enabled: { type: "boolean", description: "True to hide all HUD, false to restore HUD." },
+				},
+				required: ["enabled"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "os_gravity_mount",
+			description:
+				"Real-World Gravity: scan local git repositories into physical Project Plates or mount a local Obsidian/Markdown notes vault straight into Memory Sky.",
+			parameters: {
+				type: "object",
+				properties: {
+					kind: { type: "string", enum: ["git_repos", "markdown_vault"] },
+					path: { type: "string", description: "Optional local directory path (supports ~/...)." },
+					createPlates: {
+						type: "boolean",
+						description: "For git_repos: automatically create Holographic Project Plates for discovered repos.",
+					},
+				},
+				required: ["kind"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "os_archive_patina",
+			description:
+				"Temporal Memory Decay & Patina: inspect untouched aging nodes on the 3D table or gently archive stale nodes upward into the outer Memory Sky.",
+			parameters: {
+				type: "object",
+				properties: {
+					action: { type: "string", enum: ["inspect", "archive_stale"] },
+					thresholdHours: {
+						type: "number",
+						description: "Hours untouched before archiving (default 168 = 7 days).",
+					},
+				},
+				required: ["action"],
+			},
+		},
+	},
 ];
 
 export type VoiceToolExecutor = (

@@ -84,18 +84,43 @@ function broadcastVoiceStream(event) {
   }
 }
 
-const CORS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Accept",
-  "Access-Control-Max-Age": "86400",
-};
+const LAN_OR_LOCAL_ORIGIN_RE =
+  /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(:\d+)?$/i;
 
-function send(res, code, body, type = "application/json") {
+export function isAllowedRelayOrigin(originHeader) {
+  const origin = String(originHeader ?? "").trim();
+  if (!origin || origin === "null" || origin.startsWith("capacitor://") || origin.startsWith("file://")) {
+    return true;
+  }
+  if (LAN_OR_LOCAL_ORIGIN_RE.test(origin)) return true;
+  const extra = String(process.env.GLASSES_ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return extra.includes(origin.toLowerCase());
+}
+
+function buildCorsHeaders(req) {
+  const rawOrigin = String(req?.headers?.origin ?? "").trim();
+  const allowOrigin =
+    rawOrigin && isAllowedRelayOrigin(rawOrigin)
+      ? rawOrigin
+      : "http://127.0.0.1:3000";
+  return {
+    "Access-Control-Allow-Origin": allowOrigin,
+    Vary: "Origin",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Accept",
+    "Access-Control-Max-Age": "86400",
+  };
+}
+
+function send(res, code, body, type = "application/json", req = null) {
   const payload =
     typeof body === "string" ? body : JSON.stringify(body);
+  const corsHeaders = buildCorsHeaders(req ?? res._req);
   res.writeHead(code, {
-    ...CORS,
+    ...corsHeaders,
     "Content-Type": `${type}; charset=utf-8`,
     "Content-Length": Buffer.byteLength(payload),
     "Cache-Control": "no-store",
@@ -480,11 +505,29 @@ function voiceStatusPayload() {
 
 // ------------------------------------------------------------------- server
 
+const MUTATING_PATHS = new Set([
+  "/api/glasses/command",
+  "/api/voice/command",
+  "/api/glasses/push",
+  "/api/glasses/hud-status",
+  "/api/voice/audio",
+]);
+
 const server = createServer(async (req, res) => {
+  res._req = req;
   const url = (req.url ?? "/").split("?")[0];
+  const rawOrigin = String(req.headers.origin ?? "").trim();
+
+  if (rawOrigin && !isAllowedRelayOrigin(rawOrigin)) {
+    if (req.method === "OPTIONS" || (req.method === "POST" && MUTATING_PATHS.has(url))) {
+      res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ error: "Forbidden origin" }));
+      return;
+    }
+  }
 
   if (req.method === "OPTIONS") {
-    res.writeHead(204, CORS);
+    res.writeHead(204, buildCorsHeaders(req));
     res.end();
     return;
   }
@@ -641,7 +684,7 @@ const server = createServer(async (req, res) => {
 
   if (req.method === "GET" && url === "/api/voice/stream") {
     res.writeHead(200, {
-      ...CORS,
+      ...buildCorsHeaders(req),
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
