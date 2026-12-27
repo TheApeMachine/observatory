@@ -9,6 +9,11 @@ const AGENT_CONFIG_SHIM = new URL(
 	import.meta.url,
 ).pathname;
 
+const NO_DAILY_SHIM = new URL(
+	"./src/services/voice-no-daily.ts",
+	import.meta.url,
+).pathname;
+
 function shimMockupAgentConfig(): Plugin {
 	return {
 		name: "shim-mockup-agent-config",
@@ -31,6 +36,9 @@ function shimMockupAgentConfig(): Plugin {
 export default defineConfig({
 	resolve: {
 		tsconfigPaths: true,
+		alias: {
+			"@daily-co/daily-js": NO_DAILY_SHIM,
+		},
 	},
 	server: {
 		watch: {

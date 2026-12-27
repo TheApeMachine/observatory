@@ -17,6 +17,8 @@
     "check": "biome check"
   },
   "dependencies": {
+    "@pipecat-ai/client-js": "^1.20.0",
+    "@pipecat-ai/websocket-transport": "^1.9.1",
     "@tailwindcss/vite": "^4.1.18",
     "@tanstack/solid-router": "latest",
     "@tanstack/solid-router-devtools": "latest",

@@ -1,22 +1,13 @@
-# Observatory Collaborative Voice Engine Sidecar (Apple M4 Max / MLX)
-# Install with Python 3.12 via uv:
-#   uv venv --python 3.12 voice-sidecar/.venv
-#   uv pip install --python voice-sidecar/.venv/bin/python -r voice-sidecar/requirements.txt
-
-mlx>=0.26.0
-mlx-audio>=0.6.0
-# Kokoro English G2P dependencies (avoid misaki[en] which pulls spacy-curated-transformers incompatible with torch without torch.jit.script)
-misaki>=0.9.4
-espeakng-loader>=0.2.4
-num2words>=0.5.14
-phonemizer-fork>=3.3.2
-spacy>=3.8.0
-en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
-parakeet-mlx>=0.3.0
-mlx-whisper>=0.4.0
-onnxruntime>=1.19.0
-huggingface-hub>=0.28.0
-aiohttp>=3.11.0
-soundfile>=0.13.0
+# Observatory Voice Engine Sidecar (Pipecat + Kyutai Pocket TTS + faster-whisper on CPU)
+pipecat-ai[websocket]==1.12.0
+faster-whisper==1.2.1
+pocket-tts==2.1.0
+fastapi>=0.115.0
+uvicorn>=0.34.0
+httpx>=0.28.0
+pyyaml>=6.0
 numpy>=2.0.0
-scipy>=1.14.0
+huggingface-hub>=0.28.0
+loguru>=0.7.0
+pydantic>=2.10.0
+torch>=2.5.0

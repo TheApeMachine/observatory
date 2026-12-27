@@ -1,24 +1,36 @@
 /**
- * SolidJS Collaborative Voice Bridge (`voiceBridge.ts`).
+ * SolidJS Collaborative Voice Bridge powered by Pipecat + Kyutai Pocket TTS +
+ * faster-whisper + Silero VAD + Smart Turn v3.2 + native OpenAI tool calling.
  *
- * Connects the pure SolidJS Observatory frontend to the local Python
- * `duplex_cascade` WebSocket sidecar (`ws://127.0.0.1:8765`: Parakeet v3 +
- * Silero VAD + Smart Turn v3.2 + Qwen3-TTS/Kokoro + Two-Layer MTPLX Mind)
- * while normalizing BOTH hot-swappable input sources to 24 kHz mono signed
- * 16-bit LE PCM:
- *   - "mac":     Browser AudioWorklet (`pcm-24k-processor`, 40ms frames)
- *   - "glasses": Even Realities G2 mic streamed live via the G2 LINK relay
- *                SSE endpoint (`/api/voice/stream`), resampled to 24 kHz PCM
+ * Connects to the local CPU voice sidecar (`http://127.0.0.1:8765`):
+ *   - GET  /health    -> polls sidecar state (`loading` | `ready` | `standby` | `error`)
+ *   - POST /session   -> creates a one-use WebSocket ticket for `/ws`
+ *   - WS   /ws        -> RTVI protobuf transport via `@pipecat-ai/websocket-transport`
+ *   - POST /sample    -> plays a preview sentence for any of the 15 Pocket TTS voices
+ *
+ * Preserves Observatory's `ObservatoryAudioMixer` playback ring buffer,
+ * 52-blendshape lip-sync, alert ducking, Room Tone ducking, and Even G2 mic.
  */
 
+import { LogLevel, PipecatClient, RTVIEvent } from "@pipecat-ai/client-js";
+import { WebSocketTransport } from "@pipecat-ai/websocket-transport";
 import type { ObservatoryAudioMixer } from "../lib/audio-mixer";
+import { resolvePocketVoice } from "../lib/audio-mixer";
+import { AnswerGate } from "../lib/voice/answer-gate";
+import { buildObservatoryVoicePrompt } from "../lib/voice/voice-prompt";
 import {
-	armGlassesVoice,
-	cancelGlassesVoice,
-	glassesRelayUrl,
-} from "../lib/glasses-voice";
+	ObservatoryVoiceMediaManager,
+	type VoiceInputSource,
+} from "./voiceMediaManager";
+import {
+	LONG_RUNNING_VOICE_TOOLS,
+	OBSERVATORY_VOICE_TOOLS,
+	ObservatoryVoiceToolBridge,
+	type VoiceToolBridgeEvent,
+	type VoiceToolExecutor,
+} from "./voiceToolRegistry";
 
-export type VoiceInputSource = "mac" | "glasses";
+export type { VoiceInputSource, VoiceToolBridgeEvent, VoiceToolExecutor };
 
 export type SidecarMode =
 	| "disconnected"
@@ -26,19 +38,6 @@ export type SidecarMode =
 	| "duplex_cascade"
 	| "standby"
 	| "error";
-
-export interface SidecarReadyEvent {
-	type: "ready";
-	mode: SidecarMode;
-	model: string;
-	sampleRate: number;
-	frameSize?: number;
-	vad?: string;
-	smartTurn?: string;
-	asr?: string;
-	masterTts?: string;
-	detail?: string;
-}
 
 export interface UserTranscriptEvent {
 	type: "user_transcript";
@@ -62,9 +61,26 @@ export interface ObservatoryOsContext {
 	nodes: Array<{ id: string; label: string; kind: string; status: string }>;
 	edges: Array<{ from: string; to: string }>;
 	tasks: Array<{ id: string; title: string; status: string }>;
-	incidents: Array<{ id: string; title: string; message?: string; severity?: string; nodeId?: string; nodeLabel?: string }>;
-	headlines: Array<{ title: string; source?: string; summary?: string; category?: string }>;
-	intel?: Array<{ title: string; source?: string; summary?: string; category?: string }>;
+	incidents: Array<{
+		id: string;
+		title: string;
+		message?: string;
+		severity?: string;
+		nodeId?: string;
+		nodeLabel?: string;
+	}>;
+	headlines: Array<{
+		title: string;
+		source?: string;
+		summary?: string;
+		category?: string;
+	}>;
+	intel?: Array<{
+		title: string;
+		source?: string;
+		summary?: string;
+		category?: string;
+	}>;
 	memories: Array<{ key: string; value: string; category?: string }>;
 	forgeMissions?: Array<{
 		id: string;
@@ -114,7 +130,11 @@ export interface VoiceMemoryEntry {
 }
 
 export interface VoiceBridgeCallbacks {
-	onConnectionChange?: (connected: boolean, mode: SidecarMode, detail?: string) => void;
+	onConnectionChange?: (
+		connected: boolean,
+		mode: SidecarMode,
+		detail?: string,
+	) => void;
 	onLevel?: (level: number, source: VoiceInputSource) => void;
 	onAssistantToken?: (token: string, turnId?: number) => void;
 	onAssistantDone?: (text: string, turnId?: number) => void;
@@ -125,84 +145,59 @@ export interface VoiceBridgeCallbacks {
 	onOsAction?: (ev: VoiceOsActionEvent) => void;
 	onImplicitAction?: (ev: VoiceImplicitActionEvent) => void;
 	onImplicitMemories?: (entries: VoiceMemoryEntry[]) => void;
-	onTurnMetrics?: (metrics: { turnId?: number; asrMs: number; llmTtftMs: number; ttsTtfaMs: number }) => void;
+	onTurnMetrics?: (metrics: {
+		turnId?: number;
+		asrMs: number;
+		llmTtftMs: number;
+		ttsTtfaMs: number;
+	}) => void;
+	onToolEvent?: (ev: VoiceToolBridgeEvent) => void;
+	onThought?: (ev: {
+		phase: "start" | "text" | "end";
+		text?: string;
+		secs?: number;
+		cut?: boolean;
+	}) => void;
 	onError?: (message: string) => void;
 }
 
-const DEFAULT_SIDECAR_WS = "ws://127.0.0.1:8765";
-const TARGET_SR = 24000;
-
-function resampleInt16To24k(srcBytes: Uint8Array, srcRate: number): ArrayBuffer {
-	const view = new DataView(
-		srcBytes.buffer,
-		srcBytes.byteOffset,
-		Math.floor(srcBytes.byteLength / 2) * 2,
-	);
-	const inLen = view.byteLength / 2;
-	if (inLen === 0) return new ArrayBuffer(0);
-	if (srcRate === TARGET_SR) {
-		const copy = new Uint8Array(view.byteLength);
-		copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
-		return copy.buffer;
-	}
-	const outLen = Math.max(1, Math.round((inLen * TARGET_SR) / srcRate));
-	const out = new Int16Array(outLen);
-	const step = (inLen - 1) / Math.max(1, outLen - 1);
-	for (let i = 0; i < outLen; i++) {
-		const pos = i * step;
-		const i0 = Math.floor(pos);
-		const i1 = Math.min(inLen - 1, i0 + 1);
-		const frac = pos - i0;
-		const s0 = view.getInt16(i0 * 2, true);
-		const s1 = view.getInt16(i1 * 2, true);
-		out[i] = Math.round(s0 + (s1 - s0) * frac);
-	}
-	return out.buffer;
-}
-
-function base64ToBytes(b64: string): Uint8Array {
-	const bin = atob(b64);
-	const out = new Uint8Array(bin.length);
-	for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-	return out;
-}
+const DEFAULT_SIDECAR_HTTP = "http://127.0.0.1:8765";
 
 export class VoiceBridge {
-	private wsUrl: string;
-	private mixer: ObservatoryAudioMixer;
+	private readonly baseUrl: string;
+	private readonly mixer: ObservatoryAudioMixer;
 	private cb: VoiceBridgeCallbacks = {};
+	private toolExecutor: VoiceToolExecutor | null = null;
 
-	private ws: WebSocket | null = null;
 	private connected = false;
 	private mode: SidecarMode = "disconnected";
 	private active = false;
 	private inputSource: VoiceInputSource = "mac";
-	private reconnectTimer: number | null = null;
-	private reconnectDelayMs = 1200;
-	private disposed = false;
+	private selectedVoice = "alba";
+	private thinkingEnabled = false;
+	private thinkingBudget = 512;
+	private toolsEnabled = true;
 
-	// Cached configs re-sent automatically on WS reconnect
 	private cachedOsContext: ObservatoryOsContext | null = null;
 	private cachedLlmConfig: VoiceLlmConfig | null = null;
 
-	// Local Mac mic AudioWorklet capture
-	private captureCtx: AudioContext | null = null;
-	private mediaStream: MediaStream | null = null;
-	private workletNode: AudioWorkletNode | null = null;
-	private sourceNode: MediaStreamAudioSourceNode | null = null;
+	private client: PipecatClient | null = null;
+	private media: ObservatoryVoiceMediaManager | null = null;
+	private toolBridge: ObservatoryVoiceToolBridge | null = null;
+	private answerGate = new AnswerGate();
 
-	// Even Realities G2 relay SSE live PCM stream
-	private g2EventSource: EventSource | null = null;
-	private currentTtsTurnId = 0;
+	private healthTimer: number | null = null;
+	private disposed = false;
 	private lastSpeakingEmit = false;
+	private assistantTurnBuf = "";
 
-	constructor(mixer: ObservatoryAudioMixer, wsUrl = DEFAULT_SIDECAR_WS) {
+	constructor(mixer: ObservatoryAudioMixer, baseUrl = DEFAULT_SIDECAR_HTTP) {
 		this.mixer = mixer;
-		this.wsUrl = wsUrl;
+		this.baseUrl = baseUrl.replace(/\/+$/, "").replace(/^ws:/, "http:");
 		this.mixer.setOnDuckChange((ducked) => {
-			this.sendJson({ type: "duck", ducked });
-			// Mute STT tap while Kokoro alerts play over speakers so alerts aren't transcribed back!
-			this.sendJson({ type: "mute", muted: ducked });
+			if (this.media) {
+				this.media.enableMic(!ducked);
+			}
 		});
 		this.mixer.setOnDuplexStateChange((st) => {
 			if (st.speaking !== this.lastSpeakingEmit) {
@@ -212,8 +207,12 @@ export class VoiceBridge {
 		});
 	}
 
-	setCallbacks(cb: VoiceBridgeCallbacks) {
+	setCallbacks(cb: VoiceBridgeCallbacks): void {
 		this.cb = cb;
+	}
+
+	setToolExecutor(executor: VoiceToolExecutor): void {
+		this.toolExecutor = executor;
 	}
 
 	get isConnected(): boolean {
@@ -232,275 +231,400 @@ export class VoiceBridge {
 		return this.inputSource;
 	}
 
+	/** Poll `/health` to track sidecar lifecycle (`loading` / `duplex_cascade` / `standby`). */
 	connect(): void {
 		if (this.disposed || typeof window === "undefined") return;
-		if (
-			this.ws &&
-			(this.ws.readyState === WebSocket.OPEN ||
-				this.ws.readyState === WebSocket.CONNECTING)
-		) {
-			return;
-		}
+		if (this.healthTimer !== null) return;
+		void this.pollHealth();
+	}
+
+	private async pollHealth(): Promise<void> {
+		if (this.disposed) return;
+		let nextDelayMs = 4000;
 		try {
-			const ws = new WebSocket(this.wsUrl);
-			ws.binaryType = "arraybuffer";
-			this.ws = ws;
-
-			ws.onopen = () => {
+			const res = await fetch(`${this.baseUrl}/health`, {
+				method: "GET",
+				cache: "no-store",
+			});
+			if (res.ok) {
+				const data = (await res.json()) as {
+					state?: string;
+					mode?: string;
+					engine?: string;
+					voices?: string[];
+				};
+				const mode =
+					data.state === "ready" || data.mode === "duplex_cascade"
+						? "duplex_cascade"
+						: data.state === "loading" || data.mode === "loading"
+							? "loading"
+							: data.state === "error"
+								? "error"
+								: "standby";
+				const changed = !this.connected || this.mode !== mode;
 				this.connected = true;
-				this.reconnectDelayMs = 1200;
-				this.sendJson({
-					type: "config",
-					inputSource: this.inputSource,
-					sampleRate: TARGET_SR,
-					format: "pcm_s16le",
-				});
-				if (this.cachedLlmConfig) {
-					this.sendJson({ type: "llm_config", config: this.cachedLlmConfig });
+				this.mode = mode;
+				if (changed) {
+					const detail =
+						mode === "duplex_cascade"
+							? "Pipecat + faster-whisper + Kyutai Pocket TTS + Tool Calling"
+							: mode === "loading"
+								? "Loading faster-whisper & Kyutai Pocket TTS…"
+								: "Voice sidecar standby";
+					this.cb.onConnectionChange?.(true, mode, detail);
 				}
-				if (this.cachedOsContext) {
-					this.sendJson({ type: "os_context", context: this.cachedOsContext });
-				}
-				this.cb.onConnectionChange?.(
-					true,
-					this.mode,
-					"Connected to voice sidecar",
-				);
-			};
-
-			ws.onmessage = (ev) => {
-				if (ev.data instanceof ArrayBuffer) {
-					this.mixer.enqueueDuplexPcm(ev.data, TARGET_SR);
-					return;
-				}
-				if (typeof ev.data !== "string") return;
-				try {
-					const msg = JSON.parse(ev.data) as Record<string, unknown>;
-					this.handleJsonEvent(msg);
-				} catch {
-					// ignore malformed frame
-				}
-			};
-
-			ws.onclose = () => {
-				this.connected = false;
-				this.mode = "disconnected";
-				this.cb.onConnectionChange?.(
-					false,
-					"disconnected",
-					"Voice sidecar offline",
-				);
-				this.scheduleReconnect();
-			};
-
-			ws.onerror = () => {
-				this.connected = false;
-			};
+				nextDelayMs = mode === "loading" ? 2000 : 12_000;
+			} else {
+				this.markOffline();
+			}
 		} catch {
-			this.scheduleReconnect();
+			this.markOffline();
+		}
+		if (!this.disposed) {
+			this.healthTimer = window.setTimeout(() => {
+				this.healthTimer = null;
+				void this.pollHealth();
+			}, nextDelayMs);
 		}
 	}
 
-	private scheduleReconnect(): void {
-		if (this.disposed || this.reconnectTimer !== null) return;
-		const delay = this.reconnectDelayMs;
-		this.reconnectDelayMs = Math.min(10_000, this.reconnectDelayMs * 1.6);
-		this.reconnectTimer = window.setTimeout(() => {
-			this.reconnectTimer = null;
-			this.connect();
-		}, delay);
-	}
-
-	private handleJsonEvent(msg: Record<string, unknown>): void {
-		const type = msg.type;
-		if (type === "ready") {
-			const ev = msg as unknown as SidecarReadyEvent;
-			this.mode = ev.mode;
-			this.cb.onConnectionChange?.(true, ev.mode, ev.detail);
-			return;
-		}
-		if (type === "status") {
-			const state = String(msg.state ?? "standby") as SidecarMode;
-			if (
-				state === "loading" ||
-				state === "duplex_cascade" ||
-				state === "standby" ||
-				state === "error"
-			) {
-				this.mode = state;
-			}
-			this.cb.onConnectionChange?.(
-				this.connected,
-				this.mode,
-				typeof msg.detail === "string" ? msg.detail : undefined,
-			);
-			return;
-		}
-		if (type === "speech_start") {
-			this.cb.onSpeechStart?.(msg.source === "glasses" ? "glasses" : "mac");
-			return;
-		}
-		if (type === "tts_start") {
-			this.currentTtsTurnId = Number(msg.turnId ?? 0);
-			if (!this.lastSpeakingEmit) {
-				this.lastSpeakingEmit = true;
-				this.cb.onSpeakingChange?.(true);
-			}
-			return;
-		}
-		if (type === "tts_end") {
-			this.mixer.markDuplexEndOfStream();
-			return;
-		}
-		if (type === "barge_in_ack") {
-			const turnId = Number(msg.turnId ?? this.currentTtsTurnId);
-			const playedMs = this.mixer.clearDuplexPlayback();
-			this.sendJson({ type: "playback_heard", turnId, playedMs });
-			if (this.lastSpeakingEmit) {
-				this.lastSpeakingEmit = false;
-				this.cb.onSpeakingChange?.(false);
-			}
-			this.cb.onBargeIn?.(
-				turnId,
-				typeof msg.heardRatio === "number" ? msg.heardRatio : undefined,
-			);
-			return;
-		}
-		if (type === "assistant_token" && typeof msg.text === "string") {
-			this.cb.onAssistantToken?.(
-				msg.text,
-				typeof msg.turnId === "number" ? msg.turnId : undefined,
-			);
-			return;
-		}
-		if (type === "assistant_done" && typeof msg.text === "string") {
-			this.cb.onAssistantDone?.(
-				msg.text,
-				typeof msg.turnId === "number" ? msg.turnId : undefined,
-			);
-			return;
-		}
-		if (type === "user_transcript" && typeof msg.text === "string") {
-			this.cb.onUserTranscript?.(msg as unknown as UserTranscriptEvent);
-			return;
-		}
-		if (type === "turn_metrics") {
-			this.cb.onTurnMetrics?.({
-				turnId: typeof msg.turnId === "number" ? msg.turnId : undefined,
-				asrMs: Number(msg.asrMs ?? 0),
-				llmTtftMs: Number(msg.llmTtftMs ?? 0),
-				ttsTtfaMs: Number(msg.ttsTtfaMs ?? 0),
-			});
-			return;
-		}
-		if (type === "os_action" && typeof msg.goal === "string") {
-			this.cb.onOsAction?.({
-				turnId: Number(msg.turnId ?? 0),
-				title: String(msg.title ?? msg.goal.slice(0, 40)),
-				goal: msg.goal,
-			});
-			return;
-		}
-		if (type === "os_implicit_action" && typeof msg.goal === "string") {
-			this.cb.onImplicitAction?.({
-				mode: msg.mode === "execute" ? "execute" : "suggest",
-				title: String(msg.title ?? msg.goal.slice(0, 40)),
-				goal: msg.goal,
-				rationale: String(msg.rationale ?? ""),
-				confidence: typeof msg.confidence === "number" ? msg.confidence : undefined,
-			});
-			return;
-		}
-		if (type === "os_memory" && Array.isArray(msg.entries)) {
-			this.cb.onImplicitMemories?.(msg.entries as VoiceMemoryEntry[]);
-			return;
-		}
-		if (type === "g2_level" && typeof msg.level === "number") {
-			this.mixer.setMicLevel(msg.level);
-			this.cb.onLevel?.(msg.level, "glasses");
+	private markOffline(): void {
+		if (this.connected || this.mode !== "disconnected") {
+			this.connected = false;
+			this.mode = "disconnected";
+			this.cb.onConnectionChange?.(false, "disconnected", "Voice sidecar offline");
 		}
 	}
 
-	private sendJson(obj: Record<string, unknown>): void {
-		if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-			this.ws.send(JSON.stringify(obj));
-		}
-	}
-
-	private sendPcmFrame(buf: ArrayBuffer): void {
-		if (buf.byteLength === 0) return;
-		if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-			this.ws.send(buf);
-		}
-	}
-
-	/** Push sanitized live workspace context (cached & re-sent on reconnect). */
 	sendOsContext(context: ObservatoryOsContext): void {
 		this.cachedOsContext = context;
-		this.sendJson({ type: "os_context", context });
+		this.sendClientMessage("os-context", { context });
 	}
 
-	/** Push primary LLM server config (e.g. MTPLX Qwen 4 35B-A3B). */
 	sendLlmConfig(config: VoiceLlmConfig): void {
 		this.cachedLlmConfig = config;
-		this.sendJson({ type: "llm_config", config });
 	}
 
-	/** Push live OS event so Master Core knows about task completions & heals. */
 	sendOsEvent(ev: { kind: string; summary: string; nodeId?: string }): void {
-		this.sendJson({ type: "os_event", ...ev });
+		this.sendClientMessage("os-event", ev);
 	}
 
-	/** Hot-swap between Local Mac Mic (AudioWorklet) and Even Realities G2 Mic. */
+	setVoice(voice?: string): void {
+		this.selectedVoice = resolvePocketVoice("os", voice);
+	}
+
+	setThinking(enabled: boolean, budgetTokens = 512): void {
+		this.thinkingEnabled = enabled;
+		this.thinkingBudget = budgetTokens;
+		this.sendClientMessage("thinking", {
+			wanted: enabled,
+			budget_tokens: budgetTokens,
+		});
+	}
+
+	setToolsEnabled(enabled: boolean): void {
+		this.toolsEnabled = enabled;
+		const names = enabled
+			? OBSERVATORY_VOICE_TOOLS.map((t) => t.function.name)
+			: [];
+		this.sendClientMessage("session-tools", {
+			names,
+			system_prompt: buildObservatoryVoicePrompt({ toolsEnabled: enabled }),
+		});
+	}
+
+	sendQuestionState(id: string, text: string, voiceOk: boolean): void {
+		this.sendClientMessage("question", { id, text, voice: voiceOk });
+	}
+
+	closeQuestionState(id?: string): void {
+		this.sendClientMessage("question-closed", { id });
+	}
+
+	sendBriefingCommand(cue: "start" | "next" | "skip" | "fix"): void {
+		if (cue === "start") {
+			this.sendClientMessage("start-briefing", {});
+		} else {
+			this.sendClientMessage("briefing-cue", { cue });
+		}
+	}
+
+	private sendClientMessage(type: string, data: Record<string, unknown>): void {
+		if (!this.client?.connected) return;
+		try {
+			this.client.sendClientMessage(type, data);
+		} catch {
+			// session shutting down
+		}
+	}
+
 	async setInputSource(source: VoiceInputSource): Promise<void> {
-		if (this.inputSource === source && !this.active) return;
+		if (this.inputSource === source) return;
 		const wasActive = this.active;
 		if (wasActive) {
 			await this.stopInput();
 		}
 		this.inputSource = source;
-		this.sendJson({
-			type: "config",
-			inputSource: source,
-			sampleRate: TARGET_SR,
-			format: "pcm_s16le",
-		});
 		if (wasActive) {
 			await this.startInput();
 		}
 	}
 
-	async startInput(): Promise<{ ok: boolean; error?: string }> {
-		this.connect();
-		this.bargeIn();
-		this.active = true;
-
-		if (this.inputSource === "glasses") {
-			await this.mixer.ensurePlaybackWorklet();
-			return this.startGlassesStream();
+	async sampleVoice(voice: string): Promise<boolean> {
+		const resolved = resolvePocketVoice("os", voice);
+		try {
+			const res = await fetch(`${this.baseUrl}/sample`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ voice: resolved }),
+			});
+			if (!res.ok) return false;
+			const buf = await res.arrayBuffer();
+			const blob = new Blob([buf], { type: "audio/wav" });
+			const url = URL.createObjectURL(blob);
+			try {
+				await this.mixer.playAlertAudio({
+					text: "",
+					neuralAudioDataUrl: url,
+					role: "os",
+					voice: resolved,
+				});
+			} finally {
+				URL.revokeObjectURL(url);
+			}
+			return true;
+		} catch {
+			return false;
 		}
-		return this.startMacWorklet();
+	}
+
+	async startInput(): Promise<{ ok: boolean; error?: string }> {
+		if (this.active) return { ok: true };
+		if (!this.cachedLlmConfig?.baseUrl || !this.cachedLlmConfig?.model) {
+			return {
+				ok: false,
+				error: "No LLM configured yet — connect Ollama, LM Studio, or MTPLX first.",
+			};
+		}
+
+		this.active = true;
+		const media = new ObservatoryVoiceMediaManager({
+			mixer: this.mixer,
+			inputSource: this.inputSource,
+			micEnabled: true,
+			onLevel: (lvl, src) => this.cb.onLevel?.(lvl, src),
+		});
+		this.media = media;
+
+		try {
+			// 1. Open mic & AEC settle tone immediately inside click gesture
+			await media.initialize();
+
+			// 2. Request one-use Pipecat session ticket
+			const activeNames = this.toolsEnabled
+				? OBSERVATORY_VOICE_TOOLS.map((t) => t.function.name)
+				: [];
+			const sessionRes = await fetch(`${this.baseUrl}/session`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					llm: {
+						base_url: this.cachedLlmConfig.baseUrl,
+						model: this.cachedLlmConfig.model,
+						...(this.cachedLlmConfig.apiKey
+							? { api_key: this.cachedLlmConfig.apiKey }
+							: {}),
+					},
+					system_prompt: buildObservatoryVoicePrompt({
+						toolsEnabled: this.toolsEnabled,
+					}),
+					tools: OBSERVATORY_VOICE_TOOLS,
+					active_tools: activeNames,
+					long_running_tools: LONG_RUNNING_VOICE_TOOLS,
+					voice: this.selectedVoice,
+					prewarm: true,
+					context_limit_tokens: 16384,
+					thinking: {
+						wanted: this.thinkingEnabled,
+						budget_tokens: this.thinkingBudget,
+					},
+				}),
+			});
+
+			const ticket = (await sessionRes.json().catch(() => null)) as {
+				wsUrl?: string;
+				token?: string;
+				error?: string;
+			} | null;
+			if (!sessionRes.ok || !ticket?.wsUrl || !ticket.token) {
+				throw new Error(
+					ticket?.error ?? `Voice sidecar refused session (HTTP ${sessionRes.status}).`,
+				);
+			}
+
+			// 3. Connect Pipecat RTVI WebSocket transport
+			const transport = new WebSocketTransport({
+				mediaManager: media,
+				recorderSampleRate: 16_000,
+			});
+			const client = new PipecatClient({
+				transport,
+				enableMic: true,
+				enableCam: false,
+			});
+			client.setLogLevel(LogLevel.WARN);
+			this.client = client;
+			this.wireClientEvents(client);
+
+			if (this.toolExecutor) {
+				this.toolBridge = new ObservatoryVoiceToolBridge({
+					client,
+					executor: this.toolExecutor,
+					onEvent: (ev) => this.cb.onToolEvent?.(ev),
+				});
+			}
+
+			await client.connect({ wsUrl: ticket.wsUrl, token: ticket.token });
+			media.sendHeld();
+
+			if (this.cachedOsContext) {
+				this.sendClientMessage("os-context", { context: this.cachedOsContext });
+			}
+			return { ok: true };
+		} catch (err) {
+			const msg =
+				err instanceof Error ? err.message : "Could not start Pipecat voice session.";
+			this.cb.onError?.(msg);
+			await this.stopInput();
+			return { ok: false, error: msg };
+		}
+	}
+
+	private wireClientEvents(client: PipecatClient): void {
+		client.on(RTVIEvent.UserStartedSpeaking, () => {
+			this.media?.interrupt();
+			this.answerGate.userStarted();
+			this.cb.onSpeechStart?.(this.inputSource);
+			this.cb.onBargeIn?.();
+		});
+		client.on(RTVIEvent.UserTranscript, (data) => {
+			if (!data?.final || !data.text?.trim()) return;
+			this.cb.onUserTranscript?.({
+				type: "user_transcript",
+				text: data.text.trim(),
+				isFinal: true,
+				source: this.inputSource,
+				engine: "faster-whisper",
+				timestamp: Date.now(),
+			});
+		});
+		client.on(RTVIEvent.BotLlmStarted, () => {
+			this.answerGate.responseStarted();
+			this.assistantTurnBuf = "";
+		});
+		client.on(RTVIEvent.BotLlmText, (data) => {
+			if (!this.answerGate.accepts() || !data?.text) return;
+			this.assistantTurnBuf += data.text;
+			this.cb.onAssistantToken?.(data.text);
+		});
+		client.on(RTVIEvent.BotStartedSpeaking, () => {
+			if (!this.lastSpeakingEmit) {
+				this.lastSpeakingEmit = true;
+				this.cb.onSpeakingChange?.(true);
+			}
+		});
+		client.on(RTVIEvent.BotStoppedSpeaking, () => {
+			this.mixer.markDuplexEndOfStream();
+			if (this.assistantTurnBuf.trim()) {
+				this.cb.onAssistantDone?.(this.assistantTurnBuf.trim());
+				this.assistantTurnBuf = "";
+			}
+			if (this.lastSpeakingEmit) {
+				this.lastSpeakingEmit = false;
+				this.cb.onSpeakingChange?.(false);
+			}
+		});
+		client.on(RTVIEvent.ServerMessage, (raw: unknown) => {
+			const msg = raw as Record<string, unknown> | null;
+			if (!msg || typeof msg !== "object") return;
+			const type = msg.type;
+			if (type === "turn_metrics") {
+				this.cb.onTurnMetrics?.({
+					asrMs: Number(msg.asrMs ?? 0),
+					llmTtftMs: Number(msg.llmTtftMs ?? 0),
+					ttsTtfaMs: Number(msg.ttsTtfaMs ?? 0),
+				});
+			} else if (type === "thought") {
+				const phase = msg.phase;
+				if (phase === "start" || phase === "text" || phase === "end") {
+					this.cb.onThought?.({
+						phase,
+						text: typeof msg.text === "string" ? msg.text : undefined,
+						secs: typeof msg.secs === "number" ? msg.secs : undefined,
+						cut: msg.cut === true,
+					});
+				}
+			} else if (type === "os_memory" && Array.isArray(msg.entries)) {
+				this.cb.onImplicitMemories?.(msg.entries as VoiceMemoryEntry[]);
+			} else if (type === "os_implicit_action" && typeof msg.goal === "string") {
+				this.cb.onImplicitAction?.({
+					mode: msg.mode === "execute" ? "execute" : "suggest",
+					title: String(msg.title ?? msg.goal.slice(0, 40)),
+					goal: msg.goal,
+					rationale: String(msg.rationale ?? ""),
+					confidence:
+						typeof msg.confidence === "number" ? msg.confidence : undefined,
+				});
+			} else if (type === "os_action" && typeof msg.goal === "string") {
+				this.cb.onOsAction?.({
+					turnId: 0,
+					title: String(msg.title ?? msg.goal.slice(0, 40)),
+					goal: msg.goal,
+				});
+			}
+		});
+		client.on(RTVIEvent.Error, (err) => {
+			const detail =
+				typeof err?.data === "object" && err?.data && "error" in err.data
+					? String((err.data as { error?: unknown }).error ?? "Voice error")
+					: "Voice session error.";
+			this.cb.onError?.(detail);
+		});
+		client.on(RTVIEvent.Disconnected, () => {
+			if (this.active) {
+				void this.stopInput();
+			}
+		});
 	}
 
 	async stopInput(): Promise<void> {
 		this.active = false;
 		this.mixer.setMicLevel(0);
 		this.cb.onLevel?.(0, this.inputSource);
-		this.stopMacWorklet();
-		await this.stopGlassesStream();
+		this.toolBridge?.dispose();
+		this.toolBridge = null;
+		const client = this.client;
+		const media = this.media;
+		this.client = null;
+		this.media = null;
+		if (client) {
+			try {
+				await client.disconnect();
+			} catch {
+				// ignore
+			}
+		}
+		await media?.disconnect().catch(() => {});
+		if (this.lastSpeakingEmit) {
+			this.lastSpeakingEmit = false;
+			this.cb.onSpeakingChange?.(false);
+		}
 	}
 
 	bargeIn(): void {
-		const playedMs = this.mixer.clearDuplexPlayback();
+		this.media?.interrupt();
+		this.mixer.clearDuplexPlayback();
 		this.mixer.stopAlerts();
-		if (playedMs > 0) {
-			this.sendJson({
-				type: "playback_heard",
-				turnId: this.currentTtsTurnId,
-				playedMs,
-			});
-		}
-		this.sendJson({ type: "barge_in" });
 		if (this.lastSpeakingEmit) {
 			this.lastSpeakingEmit = false;
 			this.cb.onSpeakingChange?.(false);
@@ -508,182 +632,15 @@ export class VoiceBridge {
 	}
 
 	resetConversation(): void {
-		this.bargeIn();
-		this.sendJson({ type: "reset" });
-	}
-
-	private async startMacWorklet(): Promise<{ ok: boolean; error?: string }> {
-		if (
-			typeof navigator === "undefined" ||
-			!navigator.mediaDevices?.getUserMedia
-		) {
-			this.active = false;
-			return { ok: false, error: "Microphone API unavailable in this browser." };
-		}
-		try {
-			await this.mixer.ensurePlaybackWorklet();
-			const stream = await navigator.mediaDevices.getUserMedia({
-				audio: {
-					echoCancellation: true,
-					noiseSuppression: true,
-					autoGainControl: true,
-					channelCount: 1,
-				},
-			});
-			this.mediaStream = stream;
-
-			const Ctor =
-				window.AudioContext ??
-				(window as unknown as { webkitAudioContext?: typeof AudioContext })
-					.webkitAudioContext;
-			let ctx: AudioContext;
-			try {
-				ctx = new Ctor({ sampleRate: TARGET_SR });
-			} catch {
-				ctx = new Ctor();
-			}
-			this.captureCtx = ctx;
-			if (ctx.state === "suspended") await ctx.resume();
-
-			await ctx.audioWorklet.addModule("/audio/pcm-processor.worklet.js");
-			const source = ctx.createMediaStreamSource(stream);
-			const node = new AudioWorkletNode(ctx, "pcm-24k-processor");
-			node.port.onmessage = (
-				ev: MessageEvent<{ pcm: ArrayBuffer; level: number }>,
-			) => {
-				if (!this.active || this.inputSource !== "mac") return;
-				const { pcm, level } = ev.data;
-				this.mixer.setMicLevel(level);
-				this.cb.onLevel?.(level, "mac");
-				this.sendPcmFrame(pcm);
-			};
-
-			// Keep graph alive without feeding mic back to speakers
-			const silentGain = ctx.createGain();
-			silentGain.gain.value = 0;
-			source.connect(node);
-			node.connect(silentGain);
-			silentGain.connect(ctx.destination);
-
-			this.sourceNode = source;
-			this.workletNode = node;
-			return { ok: true };
-		} catch (err) {
-			this.stopMacWorklet();
-			this.active = false;
-			const msg =
-				err instanceof Error ? err.message : "Could not open Mac microphone.";
-			this.cb.onError?.(msg);
-			return { ok: false, error: msg };
-		}
-	}
-
-	private stopMacWorklet(): void {
-		if (this.workletNode) {
-			try {
-				this.workletNode.port.onmessage = null;
-				this.workletNode.disconnect();
-			} catch {
-				// ignore
-			}
-			this.workletNode = null;
-		}
-		if (this.sourceNode) {
-			try {
-				this.sourceNode.disconnect();
-			} catch {
-				// ignore
-			}
-			this.sourceNode = null;
-		}
-		if (this.mediaStream) {
-			for (const t of this.mediaStream.getTracks()) t.stop();
-			this.mediaStream = null;
-		}
-		if (this.captureCtx) {
-			void this.captureCtx.close().catch(() => {});
-			this.captureCtx = null;
-		}
-	}
-
-	private async startGlassesStream(): Promise<{ ok: boolean; error?: string }> {
-		const relayUrl = glassesRelayUrl().replace(/\/+$/, "");
-		this.closeG2EventSource();
-
-		try {
-			const es = new EventSource(`${relayUrl}/api/voice/stream`);
-			this.g2EventSource = es;
-			es.onmessage = (ev) => {
-				if (!this.active || this.inputSource !== "glasses") return;
-				try {
-					const payload = JSON.parse(ev.data) as {
-						type?: string;
-						pcm?: string;
-						sampleRate?: number;
-						level?: number;
-					};
-					if (payload.type === "pcm" && payload.pcm) {
-						const raw = base64ToBytes(payload.pcm);
-						const sr = Number(payload.sampleRate ?? 16000);
-						const pcm24k = resampleInt16To24k(raw, sr);
-						this.sendPcmFrame(pcm24k);
-						const lvl = Math.max(0, Math.min(1, Number(payload.level ?? 0)));
-						this.mixer.setMicLevel(lvl);
-						this.cb.onLevel?.(lvl, "glasses");
-					} else if (payload.type === "end") {
-						this.mixer.setMicLevel(0);
-						this.cb.onLevel?.(0, "glasses");
-					}
-				} catch {
-					// ignore malformed SSE event
-				}
-			};
-			es.onerror = () => {
-				// Keep waiting for reconnect; relay may still answer arm command
-			};
-		} catch {
-			// Fall back to arm command check below
-		}
-
-		const arm = await armGlassesVoice();
-		if (!arm.ok) {
-			this.closeG2EventSource();
-			this.active = false;
-			return { ok: false, error: arm.error ?? "Failed to arm G2 glasses mic." };
-		}
-		return { ok: true };
-	}
-
-	private async stopGlassesStream(): Promise<void> {
-		this.closeG2EventSource();
-		if (this.inputSource === "glasses") {
-			await cancelGlassesVoice();
-		}
-	}
-
-	private closeG2EventSource(): void {
-		if (this.g2EventSource) {
-			this.g2EventSource.close();
-			this.g2EventSource = null;
-		}
+		void this.stopInput();
 	}
 
 	dispose(): void {
 		this.disposed = true;
-		if (this.reconnectTimer !== null) {
-			window.clearTimeout(this.reconnectTimer);
-			this.reconnectTimer = null;
+		if (this.healthTimer !== null) {
+			window.clearTimeout(this.healthTimer);
+			this.healthTimer = null;
 		}
-		this.stopMacWorklet();
-		this.closeG2EventSource();
-		if (this.ws) {
-			try {
-				this.ws.close();
-			} catch {
-				// ignore
-			}
-			this.ws = null;
-		}
-		this.connected = false;
+		void this.stopInput();
 	}
 }
