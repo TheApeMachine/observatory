@@ -562,7 +562,7 @@ export async function runCodingAgentLoop({
 	signal,
 	chatFn,
 	summaryChatFn,
-	onVerify,
+	onVerify = async () => ({ ok: true }),
 	onStep,
 	onLog,
 }) {
@@ -790,6 +790,7 @@ export async function runCodingAgentLoop({
 					return {
 						ok: true,
 						summary: String(args.summary || "Completed"),
+						finishArgs: args,
 						files: [...touchedFiles],
 						verify: vRes,
 						compactions: compactionsCount,
@@ -888,6 +889,7 @@ export async function runCodingAgentLoop({
 				ok: false,
 				stalled: true,
 				summary: stallVerdict.reason,
+				error: stallVerdict.reason,
 				files: [...touchedFiles],
 				compactions: compactionsCount,
 			};

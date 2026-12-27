@@ -359,7 +359,7 @@ test("workflow-blueprint & module-graph: preserves Pipelines 2.0 node kinds and 
 	];
 
 	// 1. Verify extractWorkflowBlueprint keeps diff-watcher, merge-join, approval-gate, stream-source
-	const bp = extractWorkflowBlueprint(nodes, edges, "Pipelines 2.0", "test");
+	const bp = extractWorkflowBlueprint(nodes, edges, "Pipelines 2.0");
 	const exportedKinds = new Set(bp.nodes.map((n) => n.specialKind));
 	assert.ok(exportedKinds.has("stream-source"));
 	assert.ok(exportedKinds.has("diff-watcher"));

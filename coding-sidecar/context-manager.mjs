@@ -470,19 +470,22 @@ export async function gatherGitReanchor(rootDir, signal) {
  * the middle span into `<compacted_state>`, and attaches fresh `git status` +
  * `git diff --stat` re-anchor.
  */
-export async function autoCompactMessages({
-	messages,
-	rootDir,
-	llmConfig,
-	callSummaryLlm,
-	touchedFiles = [],
-	lastPromptTokens = 0,
-	contextWindow,
-	signal,
-	force = false,
-	keepTailTurns = 4,
-	onLog,
-}) {
+export async function autoCompactMessages(arg1, arg2 = {}) {
+	const opts = Array.isArray(arg1) ? { ...arg2, messages: arg1 } : (arg1 ?? {});
+	const {
+		messages = [],
+		rootDir,
+		llmConfig,
+		callSummaryLlm = opts.summarizeFn,
+		touchedFiles = [],
+		lastPromptTokens = 0,
+		contextWindow,
+		signal,
+		force = false,
+		keepTailTurns = 4,
+		onLog,
+	} = opts;
+	const beforeTokens = estimateTokens(messages, lastPromptTokens);
 	const pruned = pruneStructuralPayloads(messages);
 	const ctxWin =
 		contextWindow ?? (await probeContextWindow(llmConfig, { skipNetwork: true }));
@@ -611,18 +614,21 @@ export async function autoCompactMessages({
 	const gitAnchor = await gatherGitReanchor(rootDir, signal);
 	const handoffMessage = {
 		role: "user",
-		content: `${summaryText}\n\n${gitAnchor}`,
+		content: `${summaryText}\n\n<git_reanchor>\n${gitAnchor}\n</git_reanchor>`,
 	};
 
 	const nextMessages = [...head, handoffMessage, ...tail];
+	const afterTokens = estimateTokens(nextMessages);
 	onLog?.(
-		`AUTO-COMPACT: condensed ${middle.length} messages (${estimated} -> ${estimateTokens(nextMessages)} est tokens, window=${ctxWin})`,
+		`AUTO-COMPACT: condensed ${middle.length} messages (${estimated} -> ${afterTokens} est tokens, window=${ctxWin})`,
 	);
 
 	return {
 		compacted: true,
 		messages: nextMessages,
-		estimatedTokens: estimateTokens(nextMessages),
+		beforeTokens,
+		afterTokens,
+		estimatedTokens: afterTokens,
 		contextWindow: ctxWin,
 	};
 }

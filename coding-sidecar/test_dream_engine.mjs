@@ -484,7 +484,7 @@ test("Dreamer Repo Inventory, Roadmap Endpoints & Headless Canary Auto-Promotion
 						id: "tc_2",
 						type: "function",
 						function: {
-							name: "finish_mission",
+							name: "verify_and_finish",
 							arguments: JSON.stringify({ summary: "Updated aurora plugin" }),
 						},
 					},

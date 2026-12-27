@@ -501,7 +501,7 @@ test("Context Manager & Agent Loop: Tier A/B/C pruning, HTTP 400 overflow retry,
 		assert.equal(prunedWriteArgs.path, "big.txt");
 		assert.equal(prunedWriteArgs.compactedBytes, 5000);
 		assert.match(prunedWriteArgs.note, /compacted/i);
-		assert.match(pruned[3].content, /compacted/);
+		assert.match(pruned[3].content, /compacted/i);
 
 		// 2. Tier B & C: autoCompactMessages summarizes middle span & attaches git status re-anchor
 		writeFileSync(path.join(tmp, "tracked.txt"), "hello\n", "utf8");
@@ -526,9 +526,11 @@ test("Context Manager & Agent Loop: Tier A/B/C pruning, HTTP 400 overflow retry,
 		let callCount = 0;
 		const loopRes = await runCodingAgentLoop({
 			rootDir: tmp,
-			tier: "artifact",
-			title: "Overflow & Length Test",
-			specification: "Write out.html",
+			mission: {
+				tier: "artifact",
+				title: "Overflow & Length Test",
+				specification: "Write out.html",
+			},
 			llmConfig: { contextWindow: 8192 },
 			chatFn: async ({ messages }) => {
 				callCount++;
@@ -591,7 +593,7 @@ test("Context Manager & Agent Loop: Tier A/B/C pruning, HTTP 400 overflow retry,
 								id: "tc_done",
 								type: "function",
 								function: {
-									name: "finish_mission",
+									name: "verify_and_finish",
 									arguments: JSON.stringify({
 										summary: "Recovered from overflow and length truncation",
 										entrypoint: "out.html",
@@ -611,9 +613,11 @@ test("Context Manager & Agent Loop: Tier A/B/C pruning, HTTP 400 overflow retry,
 		let stallTurn = 0;
 		const stallRes = await runCodingAgentLoop({
 			rootDir: tmp,
-			tier: "artifact",
-			title: "Stall Mission",
-			specification: "Read missing file forever",
+			mission: {
+				tier: "artifact",
+				title: "Stall Mission",
+				specification: "Read missing file forever",
+			},
 			llmConfig: { contextWindow: 8192 },
 			chatFn: async () => {
 				stallTurn++;
@@ -637,7 +641,8 @@ test("Context Manager & Agent Loop: Tier A/B/C pruning, HTTP 400 overflow retry,
 			},
 		});
 		assert.equal(stallRes.ok, false);
-		assert.match(stallRes.error, /Stall detected/i);
+		assert.equal(stallRes.stalled, true);
+		assert.match(stallRes.error, /stall/i);
 		assert.ok(stallTurn < 15, `Should terminate early on stall, took ${stallTurn} turns`);
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });

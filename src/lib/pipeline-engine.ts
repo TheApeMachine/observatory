@@ -1,9 +1,11 @@
-import {
-	executeHttpSourceNode,
-	executeLlmTransformNode,
-	pollStreamSourceFn,
-	pollWorkspaceWatcherFn,
-} from "../server/runtime-bridge";
+type RuntimeBridgeModule = typeof import("../server/runtime-bridge");
+let _runtimeBridgePromise: Promise<RuntimeBridgeModule> | null = null;
+function getRuntimeBridge(): Promise<RuntimeBridgeModule> {
+	if (!_runtimeBridgePromise) {
+		_runtimeBridgePromise = import("../server/runtime-bridge");
+	}
+	return _runtimeBridgePromise;
+}
 import type {
 	ApiSchemaKind,
 	EdgePacketRecord,
@@ -504,6 +506,7 @@ export class GraphPipelineEngine {
 				if (!shouldFetch || this.inFlight.has(node.id)) return;
 				this.inFlight.add(node.id);
 				try {
+					const { executeHttpSourceNode } = await getRuntimeBridge();
 					const res = await executeHttpSourceNode({
 						data: {
 							url,
@@ -595,6 +598,7 @@ export class GraphPipelineEngine {
 				this.externalPollAt.set(node.id, Date.now());
 				try {
 					if (node.specialKind === "stream-source" && node.config.streamUrl) {
+						const { pollStreamSourceFn } = await getRuntimeBridge();
 						const res = await pollStreamSourceFn({
 							data: {
 								nodeId: node.id,
@@ -620,6 +624,7 @@ export class GraphPipelineEngine {
 							this.externalErrors.set(node.id, res.error);
 						}
 					} else if (node.specialKind === "file-watcher") {
+						const { pollWorkspaceWatcherFn } = await getRuntimeBridge();
 						const res = await pollWorkspaceWatcherFn({
 							data: { nodeId: node.id, watchPath: node.config.watchPath || "." },
 						});
@@ -1093,6 +1098,7 @@ export class GraphPipelineEngine {
 							regionLabel: r.regionLabel,
 						})),
 					);
+					const { executeLlmTransformNode } = await getRuntimeBridge();
 					const res = await executeLlmTransformNode({
 						data: {
 							...prov,
@@ -1682,7 +1688,9 @@ export class GraphPipelineEngine {
 		const recordsByReader: Record<string, WorldIntelItem[]> = {};
 		for (const node of nodes) {
 			if (node.isGhost || node.specialKind !== "intel-reader-display") continue;
-			recordsByReader[node.id] = collectSinkRecords(node.id);
+			const list = collectSinkRecords(node.id);
+			recordsByReader[node.id] = list;
+			recordsByNode[node.id] = list;
 		}
 
 		// 3b. Route into `audio-output` (Audio / Voice Sink) nodes strictly via wired edges
