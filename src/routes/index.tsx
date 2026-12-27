@@ -2938,9 +2938,10 @@ function ObservatoryHome() {
 						: "Rejected ghost blueprint.";
 				}
 				const gate = pendingApprovals()[0];
-				if (gate) {
-					if (approved) pipelineEngine.approveGate(gate.gateId, gate.itemId);
-					else pipelineEngine.rejectGate(gate.gateId, gate.itemId);
+				if (gate?.id.includes("::")) {
+					const [gateId, itemId] = gate.id.split("::");
+					if (approved) pipelineEngine.approveGate(gateId, itemId);
+					else pipelineEngine.rejectGate(gateId, itemId);
 					void runPipelinePass();
 					return approved
 						? "Approved pending approval gate item."
@@ -2956,7 +2957,10 @@ function ObservatoryHome() {
 					const res = await executeHttpSourceNode({
 						data: { url, method: "GET" },
 					});
-					const body = res.data as Record<string, unknown> | undefined;
+					const body =
+						res.ok && res.payloadJson
+							? (JSON.parse(res.payloadJson) as Record<string, unknown>)
+							: undefined;
 					const abstract = typeof body?.AbstractText === "string" ? body.AbstractText.trim() : "";
 					const topics = Array.isArray(body?.RelatedTopics)
 						? (body.RelatedTopics as Array<{ Text?: string }>)
