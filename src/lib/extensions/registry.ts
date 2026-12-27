@@ -14,17 +14,29 @@ interface MountedLayer {
 }
 
 export interface PluginRegistryOptions {
-	onError?: (pluginId: string, phase: "mount" | "tick" | "dispose", err: unknown) => void;
+	onError?: (
+		pluginId: string,
+		phase: "mount" | "tick" | "dispose",
+		err: unknown,
+	) => void;
 }
 
-// Vite eager discovery of standalone plugins under ./plugins/*.ts
-const pluginModules =
-	typeof import.meta.glob === "function"
-		? import.meta.glob<{ default?: ObservatoryPlugin; plugin?: ObservatoryPlugin }>(
-				"./plugins/*.ts",
-				{ eager: true },
-			)
-		: {};
+// Vite statically transforms `import.meta.glob(...)` into an eager module map at
+// dev/build time. Wrap in try/catch (not `typeof import.meta.glob === "function"`,
+// which Vite does NOT transform and evaluates to false at runtime!) so direct
+// Node test imports outside Vite still succeed cleanly.
+let pluginModules: Record<
+	string,
+	{ default?: ObservatoryPlugin; plugin?: ObservatoryPlugin }
+> = {};
+try {
+	pluginModules = import.meta.glob<{
+		default?: ObservatoryPlugin;
+		plugin?: ObservatoryPlugin;
+	}>("./plugins/*.ts", { eager: true });
+} catch {
+	pluginModules = {};
+}
 
 export function discoverPlugins(): ObservatoryPlugin[] {
 	const out: ObservatoryPlugin[] = [];
@@ -49,12 +61,19 @@ export function createExtensionRuntime(
 	const mounted: MountedLayer[] = [];
 	const disabledIds = new Set<string>();
 
-	const report = (id: string, phase: "mount" | "tick" | "dispose", err: unknown) => {
+	const report = (
+		id: string,
+		phase: "mount" | "tick" | "dispose",
+		err: unknown,
+	) => {
 		disabledIds.add(id);
 		if (opts?.onError) {
 			opts.onError(id, phase, err);
 		} else if (typeof console !== "undefined") {
-			console.warn(`[Observatory Plugin:${id}] ${phase} failed (disabled):`, err);
+			console.warn(
+				`[Observatory Plugin:${id}] ${phase} failed (disabled):`,
+				err,
+			);
 		}
 	};
 
@@ -95,7 +114,11 @@ export function createExtensionRuntime(
 			}
 			return okCount;
 		},
-		tickAll(time: number, dt: number, state: Record<string, unknown> = {}): void {
+		tickAll(
+			time: number,
+			dt: number,
+			state: Record<string, unknown> = {},
+		): void {
 			for (const layer of mounted) {
 				if (layer.disabled || !layer.handle.tick) continue;
 				try {

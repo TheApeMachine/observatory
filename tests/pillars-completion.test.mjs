@@ -26,7 +26,7 @@ test("Runtime Bridge: no unguarded fetch or broken os_deploy_coding_agent keys r
 	assert.ok(rb.includes("await resolveBearerKey("), "resolveBearerKey awaited at all call sites");
 	assert.ok(rb.includes("retrieveHybridMemories(memoryStore"), "os_recall uses hybrid semantic retriever");
 	assert.ok(rb.includes("inferMemoryTags("), "os_remember auto-populates tags");
-	assert.ok(rb.includes("checkTokenBudgetPolicy()"), "token budget checked before LLM turns");
+	assert.ok(rb.includes("checkTokenBudgetPolicy("), "token budget checked before LLM turns");
 	assert.ok(rb.includes("ext_vision_analyze"), "vision tool exposed");
 	assert.ok(rb.includes("os_convene_council"), "council tool exposed");
 });

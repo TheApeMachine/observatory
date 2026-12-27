@@ -358,7 +358,6 @@ export class GlassesController {
     return new MenuContainerProperty({
       menuItems: [
         new MenuItemProperty({ itemName: `View: ${next}`, itemID: 1 }),
-        new MenuItemProperty({ itemName: "Refresh data", itemID: 2 }),
         new MenuItemProperty({
           itemName: `Head track: ${this.core.headTrack ? "on" : "off"}`,
           itemID: 3,

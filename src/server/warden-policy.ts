@@ -17,6 +17,7 @@ export interface WardenPolicy {
 	allowedDomains: string[];
 	blockedDomains: string[];
 	sessionTokenBudget: number;
+	enforceBudgetOnLocal?: boolean;
 	requireWebhookApproval: boolean;
 	updatedAt: number;
 }
@@ -50,6 +51,7 @@ export const DEFAULT_WARDEN_POLICY: WardenPolicy = {
 	allowedDomains: [],
 	blockedDomains: ["169.254.169.254", "metadata.google.internal"],
 	sessionTokenBudget: 250_000,
+	enforceBudgetOnLocal: false,
 	requireWebhookApproval: false,
 	updatedAt: Date.now(),
 };
@@ -77,6 +79,7 @@ export function getWardenPolicy(): WardenPolicy {
 				typeof raw.sessionTokenBudget === "number" && raw.sessionTokenBudget > 0
 					? raw.sessionTokenBudget
 					: DEFAULT_WARDEN_POLICY.sessionTokenBudget,
+			enforceBudgetOnLocal: Boolean(raw.enforceBudgetOnLocal),
 			requireWebhookApproval: Boolean(raw.requireWebhookApproval),
 			updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : Date.now(),
 		};
@@ -93,6 +96,8 @@ export function saveWardenPolicy(patch: Partial<WardenPolicy>): WardenPolicy {
 		allowedDomains: patch.allowedDomains ?? cur.allowedDomains,
 		blockedDomains: patch.blockedDomains ?? cur.blockedDomains,
 		sessionTokenBudget: patch.sessionTokenBudget ?? cur.sessionTokenBudget,
+		enforceBudgetOnLocal:
+			patch.enforceBudgetOnLocal ?? cur.enforceBudgetOnLocal ?? false,
 		requireWebhookApproval:
 			patch.requireWebhookApproval ?? cur.requireWebhookApproval,
 		updatedAt: Date.now(),
@@ -128,7 +133,10 @@ export function resetSessionTokenUsage(): void {
 }
 
 export function isPrivateOrMetadataHost(hostname: string): boolean {
-	const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+	const h = hostname
+		.trim()
+		.toLowerCase()
+		.replace(/^\[|\]$/g, "");
 	if (!h) return true;
 	if (
 		h === "localhost" ||
@@ -174,7 +182,10 @@ export function isPrivateOrMetadataHost(hostname: string): boolean {
 }
 
 function isCloudMetadataHost(hostname: string): boolean {
-	const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+	const h = hostname
+		.trim()
+		.toLowerCase()
+		.replace(/^\[|\]$/g, "");
 	if (h === "169.254.169.254" || h === "metadata.google.internal") return true;
 	if (h.startsWith("::ffff:")) {
 		const rest = h.slice("::ffff:".length);
@@ -218,7 +229,10 @@ export function checkOutboundUrlPolicy(
 
 	// Always block cloud metadata regardless of allowPrivateIps
 	if (isCloudMetadataHost(host)) {
-		return { ok: false, reason: `Warden blocked cloud metadata host (${host})` };
+		return {
+			ok: false,
+			reason: `Warden blocked cloud metadata host (${host})`,
+		};
 	}
 
 	// Always block local Observatory sidecar/Vite/MCP control planes from outbound agent fetches/webhooks
@@ -258,7 +272,11 @@ export function checkOutboundUrlPolicy(
 	}
 
 	// SSRF protection on private / loopback IPs
-	if (isPrivateOrMetadataHost(host) && !policy.allowPrivateIps && opts?.kind !== "llm") {
+	if (
+		isPrivateOrMetadataHost(host) &&
+		!policy.allowPrivateIps &&
+		opts?.kind !== "llm"
+	) {
 		const explicitlyAllowed = policy.allowedPrivateHosts.some((h) =>
 			hostMatchesRule(host, h),
 		);
@@ -334,7 +352,11 @@ export async function checkOutboundUrlPolicyWithDns(
 			const explicitlyAllowed = policy.allowedPrivateHosts.some((h) =>
 				hostMatchesRule(host, h),
 			);
-			if (!policy.allowPrivateIps && opts?.kind !== "llm" && !explicitlyAllowed) {
+			if (
+				!policy.allowPrivateIps &&
+				opts?.kind !== "llm" &&
+				!explicitlyAllowed
+			) {
 				return {
 					ok: false,
 					reason: `Warden DNS-rebinding SSRF guard blocked "${host}" resolving to private/local IP "${embeddedIp}".`,
@@ -342,7 +364,12 @@ export async function checkOutboundUrlPolicyWithDns(
 			}
 		}
 	}
-	if (host === "localtest.me" || host.endsWith(".localtest.me") || host === "lvh.me" || host.endsWith(".lvh.me")) {
+	if (
+		host === "localtest.me" ||
+		host.endsWith(".localtest.me") ||
+		host === "lvh.me" ||
+		host.endsWith(".lvh.me")
+	) {
 		if (opts?.kind !== "llm" && isBlockedLocalServicePort(port)) {
 			return {
 				ok: false,
@@ -361,11 +388,16 @@ export async function checkOutboundUrlPolicyWithDns(
 	}
 
 	// If host is already an IP literal or known local host, sync check already handled it
-	if (isPrivateOrMetadataHost(host) || /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":")) {
+	if (
+		isPrivateOrMetadataHost(host) ||
+		/^\d{1,3}(\.\d{1,3}){3}$/.test(host) ||
+		host.includes(":")
+	) {
 		return syncRes;
 	}
 
-	const lookup = opts?.lookupFn ?? ((h: string, o: { all: true }) => dns.lookup(h, o));
+	const lookup =
+		opts?.lookupFn ?? ((h: string, o: { all: true }) => dns.lookup(h, o));
 	let records: Array<{ address: string; family?: number }> = [];
 	try {
 		records = await lookup(host, { all: true });
@@ -502,8 +534,30 @@ export async function fetchWithRedirectGuard(
 	}
 }
 
-export function checkTokenBudgetPolicy(policy?: WardenPolicy): PolicyCheckResult {
+export function isLocalLlmEndpoint(endpointUrl?: string): boolean {
+	if (!endpointUrl) return false;
+	try {
+		const u = new URL(endpointUrl);
+		const h = u.hostname
+			.trim()
+			.toLowerCase()
+			.replace(/^\[|\]$/g, "");
+		return (
+			h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "0.0.0.0"
+		);
+	} catch {
+		return false;
+	}
+}
+
+export function checkTokenBudgetPolicy(
+	policy?: WardenPolicy,
+	endpointUrl?: string,
+): PolicyCheckResult {
 	const p = policy ?? getWardenPolicy();
+	if (isLocalLlmEndpoint(endpointUrl) && !p.enforceBudgetOnLocal) {
+		return { ok: true };
+	}
 	if (sessionTokensUsed >= p.sessionTokenBudget) {
 		return {
 			ok: false,

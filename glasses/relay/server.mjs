@@ -61,6 +61,83 @@ const VOICE_KEEP_DUMPS = 20;
 const RELAY_DIR = dirname(fileURLToPath(import.meta.url));
 const DUMP_DIR =
   process.env.GLASSES_VOICE_DUMP_DIR ?? join(RELAY_DIR, "voice-dump");
+const DISK_STATE_PATH = join(RELAY_DIR, "..", "..", ".observatory", "state.json");
+
+function loadFallbackSnapshotFromDisk() {
+  try {
+    if (!existsSync(DISK_STATE_PATH)) return null;
+    const raw = JSON.parse(readFileSync(DISK_STATE_PATH, "utf8"));
+    const nodes = Array.isArray(raw?.nodes) ? raw.nodes : [];
+    const edges = Array.isArray(raw?.edges) ? raw.edges : [];
+    const tasks = Array.isArray(raw?.tasks) ? raw.tasks : [];
+    const incidents = Array.isArray(raw?.incidents) ? raw.incidents : [];
+    const intel = Array.isArray(raw?.intel) ? raw.intel : [];
+    if (nodes.length === 0) return null;
+    const statusMap = {
+      idle: "idle",
+      streaming: "busy",
+      thinking: "busy",
+      acting: "busy",
+      warning: "warn",
+      error: "crit",
+      offline: "off",
+    };
+    return {
+      nodes: nodes.map((n) => ({
+        id: n.id,
+        label: n.label ?? n.id,
+        tag: String(n.specialKind ?? n.componentId ?? "NODE").slice(0, 6).toUpperCase(),
+        category: n.category ?? "",
+        grid: Array.isArray(n.grid) ? n.grid : [0, 0],
+        status: statusMap[n.runtimeState?.status ?? "idle"] ?? "idle",
+        load: 0.25,
+        metrics: [
+          { label: "ST", value: String(n.runtimeState?.status ?? "idle").toUpperCase().slice(0, 10) },
+          { label: "EVT", value: String(n.runtimeState?.lastEvent ?? "").slice(0, 16) },
+        ],
+        protocols: [],
+        lastEvent: n.runtimeState?.lastEvent ?? "",
+      })),
+      edges: edges.map((e) => ({
+        id: e.id,
+        from: e.fromNode ?? "",
+        to: e.toNode ?? "",
+        protocol: e.protocol ?? "",
+        activity: 0.25,
+      })),
+      tasks: tasks.slice(0, 8).map((t) => ({
+        id: t.id,
+        title: t.title ?? t.id,
+        status: t.status === "running" ? "running" : t.status === "completed" ? "done" : "queued",
+        agent: t.assignedAgentLabel ?? "",
+      })),
+      incidents: incidents
+        .filter((i) => i.status !== "resolved")
+        .slice(0, 4)
+        .map((i) => ({
+          id: i.id,
+          severity: i.severity === "error" ? "crit" : "warn",
+          title: i.title ?? i.message ?? "Incident",
+          node: i.nodeLabel ?? "",
+        })),
+      headlines: intel.slice(0, 6).map((h, idx) => ({
+        id: h.id ?? `hl-${idx}`,
+        title: h.title ?? "",
+        source: h.source ?? "",
+        category: h.category ?? "",
+      })),
+      runtime: {
+        running: Boolean(raw?.runtimeRunning ?? true),
+        governance: String(raw?.governanceMode ?? "autonomous"),
+        tokensPerSec: 0,
+        maxLatencyMs: 0,
+      },
+      pushedAt: Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
 
 /** Last pushed snapshot (null until the first push). */
 let snapshot = null;
@@ -533,6 +610,9 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && url === "/api/glasses/state") {
+    if (!snapshot) {
+      snapshot = loadFallbackSnapshotFromDisk();
+    }
     if (!snapshot) {
       send(res, 503, { error: "no snapshot yet — start the Observatory app" });
       return;

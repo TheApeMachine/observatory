@@ -17,14 +17,14 @@ export class DataSource {
   private listeners = new Set<WorkspaceListener>();
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private demoTimer: ReturnType<typeof setInterval> | null = null;
-  private relayUrl = "";
+  private relayUrl = "http://192.168.0.93:3010";
   private lastGood: GlassesWorkspace | null = null;
   private started = false;
   private startedAt = 0;
 
   status: RelayStatus = {
-    mode: "demo",
-    url: "",
+    mode: "relay",
+    url: "http://192.168.0.93:3010",
     state: "idle",
     lastSyncAt: 0,
     lastError: "",

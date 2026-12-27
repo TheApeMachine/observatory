@@ -5,10 +5,15 @@
   "interval": { "seconds": 300 },
   "data": {
     "interval": 300,
-    "endpoint": "http://localhost:3010/api/glasses/widget",
+    "endpoint": "https://192.168.0.93:3010/api/glasses/widget",
     "request": {
       "method": "GET",
-      "url": "http://localhost:3010/api/glasses/widget"
+      "url": "https://192.168.0.93:3010/api/glasses/widget"
+    },
+    "responseMap": {
+      "title": "$.title",
+      "summary": "$.summary",
+      "detail": "$.detail"
     }
   },
   "responseMap": {

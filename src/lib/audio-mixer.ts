@@ -146,6 +146,8 @@ export class ObservatoryAudioMixer {
 	private activeAlertSource: AudioBufferSourceNode | null = null;
 	private activeAlertAudio: HTMLAudioElement | null = null;
 	private alertQueueCount = 0;
+	private alertChain: Promise<void> = Promise.resolve();
+	private recentAlertSpoken = new Map<string, number>();
 	private ducked = false;
 	private micLevel = 0;
 	private onDuckChange?: (ducked: boolean) => void;
@@ -326,7 +328,9 @@ export class ObservatoryAudioMixer {
 		this.ensureGraph();
 		const copy = pcmBuffer.slice(0);
 		if (this.playbackNode) {
-			this.playbackNode.port.postMessage({ type: "pcm", samples: copy }, [copy]);
+			this.playbackNode.port.postMessage({ type: "pcm", samples: copy }, [
+				copy,
+			]);
 			return;
 		}
 		this.earlyPcmQueue.push(copy);
@@ -416,73 +420,101 @@ export class ObservatoryAudioMixer {
 		onStart?: () => void;
 		onEnd?: () => void;
 	}): Promise<boolean> {
-		const ctx = this.ensureGraph();
 		const spoken = toSpokenText(opts.text, 520);
 		if (!spoken && !opts.neuralAudioDataUrl) return false;
 
-		this.alertQueueCount++;
-		this.setDuckState(true);
-		opts.onStart?.();
-
-		let playedNeural = false;
-		const finish = () => {
-			this.alertQueueCount = Math.max(0, this.alertQueueCount - 1);
-			if (this.alertQueueCount === 0) {
-				this.setDuckState(false);
+		// Deduplicate identical alerts fired within 10s so two voices never echo the same event
+		if (spoken && !opts.neuralAudioDataUrl) {
+			const normKey = spoken
+				.toLowerCase()
+				.replace(/[^a-z0-9]+/g, " ")
+				.trim();
+			const now = Date.now();
+			const lastAt = this.recentAlertSpoken.get(normKey) ?? 0;
+			if (now - lastAt < 10_000) {
+				return false;
 			}
-			opts.onEnd?.();
+			this.recentAlertSpoken.set(normKey, now);
+			if (this.recentAlertSpoken.size > 40) {
+				for (const [k, ts] of this.recentAlertSpoken) {
+					if (now - ts > 30_000) this.recentAlertSpoken.delete(k);
+				}
+			}
+		}
+
+		// Serialize alert playback through a single queue so two voices can never talk over each other
+		let result = false;
+		const run = async () => {
+			const ctx = this.ensureGraph();
+			this.alertQueueCount++;
+			this.setDuckState(true);
+			opts.onStart?.();
+
+			let playedNeural = false;
+			const finish = () => {
+				this.alertQueueCount = Math.max(0, this.alertQueueCount - 1);
+				if (this.alertQueueCount === 0) {
+					this.setDuckState(false);
+				}
+				opts.onEnd?.();
+			};
+
+			// 1. Explicit neural audio data URL
+			if (opts.neuralAudioDataUrl && ctx && this.alertGain) {
+				try {
+					const res = await fetch(opts.neuralAudioDataUrl);
+					const arr = await res.arrayBuffer();
+					await this.decodeAndPlayOnAlertBus(ctx, arr, opts.rate ?? 1.0);
+					playedNeural = true;
+				} catch {
+					// Fall through to local Pocket TTS sidecar
+				}
+			}
+
+			// 2. Local Kyutai Pocket TTS sidecar POST /tts
+			if (!playedNeural && spoken && ctx && this.alertGain) {
+				const ttsUrl = (opts.ttsUrl ?? DEFAULT_LOCAL_TTS_URL).trim();
+				const voice = resolvePocketVoice(opts.role, opts.voice);
+				const ctrl = new AbortController();
+				const timer = window.setTimeout(() => ctrl.abort(), 25_000);
+				try {
+					const res = await fetch(ttsUrl, {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						signal: ctrl.signal,
+						body: JSON.stringify({
+							text: spoken,
+							voice,
+							role: opts.role,
+							speed: opts.rate ?? 1.04,
+						}),
+					});
+					if (res.ok) {
+						const wavBytes = await res.arrayBuffer();
+						await this.decodeAndPlayOnAlertBus(ctx, wavBytes, 1.0);
+						playedNeural = true;
+					}
+				} catch {
+					// Sidecar temporarily unavailable — play chime only, NEVER macOS speechSynthesis
+				} finally {
+					window.clearTimeout(timer);
+				}
+			}
+
+			// 3. Minimal chime fallback when local neural TTS is offline (NO OS TTS)
+			if (!playedNeural) {
+				this.playSoftAlertChime();
+				await new Promise<void>((r) => window.setTimeout(r, 260));
+			}
+
+			finish();
+			result = playedNeural;
 		};
 
-		// 1. Explicit neural audio data URL
-		if (opts.neuralAudioDataUrl && ctx && this.alertGain) {
-			try {
-				const res = await fetch(opts.neuralAudioDataUrl);
-				const arr = await res.arrayBuffer();
-				await this.decodeAndPlayOnAlertBus(ctx, arr, opts.rate ?? 1.0);
-				playedNeural = true;
-			} catch {
-				// Fall through to local Kokoro sidecar
-			}
-		}
-
-		// 2. Local Kyutai Pocket TTS sidecar POST /tts
-		if (!playedNeural && spoken && ctx && this.alertGain) {
-			const ttsUrl = (opts.ttsUrl ?? DEFAULT_LOCAL_TTS_URL).trim();
-			const voice = resolvePocketVoice(opts.role, opts.voice);
-			const ctrl = new AbortController();
-			const timer = window.setTimeout(() => ctrl.abort(), 25_000);
-			try {
-				const res = await fetch(ttsUrl, {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					signal: ctrl.signal,
-					body: JSON.stringify({
-						text: spoken,
-						voice,
-						role: opts.role,
-						speed: opts.rate ?? 1.04,
-					}),
-				});
-				if (res.ok) {
-					const wavBytes = await res.arrayBuffer();
-					await this.decodeAndPlayOnAlertBus(ctx, wavBytes, 1.0);
-					playedNeural = true;
-				}
-			} catch {
-				// Sidecar temporarily unavailable — play chime only, NEVER macOS speechSynthesis
-			} finally {
-				window.clearTimeout(timer);
-			}
-		}
-
-		// 3. Minimal chime fallback when local neural TTS is offline (NO OS TTS)
-		if (!playedNeural) {
-			this.playSoftAlertChime();
-			await new Promise<void>((r) => window.setTimeout(r, 260));
-		}
-
-		finish();
-		return playedNeural;
+		const next = this.alertChain.then(run, run);
+		this.alertChain = next.catch(() => {});
+		await next;
+		return result;
 	}
 
 	private playSoftAlertChime(): void {

@@ -33,9 +33,8 @@ const SCALE = 2;
 
 const canvas = createCanvas(SIZE, SIZE);
 const ctx = canvas.getContext("2d");
-ctx.fillStyle = "#000000";
-ctx.fillRect(0, 0, SIZE, SIZE);
-ctx.fillStyle = "#ffffff";
+ctx.clearRect(0, 0, SIZE, SIZE);
+ctx.fillStyle = "#F4F4F4";
 
 for (let row = 0; row < DESIGN.length; row++) {
   const line = DESIGN[row];

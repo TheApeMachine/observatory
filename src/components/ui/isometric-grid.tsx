@@ -213,6 +213,11 @@ interface IsometricGridProps {
 	// Pillars 1-9 lean plugin state & interaction hooks
 	onInspectWire?: (edgeId: string) => void;
 	onSelectMemoryStar?: (memoryId: string) => void;
+	selectedMemoryId?: string | null;
+	onMemoryScreenAction?: (
+		action: "send" | "next" | "delete" | "close",
+		memoryId: string,
+	) => void;
 	onOpenAppPortal?: (nodeId: string) => void;
 	onOpenModule?: (nodeId: string) => void;
 	onDropPayload?: (payload: {
@@ -401,6 +406,9 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		"overview" | "focus" | "top" | "low" | "sky"
 	>("overview");
 	const [memoryTags, setMemoryTags] = createSignal<ProjectedMemoryTag[]>([]);
+	const [hoveredMemoryStarId, setHoveredMemoryStarId] = createSignal<
+		string | null
+	>(null);
 	const [labels, setLabels] = createSignal<ProjectedLabel[]>([]);
 	const [hoveredConduit, setHoveredConduit] =
 		createSignal<ProjectedConduitMid | null>(null);
@@ -797,15 +805,15 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		}> = [];
 		let lastMemoryTagsSig = "";
 
-		// Exponential depth fog + subtle breathing gradient skydome
-		scene.fog = new THREE.FogExp2(0x0a0f1c, 0.011);
+		// Exponential depth fog + rich nocturnal obsidian-indigo skydome for strong figure-ground contrast
+		scene.fog = new THREE.FogExp2(0x040812, 0.0085);
 		const skyGeo = new THREE.SphereGeometry(95, 32, 20);
 		const skyMat = new THREE.ShaderMaterial({
 			side: THREE.BackSide,
 			depthWrite: false,
 			uniforms: {
-				uHorizonColor: { value: new THREE.Color(0x111b30) },
-				uZenithColor: { value: new THREE.Color(0x050811) },
+				uHorizonColor: { value: new THREE.Color(0x0c1c33) },
+				uZenithColor: { value: new THREE.Color(0x04070f) },
 			},
 			vertexShader: `
 				varying vec3 vWorldPos;
@@ -943,7 +951,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			clipBias: 0.004,
 			textureWidth: 512,
 			textureHeight: 512,
-			color: 0x3b4d70,
+			color: 0x222d42,
 		});
 		tableReflector.rotation.x = -Math.PI / 2;
 		tableReflector.position.y = -0.014;
@@ -991,6 +999,131 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		pedestalMesh.position.y = -0.52;
 		pedestalMesh.receiveShadow = true;
 		world.add(pedestalMesh);
+
+		// Multi-tiered machined aerospace chamfer skirt + recessed OS-health perimeter light trough
+		const troughGeo = new THREE.EdgesGeometry(
+			new THREE.BoxGeometry(PLATE_SPAN + 0.34, 0.04, PLATE_SPAN + 0.34),
+		);
+		const troughMat = new THREE.LineBasicMaterial({
+			color: 0x38bdf8,
+			transparent: true,
+			opacity: 0.52,
+			blending: THREE.AdditiveBlending,
+			depthWrite: false,
+		});
+		const perimeterTroughLine = new THREE.LineSegments(troughGeo, troughMat);
+		perimeterTroughLine.position.y = -0.26;
+		world.add(perimeterTroughLine);
+
+		// Precision etched coordinate ruler ticks (-2..+2) glowing faintly along the rim
+		const rulerPts: number[] = [];
+		const rEdge = PLATE_SPAN * 0.5 + 0.08;
+		for (let i = -GRID_HALF; i <= GRID_HALF; i++) {
+			const pos = i * GRID_STEP;
+			const tickLen = i === 0 ? 0.42 : 0.24;
+			// North & South rim ticks
+			rulerPts.push(pos, 0.012, -rEdge, pos, 0.012, -rEdge - tickLen);
+			rulerPts.push(pos, 0.012, rEdge, pos, 0.012, rEdge + tickLen);
+			// East & West rim ticks
+			rulerPts.push(-rEdge, 0.012, pos, -rEdge - tickLen, 0.012, pos);
+			rulerPts.push(rEdge, 0.012, pos, rEdge + tickLen, 0.012, pos);
+		}
+		const rulerGeo = new THREE.BufferGeometry();
+		rulerGeo.setAttribute(
+			"position",
+			new THREE.Float32BufferAttribute(rulerPts, 3),
+		);
+		const rulerMat = new THREE.LineBasicMaterial({
+			color: 0x7dd3fc,
+			transparent: true,
+			opacity: 0.34,
+			blending: THREE.AdditiveBlending,
+			depthWrite: false,
+		});
+		const rulerTicks = new THREE.LineSegments(rulerGeo, rulerMat);
+		world.add(rulerTicks);
+
+		// Recessed circular Master Core Emitter Well embedded in slate beneath Master Core (0, 0.018, -3.5)
+		const emitterWellGroup = new THREE.Group();
+		emitterWellGroup.position.set(0, 0.018, -3.5);
+		const wellHousingGeo = new THREE.RingGeometry(0.92, 1.38, 64);
+		const wellHousingMat = new THREE.MeshStandardMaterial({
+			color: 0x0b111c,
+			roughness: 0.32,
+			metalness: 0.85,
+			side: THREE.DoubleSide,
+		});
+		const wellHousing = new THREE.Mesh(wellHousingGeo, wellHousingMat);
+		wellHousing.rotation.x = -Math.PI / 2;
+		emitterWellGroup.add(wellHousing);
+
+		const irisOuterGeo = new THREE.RingGeometry(
+			1.18,
+			1.24,
+			48,
+			1,
+			0,
+			Math.PI * 1.65,
+		);
+		const irisOuterMat = new THREE.MeshBasicMaterial({
+			color: 0x38bdf8,
+			transparent: true,
+			opacity: 0.65,
+			blending: THREE.AdditiveBlending,
+			side: THREE.DoubleSide,
+			depthWrite: false,
+		});
+		const emitterWellOuter = new THREE.Mesh(irisOuterGeo, irisOuterMat);
+		emitterWellOuter.rotation.x = -Math.PI / 2;
+		emitterWellOuter.position.y = 0.006;
+		emitterWellGroup.add(emitterWellOuter);
+
+		const irisInnerGeo = new THREE.RingGeometry(
+			0.76,
+			0.82,
+			36,
+			1,
+			0,
+			Math.PI * 1.4,
+		);
+		const irisInnerMat = new THREE.MeshBasicMaterial({
+			color: 0xa78bfa,
+			transparent: true,
+			opacity: 0.58,
+			blending: THREE.AdditiveBlending,
+			side: THREE.DoubleSide,
+			depthWrite: false,
+		});
+		const emitterWellInner = new THREE.Mesh(irisInnerGeo, irisInnerMat);
+		emitterWellInner.rotation.x = -Math.PI / 2;
+		emitterWellInner.position.y = 0.008;
+		emitterWellGroup.add(emitterWellInner);
+		world.add(emitterWellGroup);
+
+		// Blueprint / Holodeck Laser Scan-Grid Overlay (activates during Ghost / TimeMachine / Holodeck)
+		const bpGridPts: number[] = [];
+		const bpHalf = PLATE_SPAN * 0.5;
+		const bpStep = PLATE_SPAN / 16;
+		for (let i = 0; i <= 16; i++) {
+			const c = -bpHalf + i * bpStep;
+			bpGridPts.push(c, 0.024, -bpHalf, c, 0.024, bpHalf);
+			bpGridPts.push(-bpHalf, 0.024, c, bpHalf, 0.024, c);
+		}
+		const bpGridGeo = new THREE.BufferGeometry();
+		bpGridGeo.setAttribute(
+			"position",
+			new THREE.Float32BufferAttribute(bpGridPts, 3),
+		);
+		const bpGridMat = new THREE.LineBasicMaterial({
+			color: 0x38bdf8,
+			transparent: true,
+			opacity: 0,
+			blending: THREE.AdditiveBlending,
+			depthWrite: false,
+		});
+		const blueprintScanGrid = new THREE.LineSegments(bpGridGeo, bpGridMat);
+		blueprintScanGrid.visible = false;
+		world.add(blueprintScanGrid);
 
 		let rimGeo = new THREE.EdgesGeometry(
 			new THREE.BoxGeometry(PLATE_SPAN + 0.06, 0.29, PLATE_SPAN + 0.06),
@@ -1138,22 +1271,23 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		renderPass.clearAlpha = 0;
 		const bloomPass = new UnrealBloomPass(
 			new THREE.Vector2(1, 1),
-			0.34, // strength
-			0.54, // radius
-			0.46, // threshold
+			0.3, // surgical selective strength
+			0.42, // tighter radius so beveled edges stay crisp
+			0.58, // higher threshold so only HDR strips, cores, and stars bloom
 		);
 		const cinemaPass = new ShaderPass({
 			uniforms: {
 				tDiffuse: { value: null },
 				uTime: { value: 0 },
-				uGrain: { value: 0.015 },
-				uVignette: { value: 0.26 },
+				uGrain: { value: 0.014 },
+				uVignette: { value: 0.28 },
 				uChroma: { value: 0.0 },
 				uLetterbox: { value: 0.0 },
 				uFocusRack: { value: 0.0 },
-				uShadowTint: { value: new THREE.Color(0x0b1628) },
+				uDofAmount: { value: 0.0 },
+				uShadowTint: { value: new THREE.Color(0x060d1c) },
 				uHighlightTint: { value: new THREE.Color(0xffffff) },
-				uGradeMix: { value: 0.14 },
+				uGradeMix: { value: 0.16 },
 			},
 			vertexShader: `
 				varying vec2 vUv;
@@ -1170,6 +1304,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				uniform float uChroma;
 				uniform float uLetterbox;
 				uniform float uFocusRack;
+				uniform float uDofAmount;
 				uniform vec3 uShadowTint;
 				uniform vec3 uHighlightTint;
 				uniform float uGradeMix;
@@ -1189,6 +1324,23 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					vec4 base = texture2D(tDiffuse, vUv);
 					float b = texture2D(tDiffuse, vUv - ca).b;
 					vec3 col = vec3(r, base.g, b);
+
+					// Subtle macro optical bokeh around outer frame during close-up hero shots
+					float bokehMask = smoothstep(0.24, 0.68, dist) * uDofAmount;
+					if (bokehMask > 0.005) {
+						float rad = bokehMask * 0.0055;
+						vec3 acc = col;
+						acc += texture2D(tDiffuse, vUv + vec2(rad, 0.0)).rgb;
+						acc += texture2D(tDiffuse, vUv + vec2(-rad, 0.0)).rgb;
+						acc += texture2D(tDiffuse, vUv + vec2(0.0, rad)).rgb;
+						acc += texture2D(tDiffuse, vUv + vec2(0.0, -rad)).rgb;
+						acc += texture2D(tDiffuse, vUv + vec2(rad * 0.707, rad * 0.707)).rgb;
+						acc += texture2D(tDiffuse, vUv + vec2(-rad * 0.707, rad * 0.707)).rgb;
+						acc += texture2D(tDiffuse, vUv + vec2(rad * 0.707, -rad * 0.707)).rgb;
+						acc += texture2D(tDiffuse, vUv + vec2(-rad * 0.707, -rad * 0.707)).rgb;
+						col = mix(col, acc / 9.0, clamp(bokehMask, 0.0, 0.75));
+					}
+
 					float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
 					vec3 graded = mix(col + uShadowTint * (1.0 - luma) * 0.24, col * uHighlightTint, smoothstep(0.35, 1.0, luma));
 					col = mix(col, graded, uGradeMix);
@@ -1200,6 +1352,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				}
 			`,
 		});
+		let ewmaFrameMs = 16.6;
+		let perfDegraded = false;
 		let chromaPulse = 0;
 		let focusRackPulse = 0;
 		const outputPass = new OutputPass();
@@ -3442,12 +3596,52 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				const hitReader = hitPort
 					? null
 					: pickReaderActionAt(e.clientX, e.clientY);
+
+				let hitMemScreen = false;
+				let hitMemStarId: string | null = null;
+				if (!hitPort && !hitReader && canvasEl) {
+					const rect = canvasEl.getBoundingClientRect();
+					pointer.set(
+						((e.clientX - rect.left) / rect.width) * 2 - 1,
+						-((e.clientY - rect.top) / rect.height) * 2 + 1,
+					);
+					raycaster.setFromCamera(pointer, camera);
+
+					const scrGroup = world.getObjectByName("ext-memory-sky-screen");
+					if (scrGroup?.visible) {
+						const scrHits = raycaster.intersectObjects(scrGroup.children, true);
+						const sh = scrHits.find((h) =>
+							Boolean(h.object.userData?.isMemoryScreen),
+						);
+						if (sh) hitMemScreen = true;
+					}
+
+					if (!hitMemScreen) {
+						const skyGroup = world.getObjectByName("ext-memory-sky");
+						if (skyGroup?.visible) {
+							const sHits = raycaster.intersectObjects(skyGroup.children, true);
+							const sHit = sHits.find((h) =>
+								Boolean(h.object.userData?.memoryStarId),
+							);
+							if (sHit) {
+								hitMemStarId = String(sHit.object.userData.memoryStarId);
+							}
+						}
+					}
+				}
+				setHoveredMemoryStarId(hitMemStarId);
+
 				if (canvasEl) {
-					canvasEl.style.cursor = hitPort || hitReader ? "pointer" : "";
+					canvasEl.style.cursor =
+						hitPort || hitReader || hitMemScreen || hitMemStarId
+							? "pointer"
+							: "";
 				}
 
 				const cid =
-					hitPort || hitReader ? null : pickConduitAt(e.clientX, e.clientY);
+					hitPort || hitReader || hitMemScreen || hitMemStarId
+						? null
+						: pickConduitAt(e.clientX, e.clientY);
 				if (cid !== hoveredConduitId) {
 					hoveredConduitId = cid;
 					syncHighlights();
@@ -3526,6 +3720,63 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 							String(artHit.object.userData.artifactId),
 							String(artHit.object.userData.artifactTitle ?? "Forge Artifact"),
 						);
+						return;
+					}
+				}
+			}
+
+			// Direct click on 3D Diegetic Holographic Memory Screen buttons
+			if (props.onMemoryScreenAction && canvasEl) {
+				const scrGroup = world.getObjectByName("ext-memory-sky-screen");
+				if (scrGroup?.visible) {
+					const rect = canvasEl.getBoundingClientRect();
+					pointer.set(
+						((e.clientX - rect.left) / rect.width) * 2 - 1,
+						-((e.clientY - rect.top) / rect.height) * 2 + 1,
+					);
+					raycaster.setFromCamera(pointer, camera);
+					const scrHits = raycaster.intersectObjects(scrGroup.children, true);
+					const sh = scrHits.find((h) =>
+						Boolean(h.object.userData?.isMemoryScreen),
+					);
+					if (sh?.uv) {
+						const mid = String(sh.object.userData.memoryScreenId ?? "");
+						const u = sh.uv.x;
+						const v = sh.uv.y;
+						if (v >= 0.86 && u >= 0.89) {
+							props.onMemoryScreenAction("close", mid);
+						} else if (v <= 0.18) {
+							if (u >= 0.04 && u <= 0.38) {
+								props.onMemoryScreenAction("send", mid);
+							} else if (u >= 0.4 && u <= 0.66) {
+								props.onMemoryScreenAction("next", mid);
+							} else if (u >= 0.68 && u <= 0.84) {
+								props.onMemoryScreenAction("delete", mid);
+							} else if (u >= 0.86) {
+								props.onMemoryScreenAction("close", mid);
+							}
+						}
+						return;
+					}
+				}
+			}
+
+			// Direct click on Memory Sky constellation stars -> inspect & fire starlight recall beam
+			if (props.onSelectMemoryStar && canvasEl) {
+				const skyGroup = world.getObjectByName("ext-memory-sky");
+				if (skyGroup?.visible) {
+					const rect = canvasEl.getBoundingClientRect();
+					pointer.set(
+						((e.clientX - rect.left) / rect.width) * 2 - 1,
+						-((e.clientY - rect.top) / rect.height) * 2 + 1,
+					);
+					raycaster.setFromCamera(pointer, camera);
+					const sHits = raycaster.intersectObjects(skyGroup.children, true);
+					const sHit = sHits.find((h) =>
+						Boolean(h.object.userData?.memoryStarId),
+					);
+					if (sHit) {
+						props.onSelectMemoryStar(String(sHit.object.userData.memoryStarId));
 						return;
 					}
 				}
@@ -4683,7 +4934,9 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 							!r.isGhost &&
 							(r.specialKind === "world-globe" ||
 								r.specialKind === "data-store" ||
-								r.specialKind === "local-llm-provider"),
+								r.specialKind === "local-llm-provider" ||
+								r.specialKind === "http-source" ||
+								r.specialKind === "data-transform"),
 					)
 					.map((r) => ({
 						id: r.node.id,
@@ -4692,11 +4945,55 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						y: r.holder.position.y,
 						z: r.holder.position.z,
 						entityCount: r.node.runtimeState.metrics?.entityCount ?? 0,
+						status: r.node.runtimeState.status,
 						active:
 							r.node.runtimeState.status === "streaming" ||
 							r.node.runtimeState.status === "thinking" ||
 							r.node.runtimeState.status === "tool_calling",
 					}));
+
+				// Adaptive 60fps watchdog + macro DOF bokeh + aerospace pedestal emitter well & blueprint scan
+				const frameMs = Math.min(80, Math.max(4, dt * 1000));
+				ewmaFrameMs = ewmaFrameMs * 0.95 + frameMs * 0.05;
+				if (ewmaFrameMs > 22.5) perfDegraded = true;
+				else if (ewmaFrameMs < 17.5) perfDegraded = false;
+				tableReflector.visible =
+					!perfDegraded && (props.visualDensity ?? "balanced") !== "minimal";
+
+				const camToTarget = camera.position.distanceTo(controls.target);
+				const wantDof =
+					(props.visualDensity ?? "balanced") !== "minimal" &&
+					!perfDegraded &&
+					camToTarget < 14.0
+						? Math.min(0.65, (14.0 - camToTarget) / 9.5)
+						: 0;
+				cinemaPass.uniforms.uDofAmount.value +=
+					(wantDof - cinemaPass.uniforms.uDofAmount.value) * 0.08;
+
+				// Recessed Master Core Emitter Well counter-rotating iris rings
+				emitterWellOuter.rotation.z = t * 0.35;
+				emitterWellInner.rotation.z = -t * 0.58;
+
+				// Perimeter light trough hue reflects overall OS health (cyan -> amber gate -> crimson alert)
+				const hasPendingGate = (props.approvalGates?.length ?? 0) > 0;
+				const troughTargetCol = props.errorAlertActive
+					? 0xef4444
+					: hasPendingGate
+						? 0xf59e0b
+						: 0x38bdf8;
+				troughMat.color.lerp(new THREE.Color(troughTargetCol), 0.08);
+				troughMat.opacity = 0.44 + Math.sin(t * 2.2) * 0.1;
+
+				// Laser-grid Blueprint / Holodeck lighting shift
+				const simActive =
+					Boolean(props.ghostProposal) ||
+					Boolean(props.timeMachineDiff) ||
+					Boolean(props.holodeck?.active);
+				blueprintScanGrid.visible = simActive;
+				if (simActive) {
+					bpGridMat.opacity = 0.24 + Math.sin(t * 3.0) * 0.06;
+					bpGridMat.color.setHex(props.holodeck?.active ? 0xa78bfa : 0x38bdf8);
+				}
 
 				// Live camera-projected stereo panning for speaking Kokoro sub-agent voices
 				if (props.speakingNodeId && props.onSpeakingNodePan) {
@@ -4868,6 +5165,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					pinArcEvent: lastPinArcEvent ?? undefined,
 					memories: props.memories ?? [],
 					memoryRecall: props.memoryRecall ?? undefined,
+					hoveredMemoryStarId: hoveredMemoryStarId(),
+					selectedMemoryId: props.selectedMemoryId ?? null,
 					ideaShards: props.ideaShards ?? [],
 					threads: props.threads ?? [],
 					holodeck: props.holodeck ?? undefined,
@@ -4942,10 +5241,9 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 						obj.visible = showMinimalHide || skyView;
 					} else if (obj.name === "ext-floor-sectors") {
 						obj.visible = showMinimalHide;
-					} else if (
-						obj.name === "ext-hero-microworlds" ||
-						obj.name === "ext-artifact-monoliths"
-					) {
+					} else if (obj.name === "ext-hero-microworlds") {
+						obj.visible = showMinimalHide;
+					} else if (obj.name === "ext-artifact-monoliths") {
 						obj.visible = density === "cinema";
 					}
 				}
@@ -5040,7 +5338,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					}
 					for (const rig of rigs.values()) {
 						if (rig.isGhost) continue;
-						const inFocus = !hasSpotlight || cachedSpotlightSet.has(rig.node.id);
+						const inFocus =
+							!hasSpotlight || cachedSpotlightSet.has(rig.node.id);
 						if (rig.holoScreen) {
 							rig.holoScreen.group.traverse((o) => {
 								if (

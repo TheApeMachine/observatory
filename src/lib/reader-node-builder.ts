@@ -262,12 +262,22 @@ function renderHoloScreen(
 		y += 54;
 	}
 
-	// Summary body
+	// Summary body (strip any raw RSS HTML tags & entities so 3D screens stay crisp)
 	ctx.fillStyle = "#CBD5E1";
 	ctx.font = "400 28px system-ui, -apple-system, sans-serif";
+	const cleanSummary = (
+		item.summary || "Live briefing streamed over Observatory 3D cable."
+	)
+		.replace(/<[^>]*>/g, " ")
+		.replace(/&nbsp;/gi, " ")
+		.replace(/&amp;/gi, "&")
+		.replace(/&quot;/gi, '"')
+		.replace(/&#39;|&apos;/gi, "'")
+		.replace(/\s+/g, " ")
+		.trim();
 	const bodyLines = wrapCanvasText(
 		ctx,
-		item.summary || "Live briefing streamed over Observatory 3D cable.",
+		cleanSummary || "Live briefing streamed over Observatory 3D cable.",
 		W - 92,
 		3,
 	);
@@ -321,9 +331,7 @@ function renderHoloScreen(
 	ctx.stroke();
 	const nextItem = items[(safeIdx + 1) % items.length];
 	const nextLabel =
-		items.length > 1
-			? `NEXT ▸ ${nextItem.title}`
-			: `LIVE · ${item.source}`;
+		items.length > 1 ? `NEXT ▸ ${nextItem.title}` : `LIVE · ${item.source}`;
 	ctx.fillStyle = "#7DD3FC";
 	ctx.font = "700 21px ui-monospace, SFMono-Regular, Menlo, monospace";
 	ctx.fillText(nextLabel.slice(0, 38), 198, barY + 34);
@@ -341,7 +349,9 @@ function renderHoloScreen(
 
 	// GLOBE PIN button
 	const hasGeo = item.lat !== undefined && item.lng !== undefined;
-	ctx.fillStyle = hasGeo ? "rgba(13, 148, 136, 0.34)" : "rgba(15, 23, 42, 0.65)";
+	ctx.fillStyle = hasGeo
+		? "rgba(13, 148, 136, 0.34)"
+		: "rgba(15, 23, 42, 0.65)";
 	drawRoundedRect(ctx, 886, barY, 106, barH, 12);
 	ctx.fill();
 	ctx.strokeStyle = hasGeo ? "#2DD4BF" : "rgba(100, 116, 139, 0.35)";

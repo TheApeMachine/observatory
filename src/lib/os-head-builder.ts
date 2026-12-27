@@ -65,7 +65,7 @@ export interface MasterOsHeadHandle {
 
 const HEAD_MODEL_URL = "/models/facecap.glb";
 const SURFACE_SAMPLES = 26000;
-const DESIRED_HEAD_HEIGHT = 4.6;
+const DESIRED_HEAD_HEIGHT = 5.45;
 
 /** Deterministic PRNG for reproducible cinematic particle distribution */
 function mulberry32(seed: number): () => number {
@@ -95,7 +95,9 @@ function sampleGeometryBarycentric(
 ): BarycentricSample[] {
 	const pos = geo.getAttribute("position") as THREE.BufferAttribute;
 	const index = geo.getIndex();
-	const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
+	const triCount = index
+		? Math.floor(index.count / 3)
+		: Math.floor(pos.count / 3);
 	if (triCount === 0) return [];
 
 	const cdf = new Float64Array(triCount);
@@ -244,6 +246,8 @@ uniform float uPointSize;
 uniform float uAudioRms;
 uniform float uAudioMid;
 uniform float uMicLevel;
+uniform float uMaterialize;
+uniform float uMoodRipple;
 
 attribute float aSeed;
 attribute vec3 aRegion;
@@ -272,6 +276,26 @@ void main() {
 	float pulse = uAudioRms * mouthBand * 0.036;
 	transformed += normal * pulse * sin(uTime * 22.0 + aSeed * 36.0);
 
+	// Smooth 3D curl-like mood-transition wave across all 26,000 vertices
+	if (uMoodRipple > 0.002) {
+		float cn = sin(transformed.y * 4.2 + uTime * 7.5 + aSeed * 6.2831) * cos(transformed.x * 3.8 - uTime * 5.2);
+		transformed += normal * (cn * 0.045 * uMoodRipple);
+	}
+
+	// Swirling particle-assembly materialization rising out of the slate Emitter Well on cold open
+	float matT = clamp(1.0 - uMaterialize, 0.0, 1.0);
+	if (matT > 0.001) {
+		float delay = aSeed * 0.45 + aRegion.y * 0.35;
+		float m = smoothstep(0.0, 1.0, clamp(matT * 1.65 - delay * 0.6, 0.0, 1.0));
+		float swirl = m * (4.2 + aSeed * 3.5);
+		float cs = cos(swirl);
+		float sn = sin(swirl);
+		vec2 xz = vec2(transformed.x * cs - transformed.z * sn, transformed.x * sn + transformed.z * cs);
+		transformed.x = mix(transformed.x, xz.x * (1.0 - m * 0.45), m);
+		transformed.z = mix(transformed.z, xz.y * (1.0 - m * 0.45), m);
+		transformed.y -= m * (3.2 + aSeed * 1.8);
+	}
+
 	// Regional / hemispheric color wave sweeping across face
 	float wave = 0.5 + 0.5 * sin(aRegion.x * 5.2 - uTime * 1.85 + aRegion.y * 2.4);
 	float scanY = fract(uTime * 0.24);
@@ -292,11 +316,11 @@ void main() {
 	vScan = scan;
 	vWave = wave;
 
-	float baseSize = uPointSize * (0.72 + aSeed * 0.5);
-	float vocalBoost = 1.0 + mouthBand * (uAudioRms * 0.72 + uAudioMid * 0.26);
-	float rimBoost = 1.0 + rim * 0.35 + scan * 0.26;
-	float listenBoost = 1.0 + uMicLevel * 0.24;
-	gl_PointSize = clamp(baseSize * vocalBoost * rimBoost * listenBoost * uPixelRatio * (24.0 / max(3.5, -mvPosition.z)), 1.2, 8.5);
+	float baseSize = uPointSize * (0.76 + aSeed * 0.52);
+	float vocalBoost = 1.0 + mouthBand * (uAudioRms * 0.68 + uAudioMid * 0.24);
+	float rimBoost = 1.0 + rim * 0.34 + scan * 0.24;
+	float listenBoost = 1.0 + uMicLevel * 0.22;
+	gl_PointSize = clamp(baseSize * vocalBoost * rimBoost * listenBoost * uPixelRatio * (26.0 / max(3.5, -mvPosition.z)), 1.8, 12.5);
 }
 `;
 
@@ -318,44 +342,59 @@ varying float vScan;
 varying float vWave;
 
 void main() {
-	vec2 uv = gl_PointCoord - vec2(0.5);
-	float d = length(uv);
-	if (d > 0.5) discard;
+	// Crisp 3D-shaded holographic micro-cube voxel inside each point sprite
+	vec2 p = (gl_PointCoord - vec2(0.5)) * 2.0; // -1..1
+	// Isometric hexagonal cube silhouette SDF
+	vec2 q = abs(p);
+	float hexDist = max(q.x * 0.866025 + q.y * 0.5, q.y);
+	if (hexDist > 0.92) discard;
 
-	// Crisp luminous Gaussian dot (plays beautifully with UnrealBloomPass!)
-	float core = exp(-d * d * 15.0);
-	float alpha = core * uOpacity;
+	// Subtle 3-face isometric voxel shading: top face brightest, left mid, right shaded
+	float faceShade = 1.0;
+	if (p.y > 0.0) {
+		faceShade = p.x < 0.0 ? 0.86 : 0.68;
+	} else {
+		// Upper diamond cap of the micro-cube catches key light
+		float cap = step(abs(p.x) * 0.57735, -p.y);
+		faceShade = mix(p.x < 0.0 ? 0.88 : 0.70, 1.18, cap);
+	}
+	float bevel = 1.0 - smoothstep(0.72, 0.92, hexDist);
+	float edgeSpec = smoothstep(0.68, 0.84, hexDist) * (1.0 - smoothstep(0.84, 0.92, hexDist));
+	float alpha = (0.86 * bevel + 0.22 * edgeSpec) * uOpacity;
 
 	// Sculpted volumetric contrast: rim & scan bright, soft fade toward rear
 	float depthFade = mix(0.28, 1.0, smoothstep(0.08, 0.65, vRegion.z));
-	float sculptural = 0.66 + 0.72 * vRim + 0.38 * vScan;
-	alpha *= depthFade * sculptural * (0.82 + 0.18 * vShimmer);
+	float sculptural = (0.64 + 0.72 * vRim + 0.36 * vScan) * faceShade;
+	alpha *= depthFade * (0.66 + 0.64 * vRim + 0.34 * vScan) * (0.84 + 0.16 * vShimmer);
 
 	// Silver-white base blended with regional/hemispheric metric color waves
 	vec3 waveCol = mix(uColorWaveA, uColorWaveB, smoothstep(0.15, 0.85, vWave));
 	float regionalStrength = clamp(uWaveMix * (0.38 + 0.62 * vRim + 0.45 * vScan + 0.35 * smoothstep(0.42, 0.9, vRegion.x)), 0.0, 0.96);
-	vec3 col = mix(uColorBase, waveCol, regionalStrength);
+	vec3 col = mix(uColorBase, waveCol, regionalStrength) * faceShade;
 
-	// Subtle emissive lift along silhouette rim & active scanline
-	col += waveCol * (vRim * 0.42 + vScan * 0.35);
+	// Subtle emissive lift along cube bevel, silhouette rim & active scanline
+	col += waveCol * (vRim * 0.40 + vScan * 0.32 + edgeSpec * 0.24);
 
 	// Vocal & listening regional accent glow (calm when idle!)
 	float speakMask = vMouthBand * clamp(uAudioRms * 1.45, 0.0, 1.0);
 	float browMask = smoothstep(0.68, 0.86, vRegion.y) * smoothstep(0.55, 0.9, vRegion.z) * clamp(uMicLevel * 1.05, 0.0, 0.9);
-	col = mix(col, uColorAccent * 1.25, clamp(speakMask + browMask, 0.0, 1.0));
+	col = mix(col, uColorAccent * 1.22, clamp(speakMask + browMask, 0.0, 1.0));
 
 	gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
 }
 `;
 
-/** Volumetric hologram projection cone shader rising beneath the head */
+/** Volumetric hologram projection cone shader with Fresnel edge falloff (zero hard cylinder edges) */
 const CONE_VERTEX_SHADER = /* glsl */ `
 varying vec2 vUv;
-varying float vNormalY;
+varying vec3 vViewNormal;
+varying vec3 vViewDir;
 void main() {
 	vUv = uv;
-	vNormalY = abs(normal.y);
-	gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+	vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+	vViewNormal = normalize(normalMatrix * normal);
+	vViewDir = normalize(-mvPos.xyz);
+	gl_Position = projectionMatrix * mvPos;
 }
 `;
 
@@ -364,13 +403,44 @@ uniform vec3 uColor;
 uniform float uTime;
 uniform float uIntensity;
 varying vec2 vUv;
+varying vec3 vViewNormal;
+varying vec3 vViewDir;
 void main() {
 	// vUv.y: 0 = bottom emitter, 1 = head base
-	float vert = smoothstep(0.0, 0.25, vUv.y) * (1.0 - smoothstep(0.68, 1.0, vUv.y));
-	float stripes = 0.72 + 0.28 * sin(vUv.y * 42.0 - uTime * 3.2);
-	float shimmer = 0.82 + 0.18 * sin(vUv.x * 25.1327 + uTime * 1.4);
-	float alpha = vert * stripes * shimmer * uIntensity;
+	float vert = smoothstep(0.0, 0.28, vUv.y) * (1.0 - smoothstep(0.65, 1.0, vUv.y));
+	float fresnelSoft = pow(abs(dot(normalize(vViewNormal), normalize(vViewDir))), 1.65);
+	float stripes = 0.74 + 0.26 * sin(vUv.y * 42.0 - uTime * 3.2);
+	float shimmer = 0.84 + 0.16 * sin(vUv.x * 25.1327 + uTime * 1.4);
+	float alpha = vert * fresnelSoft * stripes * shimmer * uIntensity;
 	gl_FragColor = vec4(uColor * 1.15, alpha);
+}
+`;
+
+/** Audio-reactive slate caustic / interference ripple projected onto the tabletop beneath Master Core */
+const CAUSTIC_VERTEX_SHADER = /* glsl */ `
+varying vec2 vUv;
+void main() {
+	vUv = uv;
+	gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const CAUSTIC_FRAGMENT_SHADER = /* glsl */ `
+uniform vec3 uColor;
+uniform float uTime;
+uniform float uRms;
+varying vec2 vUv;
+void main() {
+	vec2 p = (vUv - 0.5) * 2.0;
+	float r = length(p);
+	if (r > 1.0) discard;
+	float ang = atan(p.y, p.x);
+	float waveA = sin(r * 18.0 - uTime * (2.6 + uRms * 5.0) + sin(ang * 5.0 + uTime) * 0.9);
+	float waveB = cos(r * 12.0 + uTime * 1.8 - cos(ang * 3.0 - uTime * 0.7) * 1.1);
+	float caustic = smoothstep(0.25, 0.96, 0.5 + 0.5 * waveA * waveB);
+	float env = smoothstep(1.0, 0.22, r) * smoothstep(0.06, 0.24, r);
+	float alpha = caustic * env * (0.09 + uRms * 0.26);
+	gl_FragColor = vec4(uColor * 1.25, alpha);
 }
 `;
 
@@ -497,7 +567,7 @@ export function createMasterOsHead(
 	root.add(headPivot);
 
 	// 1. Volumetric hologram projection cone rising cleanly from the deck emitter lens up to the head
-	const coneGeo = new THREE.CylinderGeometry(2.35, 0.78, 4.9, 48, 1, true);
+	const coneGeo = new THREE.CylinderGeometry(2.75, 0.86, 5.1, 48, 1, true);
 	const coneMat = new THREE.ShaderMaterial({
 		vertexShader: CONE_VERTEX_SHADER,
 		fragmentShader: CONE_FRAGMENT_SHADER,
@@ -512,11 +582,11 @@ export function createMasterOsHead(
 		side: THREE.DoubleSide,
 	});
 	const coneMesh = new THREE.Mesh(coneGeo, coneMat);
-	coneMesh.position.y = -2.62;
+	coneMesh.position.set(0, -2.55, 0);
 	root.add(coneMesh);
 
 	// Subtle upper orbital halo + deck-flush recessed holographic emitter lens (world y ≈ 0.04)
-	const haloGeoA = new THREE.RingGeometry(2.15, 2.21, 96);
+	const haloGeoA = new THREE.RingGeometry(2.45, 2.52, 96);
 	const haloMatA = new THREE.MeshBasicMaterial({
 		color: 0x38bdf8,
 		transparent: true,
@@ -544,6 +614,53 @@ export function createMasterOsHead(
 	haloMeshB.position.y = -5.06;
 	root.add(haloMeshB);
 
+	// 1b. Audio-reactive slate caustic / interference disk on the dark tabletop around emitter well
+	const causticGeo = new THREE.PlaneGeometry(7.6, 7.6);
+	const causticMat = new THREE.ShaderMaterial({
+		vertexShader: CAUSTIC_VERTEX_SHADER,
+		fragmentShader: CAUSTIC_FRAGMENT_SHADER,
+		uniforms: {
+			uColor: { value: new THREE.Color("#38BDF8") },
+			uTime: { value: 0 },
+			uRms: { value: 0 },
+		},
+		transparent: true,
+		depthWrite: false,
+		blending: THREE.AdditiveBlending,
+	});
+	const causticMesh = new THREE.Mesh(causticGeo, causticMat);
+	causticMesh.rotation.x = -Math.PI / 2;
+	causticMesh.position.y = -5.04;
+	root.add(causticMesh);
+
+	// 1c. Deep internal synaptic lattice core + subtle eye-gaze specular glints inside headPivot
+	const synapseGeo = new THREE.IcosahedronGeometry(1.18, 1);
+	const synapseEdges = new THREE.EdgesGeometry(synapseGeo);
+	const synapseMat = new THREE.LineBasicMaterial({
+		color: 0x38bdf8,
+		transparent: true,
+		opacity: 0.16,
+		blending: THREE.AdditiveBlending,
+		depthWrite: false,
+	});
+	const synapseCore = new THREE.LineSegments(synapseEdges, synapseMat);
+	synapseCore.position.set(0, 0.35, -0.15);
+	headPivot.add(synapseCore);
+
+	const eyeGlintGeo = new THREE.SphereGeometry(0.065, 10, 10);
+	const eyeGlintMat = new THREE.MeshBasicMaterial({
+		color: 0xe0f2fe,
+		transparent: true,
+		opacity: 0.72,
+		blending: THREE.AdditiveBlending,
+		depthWrite: false,
+	});
+	const eyeGlintL = new THREE.Mesh(eyeGlintGeo, eyeGlintMat);
+	const eyeGlintR = new THREE.Mesh(eyeGlintGeo, eyeGlintMat);
+	eyeGlintL.position.set(-0.56, 0.38, 1.48);
+	eyeGlintR.position.set(0.56, 0.38, 1.48);
+	headPivot.add(eyeGlintL, eyeGlintR);
+
 	// 2. Procedural 3D Neural Thought Tree fanning from crown & sides of head
 	const treeGroup = new THREE.Group();
 	headPivot.add(treeGroup);
@@ -559,17 +676,67 @@ export function createMasterOsHead(
 			color: string;
 		}> = [
 			// 3 subtle always-breathing ambient crown/temple threads
-			{ start: [-1.45, 0.75, -0.35], dir: [-3.4, 2.2, -1.2], ambient: true, color: "#22D3EE" },
-			{ start: [1.45, 0.75, -0.35], dir: [3.4, 2.1, -1.1], ambient: true, color: "#34D399" },
-			{ start: [0.0, 2.15, -0.65], dir: [0.35, 3.2, -1.6], ambient: true, color: "#A78BFA" },
+			{
+				start: [-1.45, 0.75, -0.35],
+				dir: [-3.4, 2.2, -1.2],
+				ambient: true,
+				color: "#22D3EE",
+			},
+			{
+				start: [1.45, 0.75, -0.35],
+				dir: [3.4, 2.1, -1.1],
+				ambient: true,
+				color: "#34D399",
+			},
+			{
+				start: [0.0, 2.15, -0.65],
+				dir: [0.35, 3.2, -1.6],
+				ambient: true,
+				color: "#A78BFA",
+			},
 			// Dramatic reasoning / goal / delegation fan branches
-			{ start: [-1.6, 0.25, -0.4], dir: [-4.6, 1.35, -1.8], ambient: false, color: "#FB7185" },
-			{ start: [-1.25, 1.45, -0.5], dir: [-3.6, 3.4, -2.0], ambient: false, color: "#FBBF24" },
-			{ start: [-0.6, 2.05, -0.55], dir: [-2.1, 3.85, -1.8], ambient: false, color: "#22D3EE" },
-			{ start: [0.6, 2.05, -0.55], dir: [2.2, 3.75, -1.7], ambient: false, color: "#FB7185" },
-			{ start: [1.25, 1.45, -0.5], dir: [3.7, 3.35, -1.9], ambient: false, color: "#FBBF24" },
-			{ start: [1.6, 0.25, -0.4], dir: [4.7, 1.25, -1.6], ambient: false, color: "#34D399" },
-			{ start: [0.15, 2.1, -0.7], dir: [-0.85, 3.9, -2.6], ambient: false, color: "#A78BFA" },
+			{
+				start: [-1.6, 0.25, -0.4],
+				dir: [-4.6, 1.35, -1.8],
+				ambient: false,
+				color: "#FB7185",
+			},
+			{
+				start: [-1.25, 1.45, -0.5],
+				dir: [-3.6, 3.4, -2.0],
+				ambient: false,
+				color: "#FBBF24",
+			},
+			{
+				start: [-0.6, 2.05, -0.55],
+				dir: [-2.1, 3.85, -1.8],
+				ambient: false,
+				color: "#22D3EE",
+			},
+			{
+				start: [0.6, 2.05, -0.55],
+				dir: [2.2, 3.75, -1.7],
+				ambient: false,
+				color: "#FB7185",
+			},
+			{
+				start: [1.25, 1.45, -0.5],
+				dir: [3.7, 3.35, -1.9],
+				ambient: false,
+				color: "#FBBF24",
+			},
+			{
+				start: [1.6, 0.25, -0.4],
+				dir: [4.7, 1.25, -1.6],
+				ambient: false,
+				color: "#34D399",
+			},
+			{
+				start: [0.15, 2.1, -0.7],
+				dir: [-0.85, 3.9, -2.6],
+				ambient: false,
+				color: "#A78BFA",
+			},
 		];
 
 		branchDefs.forEach((def, idx) => {
@@ -585,7 +752,13 @@ export function createMasterOsHead(
 				.add(new THREE.Vector3((rng() - 0.5) * 1.1, 0.55, -0.35));
 
 			const curve = new THREE.CubicBezierCurve3(p0, p1, p2, p3);
-			const geo = new THREE.TubeGeometry(curve, 26, def.ambient ? 0.036 : 0.042, 6, false);
+			const geo = new THREE.TubeGeometry(
+				curve,
+				26,
+				def.ambient ? 0.036 : 0.042,
+				6,
+				false,
+			);
 			const mat = new THREE.ShaderMaterial({
 				vertexShader: FILAMENT_VERTEX_SHADER,
 				fragmentShader: FILAMENT_FRAGMENT_SHADER,
@@ -635,9 +808,17 @@ export function createMasterOsHead(
 						-0.3 + (rng() - 0.5) * 0.5,
 					),
 				);
-			const forkMid1 = forkOrigin.clone().lerp(forkEnd, 0.4).add(new THREE.Vector3(0, 0.35, 0));
+			const forkMid1 = forkOrigin
+				.clone()
+				.lerp(forkEnd, 0.4)
+				.add(new THREE.Vector3(0, 0.35, 0));
 			const forkMid2 = forkOrigin.clone().lerp(forkEnd, 0.75);
-			const forkCurve = new THREE.CubicBezierCurve3(forkOrigin, forkMid1, forkMid2, forkEnd);
+			const forkCurve = new THREE.CubicBezierCurve3(
+				forkOrigin,
+				forkMid1,
+				forkMid2,
+				forkEnd,
+			);
 			const forkGeo = new THREE.TubeGeometry(forkCurve, 16, 0.025, 5, false);
 			const forkColor = TREE_COLORS[(idx + 2) % TREE_COLORS.length];
 			const forkMat = mat.clone();
@@ -760,6 +941,9 @@ export function createMasterOsHead(
 	let doubleBlinkPending = false;
 	let curYaw = 0;
 	let curPitch = 0;
+	let materializeProgress = 0;
+	let moodRipple = 0;
+	let lastMood: OsHeadMood = "idle";
 
 	const curBase = MOOD_PALETTES.idle.base.clone();
 	const curWaveA = MOOD_PALETTES.idle.waveA.clone();
@@ -776,8 +960,7 @@ export function createMasterOsHead(
 		curMorph.set(name, next);
 		influences[idx] = next;
 		if (
-			headOcclusionMesh &&
-			headOcclusionMesh.morphTargetInfluences &&
+			headOcclusionMesh?.morphTargetInfluences &&
 			idx < headOcclusionMesh.morphTargetInfluences.length
 		) {
 			headOcclusionMesh.morphTargetInfluences[idx] = next;
@@ -832,10 +1015,12 @@ export function createMasterOsHead(
 				uniforms: {
 					uTime: { value: 0 },
 					uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
-					uPointSize: { value: 1.45 },
+					uPointSize: { value: 2.35 },
 					uAudioRms: { value: 0 },
 					uAudioMid: { value: 0 },
 					uMicLevel: { value: 0 },
+					uMaterialize: { value: 0 },
+					uMoodRipple: { value: 0 },
 					uOpacity: { value: 0.9 },
 					uColorBase: { value: curBase.clone() },
 					uColorWaveA: { value: curWaveA.clone() },
@@ -848,11 +1033,11 @@ export function createMasterOsHead(
 				blending: THREE.AdditiveBlending,
 			});
 
-			// Subtle inner depth-only occlusion core so back-facing particles don't muddy the face
+			// Subtle inner depth-only occlusion core (DoubleSide so mirrored Reflector camera also occludes back particles!)
 			occlusionMat = new THREE.MeshBasicMaterial({
 				colorWrite: false,
 				depthWrite: true,
-				side: THREE.FrontSide,
+				side: THREE.DoubleSide,
 			});
 			headOcclusionMesh = new THREE.Mesh(hm.geometry.clone(), occlusionMat);
 			headOcclusionMesh.morphTargetDictionary = {
@@ -866,7 +1051,17 @@ export function createMasterOsHead(
 			headPoints = new THREE.Points(headGeo, headShaderMat);
 			headPoints.name = "facecap-point-cloud";
 			headPoints.renderOrder = 1;
-			headPoints.morphTargetDictionary = { ...(hm.morphTargetDictionary ?? {}) };
+			// Prevent 26k additive micro-cubes from over-accumulating inside the 512x512 planar Reflector pass
+			headPoints.onBeforeRender = (r) => {
+				if (!headShaderMat) return;
+				const rt = r.getRenderTarget();
+				const isReflectorPass = Boolean(rt && rt.width <= 768);
+				headShaderMat.uniforms.uPointSize.value = isReflectorPass ? 0.85 : 2.35;
+				headShaderMat.uniforms.uOpacity.value = isReflectorPass ? 0.22 : 0.9;
+			};
+			headPoints.morphTargetDictionary = {
+				...(hm.morphTargetDictionary ?? {}),
+			};
 			headPoints.morphTargetInfluences = new Array(
 				headGeo.morphAttributes.position?.length ?? 0,
 			).fill(0);
@@ -892,10 +1087,13 @@ export function createMasterOsHead(
 			innerWrap.quaternion.copy(rawQuat);
 			innerWrap.add(headOcclusionMesh);
 			innerWrap.add(headPoints);
+			innerWrap.updateMatrixWorld(true);
 
-			const wrapperBox = new THREE.Box3().setFromObject(innerWrap);
+			// Center precisely on X=0, Y=0, Z=0 in headPivot local space so the face sits
+			// dead-center inside the vertical projection cone regardless of GLB pivot offset.
+			const wrapperBox = new THREE.Box3().setFromObject(headPoints);
 			const wCenter = wrapperBox.getCenter(new THREE.Vector3());
-			innerWrap.position.sub(wCenter);
+			innerWrap.position.set(-wCenter.x, -wCenter.y + 0.12, -wCenter.z);
 
 			headPivot.add(innerWrap);
 			ready = true;
@@ -914,7 +1112,7 @@ export function createMasterOsHead(
 		root,
 		isReady: () => ready,
 		getHudAnchorWorld: (out: THREE.Vector3) => {
-			out.set(0, 3.65, 0);
+			out.set(0, 4.25, 0);
 			return root.localToWorld(out);
 		},
 		update: (input: OsHeadUpdateInput) => {
@@ -928,11 +1126,51 @@ export function createMasterOsHead(
 			curCone.lerp(pal.cone, colorRate);
 			curWaveMix += (pal.waveMix - curWaveMix) * colorRate;
 
-			// Volumetric cone + orbital rings
+			// Volumetric cone + orbital rings + audio-reactive slate caustics
 			coneMat.uniforms.uColor.value.copy(curCone);
 			coneMat.uniforms.uTime.value = time;
 			coneMat.uniforms.uIntensity.value =
-				0.11 + lips.rms * 0.14 + (listening ? lips.micLevel * 0.12 : 0);
+				0.14 + lips.rms * 0.16 + (listening ? lips.micLevel * 0.12 : 0);
+
+			causticMat.uniforms.uColor.value.copy(curWaveA);
+			causticMat.uniforms.uTime.value = time;
+			causticMat.uniforms.uRms.value = lips.rms;
+
+			// Inner synaptic lattice pulses during thinking/delegating/speaking
+			synapseCore.rotation.y = time * 0.28;
+			synapseCore.rotation.x = Math.sin(time * 0.4) * 0.18;
+			synapseMat.color.lerp(curWaveB, colorRate);
+			const synapseTargetOp =
+				mood === "thinking" || mood === "delegating"
+					? 0.44 + Math.sin(time * 5.2) * 0.14
+					: mood === "speaking"
+						? 0.28 + lips.rms * 0.25
+						: 0.12;
+			synapseMat.opacity += (synapseTargetOp - synapseMat.opacity) * 0.1;
+
+			// Subtle eye-gaze specular glints shift slightly with gaze yaw/pitch
+			eyeGlintL.position.set(
+				-0.56 + curYaw * 0.08,
+				0.38 - curPitch * 0.08,
+				1.48,
+			);
+			eyeGlintR.position.set(
+				0.56 + curYaw * 0.08,
+				0.38 - curPitch * 0.08,
+				1.48,
+			);
+			eyeGlintMat.opacity = ready ? 0.55 + lips.rms * 0.3 : 0;
+
+			// Cold-open swirling particle materialization + mood-transition curl ripple
+			if (ready && materializeProgress < 1) {
+				materializeProgress = Math.min(1, materializeProgress + dt * 0.55);
+			}
+			if (mood !== lastMood) {
+				lastMood = mood;
+				moodRipple = 1.0;
+			} else if (moodRipple > 0) {
+				moodRipple = Math.max(0, moodRipple - dt * 1.4);
+			}
 
 			haloMatA.color.lerp(curWaveA, colorRate);
 			haloMatA.opacity = 0.24 + lips.rms * 0.3 + Math.sin(time * 2.1) * 0.05;
@@ -975,6 +1213,8 @@ export function createMasterOsHead(
 				headShaderMat.uniforms.uAudioRms.value = lips.rms;
 				headShaderMat.uniforms.uAudioMid.value = lips.mid;
 				headShaderMat.uniforms.uMicLevel.value = listening ? lips.micLevel : 0;
+				headShaderMat.uniforms.uMaterialize.value = materializeProgress;
+				headShaderMat.uniforms.uMoodRipple.value = moodRipple;
 				headShaderMat.uniforms.uColorBase.value.copy(curBase);
 				headShaderMat.uniforms.uColorWaveA.value.copy(curWaveA);
 				headShaderMat.uniforms.uColorWaveB.value.copy(curWaveB);
@@ -1035,27 +1275,113 @@ export function createMasterOsHead(
 
 			if (!ready) return;
 
-			// Audio-driven lip-sync
-			const jawTarget = Math.min(
-				0.92,
-				lips.rms * 0.92 + lips.low * 0.32 + Math.max(0, lips.mid - 0.22) * 0.22,
-			);
-			const funnelTarget = Math.min(0.75, lips.mid * 0.62 * (0.35 + lips.rms));
-			const puckerTarget = Math.min(
-				0.6,
-				Math.max(0, lips.high - 0.2) * 0.72 + Math.max(0, lips.low - lips.mid) * 0.3,
-			);
-			const smileTarget = lips.speaking ? Math.min(0.14, lips.high * 0.16) : 0.0;
-			const stretchTarget = Math.min(0.45, lips.high * 0.48 * lips.rms);
+			// Multi-viseme spectral + syllable-phase ARKit lip-sync (avoids constant "O" shape)
+			const speaking = lips.speaking && lips.rms > 0.015;
+			const energy = speaking ? Math.min(1, lips.rms * 1.45) : 0;
+			// Organic syllable oscillator so consecutive words cycle naturally through visemes
+			const phA = Math.sin(time * 9.4 + lips.mid * 4.5);
+			const phB = Math.cos(time * 6.8 - lips.high * 3.8);
+			const phC = Math.sin(time * 13.2 + lips.low * 5.0);
 
-			const lipRate = Math.min(1, dt * 22);
-			driveMorph("jawOpen", jawTarget, lipRate);
-			driveMorph("mouthFunnel", funnelTarget, lipRate * 0.85);
-			driveMorph("mouthPucker", puckerTarget, lipRate * 0.8);
-			driveMorph("mouthSmile_L", smileTarget, Math.min(1, dt * 8));
-			driveMorph("mouthSmile_R", smileTarget, Math.min(1, dt * 8));
-			driveMorph("mouthStretch_L", stretchTarget, lipRate * 0.85);
-			driveMorph("mouthStretch_R", stretchTarget, lipRate * 0.85);
+			// 5 distinct viseme weights derived from low/mid/high spectral balance
+			const wOpen =
+				energy * Math.max(0, 0.55 + 0.45 * phA) * (0.45 + lips.low * 0.75); // AA / AH
+			const wWide =
+				energy *
+				Math.max(0, 0.5 + 0.5 * phB) *
+				(0.35 + lips.high * 0.95 + lips.mid * 0.45); // EE / IH
+			const wRound =
+				energy *
+				Math.max(0, 0.45 - 0.55 * phB) *
+				Math.max(0, lips.low - lips.high * 0.55) *
+				1.15; // OO / OH (only on low-heavy rounded syllables!)
+			const wFricative =
+				energy * Math.max(0, lips.high - 0.14) * (0.5 + 0.5 * Math.max(0, phC)); // S / F / V
+			const wClosure =
+				speaking && lips.rms < 0.085 && phC < -0.25
+					? Math.min(0.65, (0.09 - lips.rms) * 8.0)
+					: 0; // P / B / M
+
+			const jawTarget = Math.min(
+				0.78,
+				wOpen * 0.72 + wWide * 0.24 + wRound * 0.34 - wClosure * 0.4,
+			);
+			const lipRate = Math.min(1, dt * 24);
+			const softRate = Math.min(1, dt * 11);
+
+			driveMorph("jawOpen", Math.max(0, jawTarget), lipRate);
+			driveMorph("mouthClose", wClosure * 0.72, lipRate);
+			driveMorph("mouthFunnel", Math.min(0.42, wRound * 0.55), lipRate * 0.85);
+			driveMorph("mouthPucker", Math.min(0.48, wRound * 0.68), lipRate * 0.85);
+			driveMorph("mouthStretch_L", Math.min(0.62, wWide * 0.72), lipRate * 0.9);
+			driveMorph("mouthStretch_R", Math.min(0.62, wWide * 0.72), lipRate * 0.9);
+			driveMorph(
+				"mouthSmile_L",
+				Math.min(0.38, wWide * 0.42 + (speaking ? 0.08 : 0.04)),
+				softRate,
+			);
+			driveMorph(
+				"mouthSmile_R",
+				Math.min(0.38, wWide * 0.42 + (speaking ? 0.08 : 0.04)),
+				softRate,
+			);
+			driveMorph("mouthDimple_L", Math.min(0.32, wWide * 0.35), softRate);
+			driveMorph("mouthDimple_R", Math.min(0.32, wWide * 0.35), softRate);
+			driveMorph(
+				"mouthLowerDown_L",
+				Math.min(0.55, wOpen * 0.62 + wFricative * 0.28),
+				lipRate,
+			);
+			driveMorph(
+				"mouthLowerDown_R",
+				Math.min(0.55, wOpen * 0.62 + wFricative * 0.28),
+				lipRate,
+			);
+			driveMorph(
+				"mouthUpperUp_L",
+				Math.min(0.42, wOpen * 0.34 + wFricative * 0.48),
+				lipRate,
+			);
+			driveMorph(
+				"mouthUpperUp_R",
+				Math.min(0.42, wOpen * 0.34 + wFricative * 0.48),
+				lipRate,
+			);
+			driveMorph(
+				"mouthPress_L",
+				Math.min(0.52, wClosure * 0.65 + wFricative * 0.22),
+				lipRate,
+			);
+			driveMorph(
+				"mouthPress_R",
+				Math.min(0.52, wClosure * 0.65 + wFricative * 0.22),
+				lipRate,
+			);
+			driveMorph(
+				"mouthRollLower",
+				Math.min(0.42, wFricative * 0.55 + wClosure * 0.25),
+				lipRate,
+			);
+			driveMorph("mouthRollUpper", Math.min(0.32, wClosure * 0.45), lipRate);
+			driveMorph(
+				"mouthShrugLower",
+				Math.min(0.34, wFricative * 0.38 + wRound * 0.18),
+				softRate,
+			);
+			driveMorph(
+				"cheekSquint_L",
+				Math.min(0.32, wWide * 0.36 + (speaking ? 0.06 : 0)),
+				softRate,
+			);
+			driveMorph(
+				"cheekSquint_R",
+				Math.min(0.32, wWide * 0.36 + (speaking ? 0.06 : 0)),
+				softRate,
+			);
+			// Subtle organic jaw asymmetry during speech
+			const jawShift = speaking ? Math.sin(time * 4.3) * 0.06 * energy : 0;
+			driveMorph("jawLeft", Math.max(0, jawShift), softRate);
+			driveMorph("jawRight", Math.max(0, -jawShift), softRate);
 
 			// Organic procedural eye blinks
 			if (blinkAge < 0 && time >= nextBlinkAt) {
@@ -1079,19 +1405,40 @@ export function createMasterOsHead(
 			driveMorph("eyeBlink_L", blinkVal, 1);
 			driveMorph("eyeBlink_R", blinkVal, 1);
 
-			// State micro-expressions
+			// Expressive prosody & state micro-expressions
 			const isFocused = mood === "thinking" || mood === "delegating";
+			const prosodyLift = speaking
+				? Math.min(0.34, lips.mid * 0.42 + lips.high * 0.22)
+				: 0;
 			const browInnerTarget = listening
-				? 0.4 + lips.micLevel * 0.32
-				: mood === "speaking"
-					? 0.1 + lips.mid * 0.14
-					: 0.0;
+				? 0.42 + lips.micLevel * 0.32
+				: speaking
+					? 0.12 + prosodyLift
+					: 0.04;
+			const browOuterTarget = speaking
+				? prosodyLift * 0.85
+				: listening
+					? 0.24
+					: 0;
 			const browDownTarget = isFocused ? 0.48 : mood === "error" ? 0.68 : 0;
+			const eyeWideTarget = listening
+				? 0.24 + lips.micLevel * 0.2
+				: prosodyLift * 0.35;
+			const eyeSquintTarget = isFocused ? 0.34 : mood === "error" ? 0.42 : 0;
+			const noseSneerTarget = mood === "error" ? 0.38 : 0;
 
-			const exprRate = Math.min(1, dt * 6);
+			const exprRate = Math.min(1, dt * 7);
 			driveMorph("browInnerUp", browInnerTarget, exprRate);
+			driveMorph("browOuterUp_L", browOuterTarget, exprRate);
+			driveMorph("browOuterUp_R", browOuterTarget, exprRate);
 			driveMorph("browDown_L", browDownTarget, exprRate);
 			driveMorph("browDown_R", browDownTarget, exprRate);
+			driveMorph("eyeWide_L", eyeWideTarget, exprRate);
+			driveMorph("eyeWide_R", eyeWideTarget, exprRate);
+			driveMorph("eyeSquint_L", eyeSquintTarget, exprRate);
+			driveMorph("eyeSquint_R", eyeSquintTarget, exprRate);
+			driveMorph("noseSneer_L", noseSneerTarget, exprRate);
+			driveMorph("noseSneer_R", noseSneerTarget, exprRate);
 		},
 		dispose: () => {
 			disposed = true;
@@ -1108,6 +1455,13 @@ export function createMasterOsHead(
 			haloMatA.dispose();
 			haloGeoB.dispose();
 			haloMatB.dispose();
+			causticGeo.dispose();
+			causticMat.dispose();
+			synapseGeo.dispose();
+			synapseEdges.dispose();
+			synapseMat.dispose();
+			eyeGlintGeo.dispose();
+			eyeGlintMat.dispose();
 			if (headPoints) {
 				headPoints.geometry.dispose();
 				headShaderMat?.dispose();

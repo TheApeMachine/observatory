@@ -4504,7 +4504,7 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 		try {
 			const { checkTokenBudgetPolicy, recordTokenUsage } = await import("./warden-policy");
 			for (let step = startStep; step <= endStep; step++) {
-				const budget = checkTokenBudgetPolicy();
+				const budget = checkTokenBudgetPolicy(undefined, v1Base);
 				if (!budget.ok) {
 					finalReply = budget.reason ?? "Session token budget reached.";
 					finished = true;
@@ -5144,7 +5144,7 @@ export const executeLlmTransformNode = createServerFn({ method: "POST" })
 			const apiKey = await resolveBearerKey(data.apiKey, data.apiKeyEnvVar, kind);
 			try {
 				const { checkTokenBudgetPolicy, recordTokenUsage } = await import("./warden-policy");
-				const budget = checkTokenBudgetPolicy();
+				const budget = checkTokenBudgetPolicy(undefined, v1Base);
 				if (!budget.ok) {
 					return {
 						ok: false,

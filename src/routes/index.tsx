@@ -32,7 +32,7 @@ import {
 } from "../components/ui";
 import { AppPortalModal } from "../components/ui/app-portal-modal";
 import { FlamegraphDrawer } from "../components/ui/flamegraph-drawer";
-import { MemoryLens } from "../components/ui/memory-lens";
+import { GlyphEye, GlyphHand, GlyphScreen } from "../components/ui/fui-glyphs";
 import { WiretapDrawer } from "../components/ui/wiretap-drawer";
 import { ObservatoryAudioMixer } from "../lib/audio-mixer";
 import { computeTidyBoardLayout } from "../lib/auto-layout";
@@ -104,6 +104,10 @@ import {
 } from "../lib/memory-graph";
 import { protocols, sharedProtocols } from "../lib/mockup-catalog";
 import {
+	collapseNodesToModule,
+	unpackModuleNodesAndEdges,
+} from "../lib/module-graph";
+import {
 	pickNextAutoHealIncident,
 	reconcileOsDiagnostics,
 } from "../lib/os-diagnostics";
@@ -134,14 +138,7 @@ import {
 	nodeToArchiveMemory,
 } from "../lib/patina";
 import { GraphPipelineEngine } from "../lib/pipeline-engine";
-import {
-	collapseNodesToModule,
-	unpackModuleNodesAndEdges,
-} from "../lib/module-graph";
-import {
-	runAudioOutputSinks,
-	runHttpOutputSinks,
-} from "../lib/pipeline-sinks";
+import { runAudioOutputSinks, runHttpOutputSinks } from "../lib/pipeline-sinks";
 import {
 	createInitialSalience,
 	formatSalienceForBrain,
@@ -2555,11 +2552,12 @@ function ObservatoryHome() {
 			for (const k of tail) narratedIntelKeys.add(k);
 		}
 		if (now - lastIntelNarrationAt < 22_000) return;
-		// Skip if an autonomous audio-output node is actively wired and handling alerts
+		// Skip if an autonomous audio-output node is actively wired on the board —
+		// those dedicated announcer nodes already handle live intel voiceouts.
 		const hasAudioSink = nodes().some(
 			(n) => !n.isGhost && n.specialKind === "audio-output",
 		);
-		if (hasAudioSink && now - lastOsNarrationAt < 12_000) return;
+		if (hasAudioSink) return;
 		const top = fresh[0];
 		if (!top) return;
 		lastIntelNarrationAt = now;
@@ -2568,6 +2566,7 @@ function ObservatoryHome() {
 	});
 
 	const speakAsNode = (nodeId: string, text: string, resumeConv = false) => {
+		lastOsNarrationAt = Date.now();
 		const vs = voiceSettings();
 		const role = resolveVoiceRole(nodeId);
 		const playDuckedAlert = (neuralAudioDataUrl?: string) => {
@@ -2682,7 +2681,10 @@ function ObservatoryHome() {
 				voiceBridge.sidecarMode === "loading");
 		if (sidecarActive) {
 			const targetSrc = micSource() === "glasses" ? "glasses" : "mac";
-			void voiceBridge.setInputSource(targetSrc).then(async () => {
+			const launch = async () => {
+				if (voiceBridge.currentSource !== targetSrc) {
+					await voiceBridge.setInputSource(targetSrc);
+				}
 				const res = await voiceBridge.startInput();
 				if (res.ok) {
 					setListening(true);
@@ -2700,7 +2702,8 @@ function ObservatoryHome() {
 				} else {
 					logWhisper(res.error ?? "Could not start full-duplex voice stream.");
 				}
-			});
+			};
+			void launch();
 			return;
 		}
 		if (micSource() === "glasses") {
@@ -6769,7 +6772,35 @@ function ObservatoryHome() {
 						soundEngine.updateMacroFoley(active, kind, proximity)
 					}
 					onInspectWire={(edgeId) => setWiretapEdgeId(edgeId)}
-					onSelectMemoryStar={(memId) => setSelectedMemoryId(memId)}
+					selectedMemoryId={selectedMemoryId()}
+					onSelectMemoryStar={(memId) => {
+						setSelectedMemoryId((prev) => (prev === memId ? null : memId));
+						triggerMemoryRecall(memId);
+					}}
+					onMemoryScreenAction={(action, memId) => {
+						const list = memories();
+						const entry = list.find((m) => m.id === memId);
+						if (action === "close") {
+							setSelectedMemoryId(null);
+						} else if (action === "delete") {
+							handleDeleteMemory(memId);
+							setSelectedMemoryId(null);
+						} else if (action === "next" && list.length > 0) {
+							const idx = list.findIndex((m) => m.id === memId);
+							const next = list[(idx + 1) % list.length];
+							if (next) {
+								setSelectedMemoryId(next.id);
+								triggerMemoryRecall(next.id);
+							}
+						} else if (action === "send" && entry) {
+							setSelectedMemoryId(null);
+							setSkyViewActive(false);
+							enqueueUserGoal(
+								`Using OS memory "${entry.key}" (${entry.value}), act on it.`,
+								{ fromVoice: false },
+							);
+						}
+					}}
 					onOpenAppPortal={(nid) => setOpenPortalNodeId(nid)}
 					onOpenModule={(nid) => setActiveModuleId(nid)}
 					onDropPayload={(payload) => void handleDropPayload(payload)}
@@ -7506,7 +7537,21 @@ function ObservatoryHome() {
 						"flex-direction": "column",
 						gap: "6px",
 						"max-width": "340px",
-						"pointer-events": "auto",
+						"pointer-events":
+							selectedMemoryId() ||
+							wiretapEdgeId() ||
+							flamegraphOpen() ||
+							openPortalNodeId()
+								? "none"
+								: "auto",
+						opacity:
+							selectedMemoryId() ||
+							wiretapEdgeId() ||
+							flamegraphOpen() ||
+							openPortalNodeId()
+								? "0.18"
+								: "1",
+						transition: "opacity 220ms ease",
 					}}
 				>
 					<div
@@ -7514,51 +7559,67 @@ function ObservatoryHome() {
 							display: "flex",
 							gap: "4px",
 							"flex-wrap": "wrap",
-							background: "rgba(7,13,24,0.78)",
+							background: "rgba(6,11,20,0.82)",
 							border: "1px solid rgba(56,189,248,0.22)",
 							"border-radius": "10px",
 							padding: "4px 6px",
-							"backdrop-filter": "blur(12px)",
+							"backdrop-filter": "blur(14px)",
 						}}
 					>
 						<button
 							type="button"
 							class="iso-speech-bubble__btn"
+							style={{
+								display: "inline-flex",
+								"align-items": "center",
+								gap: "5px",
+							}}
 							onClick={() =>
 								void runVisionGlance(
 									"camera",
 									"Extract structure or sketch from camera.",
 									"shard",
-								).then((r) => logWhisper(`👁 ${r.slice(0, 120)}`))
+								).then((r) => logWhisper(`Glance: ${r.slice(0, 120)}`))
 							}
 							title="Napkin-to-Hologram: grab a single webcam/Continuity Camera frame"
 						>
-							👁 Glance
+							<GlyphEye size={13} /> Glance
 						</button>
 						<button
 							type="button"
 							class="iso-speech-bubble__btn"
+							style={{
+								display: "inline-flex",
+								"align-items": "center",
+								gap: "5px",
+							}}
 							onClick={() =>
 								void runVisionGlance(
 									"screen",
 									"Check what is on my monitor.",
 									"shard",
-								).then((r) => logWhisper(`🖥 ${r.slice(0, 120)}`))
+								).then((r) => logWhisper(`Screen: ${r.slice(0, 120)}`))
 							}
 							title="Screen-as-Peripheral-Context: glance at another monitor"
 						>
-							🖥 Screen
+							<GlyphScreen size={13} /> Screen
 						</button>
 						<button
 							type="button"
 							class="iso-speech-bubble__btn"
-							style={{ opacity: handGesturesActive() ? "1" : "0.7" }}
+							style={{
+								display: "inline-flex",
+								"align-items": "center",
+								gap: "5px",
+								opacity: handGesturesActive() ? "1" : "0.72",
+							}}
 							onClick={() =>
 								void toggleHandGestures().then((m) => logWhisper(m))
 							}
 							title="Toggle opt-in webcam Minority Report tabletop hand gestures"
 						>
-							{handGesturesActive() ? "✋ Gestures: ON" : "✋ Gestures"}
+							<GlyphHand size={13} />{" "}
+							{handGesturesActive() ? "Gestures: ON" : "Gestures"}
 						</button>
 						<Show when={cognitiveLens() !== "default"}>
 							<button
@@ -7754,43 +7815,7 @@ function ObservatoryHome() {
 					}}
 				</Show>
 
-				{/* Interactive Sky View Memory Lens (Pillar 3) */}
-				<Show when={selectedMemoryId()}>
-					{(mid) => {
-						const mem = () => memories().find((m) => m.id === mid());
-						return (
-							<Show when={mem()}>
-								{(m) => (
-									<MemoryLens
-										memory={m()}
-										allMemories={memories()}
-										onClose={() => setSelectedMemoryId(null)}
-										onUpdate={(updated) => {
-											setMemories((prev) =>
-												prev.map((x) => (x.id === updated.id ? updated : x)),
-											);
-											logWhisper(`Updated memory "${updated.key}".`);
-										}}
-										onDelete={(id) => {
-											handleDeleteMemory(id);
-											setSelectedMemoryId(null);
-										}}
-										onSendToAgent={(entry) => {
-											setSelectedMemoryId(null);
-											setSkyViewActive(false);
-											enqueueUserGoal(
-												`Using OS memory "${entry.key}" (${entry.value}), act on it.`,
-												{
-													fromVoice: false,
-												},
-											);
-										}}
-									/>
-								)}
-							</Show>
-						);
-					}}
-				</Show>
+				{/* Memory inspection now renders as a 3D diegetic holographic screen inside memory-sky.ts */}
 
 				{/* Execution Timeline & Latency Flamegraph Drawer (Pillar 9) */}
 				<Show when={flamegraphOpen()}>

@@ -170,6 +170,8 @@ class SharedWhisperSTTService(SegmentedSTTService):
         self._shared_model = whisper_model
         self._on_latency_ms = on_latency_ms
         self._lead_in_bytes = int(WHISPER_SAMPLE_RATE * LEAD_IN_SECS) * 2
+        self._rx_frames = 0
+        self._rx_peak = 0
 
     async def setup(self, setup: Any) -> None:
         await super().setup(setup)
@@ -179,6 +181,19 @@ class SharedWhisperSTTService(SegmentedSTTService):
         self, frame: InputAudioRawFrame, direction: FrameDirection
     ) -> None:
         self._user_id = getattr(frame, "user_id", "")
+        self._rx_frames += 1
+        if self._rx_frames == 1:
+            logger.info(
+                f"Mic audio stream active ({len(frame.audio)} B/frame @ {frame.sample_rate} Hz)"
+            )
+        elif self._rx_frames <= 65:
+            usable = len(frame.audio) - (len(frame.audio) % 2)
+            if usable > 0:
+                peak = int(np.max(np.abs(np.frombuffer(frame.audio[:usable], dtype=np.int16))))
+                if peak > self._rx_peak:
+                    self._rx_peak = peak
+            if self._rx_frames == 65 and self._rx_peak == 0:
+                logger.warning("First 2s of mic audio are digital silence (peak=0) — check mic input device/permissions.")
         buf: bytearray = getattr(self, "_audio_buffer")
         buf += frame.audio
         if not getattr(self, "_user_speaking") and len(buf) > self._lead_in_bytes:
@@ -228,12 +243,14 @@ class SharedWhisperSTTService(SegmentedSTTService):
             yield ErrorFrame(error=f"Speech recognition failed ({type(exc).__name__}).")
             return
         await self.stop_processing_metrics()
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
         if self._on_latency_ms is not None:
             try:
-                self._on_latency_ms((time.perf_counter() - t0) * 1000.0)
+                self._on_latency_ms(elapsed_ms)
             except Exception:
                 pass
         if text:
+            logger.info(f"STT heard ({elapsed_ms:.0f}ms): {text!r}")
             yield TranscriptionFrame(text, self._user_id, time_now_iso8601(), Language.EN)
 
 

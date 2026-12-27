@@ -79,7 +79,7 @@ from turn_detector import create_pipecat_turn_analyzer
 
 AUDIO_IN_RATE = 16000
 AUDIO_OUT_RATE = 24000
-VAD_MIN_VOLUME = 0.5
+VAD_MIN_VOLUME = 0.3
 PREWARM_TIMEOUT_SECS = 60.0
 PUSH_TO_TALK_RELEASE_SECS = 0.15
 THINKING_FIELDS = ("reasoning_effort", "extra_body")

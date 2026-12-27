@@ -24,18 +24,18 @@ import {
 	FirstSpeechGuard,
 	HELD_MIC_SECS,
 	HeldAudio,
+	heldChunksDue,
 	SETTLE_TONE_FADE_SECS,
 	SETTLE_TONE_GAIN,
 	SETTLE_TONE_HZ,
 	SETTLE_TONE_SECS,
-	heldChunksDue,
 } from "../lib/voice/mic-start";
 import {
-	Int16Chunker,
-	StreamResampler,
 	floatToInt16,
+	Int16Chunker,
 	int16ToFloat,
 	rms,
+	StreamResampler,
 } from "../lib/voice/resample";
 
 export type VoiceInputSource = "mac" | "glasses";
@@ -153,7 +153,12 @@ export class ObservatoryVoiceMediaManager {
 			);
 			last = now;
 			for (const chunk of this.held.take(due)) {
-				this.userAudio?.(chunk.buffer.slice(0) as ArrayBuffer);
+				this.userAudio?.(
+					chunk.buffer.slice(
+						chunk.byteOffset,
+						chunk.byteOffset + chunk.byteLength,
+					) as ArrayBuffer,
+				);
 			}
 			if (this.held.length === 0) {
 				this.sending = true;
@@ -220,7 +225,9 @@ export class ObservatoryVoiceMediaManager {
 		const prev = this.stream;
 		const next = await this.openMacStream(this.micId);
 		this.detachMacCapture();
-		prev?.getTracks().forEach((t) => t.stop());
+		prev?.getTracks().forEach((t) => {
+			t.stop();
+		});
 		await this.attachMacStream(next);
 		this.applyMicEnabled();
 	}
@@ -286,7 +293,8 @@ export class ObservatoryVoiceMediaManager {
 	}
 
 	private async open(): Promise<void> {
-		await this.mixer.ensurePlaybackWorklet();
+		// Create and resume AudioContext synchronously inside the click gesture
+		// BEFORE any async worklet/device awaits so Chromium never leaves it suspended.
 		const Ctor =
 			window.AudioContext ??
 			(window as unknown as { webkitAudioContext?: typeof AudioContext })
@@ -294,9 +302,17 @@ export class ObservatoryVoiceMediaManager {
 		if (!Ctor) throw new Error("Web Audio API unavailable in this browser.");
 		const ctx = new Ctor({ latencyHint: "interactive" });
 		this.ctx = ctx;
-		void ctx.resume().catch(() => {});
+		const resumePromise =
+			ctx.state === "suspended" ? ctx.resume().catch(() => {}) : null;
 		this.down = new StreamResampler(ctx.sampleRate, this.inputRate);
 		this.chunker.reset();
+
+		await this.mixer.ensurePlaybackWorklet();
+		if (resumePromise) await resumePromise;
+		if (this.ctx !== ctx) {
+			void ctx.close().catch(() => {});
+			throw new Error("Voice session was stopped.");
+		}
 
 		if (this.inputSource === "glasses") {
 			await this.openGlassesStream();
@@ -307,7 +323,9 @@ export class ObservatoryVoiceMediaManager {
 		}
 		const stream = await this.openMacStream(this.micId);
 		if (this.ctx !== ctx) {
-			stream.getTracks().forEach((t) => t.stop());
+			stream.getTracks().forEach((t) => {
+				t.stop();
+			});
 			throw new Error("Voice session was stopped.");
 		}
 		await this.attachMacStream(stream);
@@ -328,6 +346,9 @@ export class ObservatoryVoiceMediaManager {
 	private async attachMacStream(stream: MediaStream): Promise<void> {
 		const ctx = this.ctx;
 		if (!ctx) return;
+		if (ctx.state === "suspended") {
+			await ctx.resume().catch(() => {});
+		}
 		this.stream = stream;
 		this.source = ctx.createMediaStreamSource(stream);
 		this.down?.reset();
@@ -354,19 +375,57 @@ export class ObservatoryVoiceMediaManager {
 				await ctx.audioWorklet.addModule("/audio/capture-worklet.js");
 				this.workletLoaded = true;
 			}
+			// Connect through a silent 0-gain sink to ctx.destination so Chromium
+			// always pulls the AudioWorkletNode render quantum.
 			const node = new AudioWorkletNode(ctx, CAPTURE_PROCESSOR, {
 				numberOfInputs: 1,
-				numberOfOutputs: 0,
+				numberOfOutputs: 1,
+				outputChannelCount: [1],
 				channelCount: 1,
 				channelCountMode: "explicit",
 			});
-			node.port.onmessage = (ev: MessageEvent<Float32Array>) =>
+			const silent = ctx.createGain();
+			silent.gain.value = 0;
+			let receivedAny = false;
+			let fallbackStop: (() => void) | null = null;
+			node.port.onmessage = (ev: MessageEvent<Float32Array>) => {
+				receivedAny = true;
 				this.handleMacSamples(ev.data);
+			};
 			source.connect(node);
+			node.connect(silent);
+			silent.connect(ctx.destination);
+
+			// Safety watchdog: if the worklet never emits within 800ms while the
+			// AudioContext is running, seamlessly switch to ScriptProcessor capture.
+			const watchdog = window.setTimeout(() => {
+				if (!receivedAny && this.ctx === ctx && this.source === source) {
+					this.workletFailed = true;
+					node.port.onmessage = null;
+					try {
+						source.disconnect(node);
+						node.disconnect();
+						silent.disconnect();
+					} catch {
+						// ignore
+					}
+					fallbackStop = this.startScriptCapture(ctx, source);
+				}
+			}, 800);
+
 			return () => {
+				window.clearTimeout(watchdog);
+				fallbackStop?.();
+				fallbackStop = null;
 				node.port.onmessage = null;
 				try {
 					source.disconnect(node);
+				} catch {
+					// ignore
+				}
+				try {
+					node.disconnect();
+					silent.disconnect();
 				} catch {
 					// ignore
 				}
@@ -507,7 +566,12 @@ export class ObservatoryVoiceMediaManager {
 	private emitChunks(chunks: Int16Array[]): void {
 		for (const c of chunks) {
 			if (this.sending && this.userAudio) {
-				this.userAudio(c.buffer.slice(0) as ArrayBuffer);
+				this.userAudio(
+					c.buffer.slice(
+						c.byteOffset,
+						c.byteOffset + c.byteLength,
+					) as ArrayBuffer,
+				);
 			} else {
 				this.held.push(c);
 			}
@@ -553,7 +617,9 @@ export class ObservatoryVoiceMediaManager {
 			void cancelGlassesVoice();
 		}
 		this.closeGlassesStream();
-		this.stream?.getTracks().forEach((t) => t.stop());
+		this.stream?.getTracks().forEach((t) => {
+			t.stop();
+		});
 		this.stream = null;
 		const ctx = this.ctx;
 		this.ctx = null;

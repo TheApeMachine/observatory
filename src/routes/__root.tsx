@@ -6,7 +6,7 @@ import {
 	Scripts,
 } from "@tanstack/solid-router";
 import { TanStackRouterDevtools } from "@tanstack/solid-router-devtools";
-import { Suspense } from "solid-js";
+import { createSignal, onMount, Show, Suspense } from "solid-js";
 import { HydrationScript } from "solid-js/web";
 
 import styleCss from "../styles/default/style.css?url";
@@ -64,6 +64,20 @@ export const Route = createRootRouteWithContext()({
 });
 
 function RootComponent() {
+	const [showDevtools, setShowDevtools] = createSignal(false);
+	onMount(() => {
+		try {
+			const sp = new URLSearchParams(window.location.search);
+			if (
+				sp.get("devtools") === "1" ||
+				localStorage.getItem("obs-devtools") === "1"
+			) {
+				setShowDevtools(true);
+			}
+		} catch {
+			// ignore
+		}
+	});
 	return (
 		<html lang="en">
 			<head>
@@ -74,7 +88,9 @@ function RootComponent() {
 			<body>
 				<Suspense>
 					<Outlet />
-					<TanStackRouterDevtools />
+					<Show when={showDevtools()}>
+						<TanStackRouterDevtools />
+					</Show>
 				</Suspense>
 				<Scripts />
 			</body>
