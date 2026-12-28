@@ -30,14 +30,22 @@ export function int16ToFloat(samples: Int16Array): Float32Array {
 	return out;
 }
 
-/** Stateful linear stream resampler carrying fractional phase across chunks. */
+/**
+ * Stateful streaming resampler matching locally-uncensored:
+ * - Downsampling (srcRate > dstRate): fractional box-averaging (anti-aliasing low-pass)
+ * - Upsampling (srcRate < dstRate): linear interpolation carrying fractional phase
+ */
 export class StreamResampler {
 	private readonly srcRate: number;
 	private readonly dstRate: number;
 	private readonly step: number;
+	// Upsampler state
 	private phase = 0;
 	private prev = 0;
 	private hasPrev = false;
+	// Downsampler box-averaging state
+	private accum = 0;
+	private filled = 0;
 
 	constructor(srcRate: number, dstRate: number) {
 		this.srcRate = srcRate;
@@ -49,17 +57,57 @@ export class StreamResampler {
 		this.phase = 0;
 		this.prev = 0;
 		this.hasPrev = false;
+		this.accum = 0;
+		this.filled = 0;
 	}
 
 	push(input: Float32Array): Float32Array {
 		if (input.length === 0) return new Float32Array(0);
 		if (this.srcRate === this.dstRate) return input.slice();
+		if (this.srcRate > this.dstRate) {
+			return this.downsample(input);
+		}
+		return this.upsample(input);
+	}
 
-		const est = Math.ceil((input.length + 2) / this.step) + 2;
-		const out: number[] = [];
-		out.length = 0;
-		let pos = this.phase;
+	private downsample(input: Float32Array): Float32Array {
+		const step = this.step;
+		const maxOut = Math.ceil((input.length + this.filled) / step) + 1;
+		const out = new Float32Array(maxOut);
+		let outIdx = 0;
+		let accum = this.accum;
+		let filled = this.filled;
+
+		for (let i = 0; i < input.length; i++) {
+			const x = input[i];
+			let remaining = 1.0;
+			while (remaining > 0) {
+				const need = step - filled;
+				if (remaining >= need) {
+					accum += x * need;
+					out[outIdx++] = accum / step;
+					accum = 0;
+					filled = 0;
+					remaining -= need;
+				} else {
+					accum += x * remaining;
+					filled += remaining;
+					remaining = 0;
+				}
+			}
+		}
+
+		this.accum = accum;
+		this.filled = filled;
+		return out.subarray(0, outIdx);
+	}
+
+	private upsample(input: Float32Array): Float32Array {
 		const len = input.length;
+		const maxOut = Math.ceil((len + 2) / this.step) + 2;
+		const out = new Float32Array(maxOut);
+		let outIdx = 0;
+		let pos = this.phase;
 
 		while (pos < len) {
 			let s: number;
@@ -74,14 +122,14 @@ export class StreamResampler {
 				const b = i0 + 1 < len ? input[i0 + 1] : a;
 				s = a + (b - a) * frac;
 			}
-			out.push(s);
+			out[outIdx++] = s;
 			pos += this.step;
 		}
-		void est;
+
 		this.prev = input[len - 1];
 		this.hasPrev = true;
 		this.phase = pos - len;
-		return Float32Array.from(out);
+		return out.subarray(0, outIdx);
 	}
 }
 

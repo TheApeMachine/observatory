@@ -11,6 +11,7 @@ Pipeline flow:
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from typing import Any, Optional
 
@@ -79,7 +80,7 @@ from turn_detector import create_pipecat_turn_analyzer
 
 AUDIO_IN_RATE = 16000
 AUDIO_OUT_RATE = 24000
-VAD_MIN_VOLUME = 0.3
+VAD_MIN_VOLUME = 0.5
 PREWARM_TIMEOUT_SECS = 60.0
 PUSH_TO_TALK_RELEASE_SECS = 0.15
 THINKING_FIELDS = ("reasoning_effort", "extra_body")
@@ -245,31 +246,9 @@ class ObservatoryChatLLMService(OpenAILLMService):
         params = super().build_chat_completion_params(params_from_context)
         messages = list(params.get("messages") or [])
 
-        # Inject fast (<5ms) live workspace grounding from CollaborativeBrain
-        if self._brain is not None:
-            q = self._latest_user_text(params)
-            grounding = self._brain.query_os_context(q) if q else ""
-            briefing = self._brain.format_briefing()
-            blocks = []
-            if briefing:
-                blocks.append(f"LIVE WORKSPACE BRIEFING:\n{briefing}")
-            if grounding:
-                blocks.append(f"RELEVANT LIVE STATE:\n{grounding}")
-            if blocks:
-                ctx_text = "\n\n".join(blocks)
-                if (
-                    messages
-                    and isinstance(messages[0], dict)
-                    and messages[0].get("role") == "system"
-                    and isinstance(messages[0].get("content"), str)
-                ):
-                    messages[0] = {
-                        **messages[0],
-                        "content": f"{messages[0]['content']}\n\n{ctx_text}",
-                    }
-                else:
-                    messages.insert(0, {"role": "system", "content": ctx_text})
-
+        # Keep messages[0] (the system prompt) static across turns so local LLM
+        # servers (Ollama, llama.cpp, LM Studio, MLX/MTPLX) reuse their prewarmed
+        # prompt KV cache instead of re-prefilling from token 0 every turn.
         if self._turn.direct:
             if self._turn.bare:
                 for key in list(self._settings.extra) + list(self._direct_extra):
@@ -824,6 +803,12 @@ def build_worker(
                     break
         if user_text:
             brain.commit_turn_history(user_text, assistant_text, interrupted=False)
+
+        # Disabled by default to match locally-uncensored: firing a second LLM
+        # completion right after every turn contends with the local GPU and
+        # evicts the voice conversation's KV cache. Opt-in via env var.
+        if os.environ.get("OBSERVATORY_ENABLE_VOICE_OBSERVER") != "1":
+            return
 
         async def _observe() -> None:
             try:

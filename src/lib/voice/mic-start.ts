@@ -17,7 +17,7 @@ export const FIRST_SPEECH_GUARD_SECS = 0.6;
 export const FIRST_SPEECH_GUARD_MAX_SECS = 1.5;
 
 export const HELD_MIC_SECS = 60;
-const HELD_PLAYOUT_FACTOR = 4;
+const HELD_PLAYOUT_FACTOR = 8;
 
 export class FirstSpeechGuard {
 	private armed = false;

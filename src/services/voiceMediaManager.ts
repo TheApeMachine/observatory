@@ -42,6 +42,7 @@ export type VoiceInputSource = "mac" | "glasses";
 
 const CAPTURE_PROCESSOR = "observatory-voice-capture";
 const HELD_STEP_MS = 20;
+const loadedCaptureContexts = new WeakSet<AudioContext>();
 
 function base64ToInt16(b64: string): Int16Array {
 	const bin = atob(b64);
@@ -69,7 +70,6 @@ export class ObservatoryVoiceMediaManager {
 	private stream: MediaStream | null = null;
 	private source: MediaStreamAudioSourceNode | null = null;
 	private stopCapture: (() => void) | null = null;
-	private workletLoaded = false;
 	private workletFailed = false;
 	private settlingStop: (() => void) | null = null;
 
@@ -293,24 +293,19 @@ export class ObservatoryVoiceMediaManager {
 	}
 
 	private async open(): Promise<void> {
-		// Create and resume AudioContext synchronously inside the click gesture
-		// BEFORE any async worklet/device awaits so Chromium never leaves it suspended.
-		const Ctor =
-			window.AudioContext ??
-			(window as unknown as { webkitAudioContext?: typeof AudioContext })
-				.webkitAudioContext;
-		if (!Ctor) throw new Error("Web Audio API unavailable in this browser.");
-		const ctx = new Ctor({ latencyHint: "interactive" });
+		// Reuse the single shared interactive AudioContext from ObservatoryAudioMixer
+		// synchronously inside the click gesture so mic capture and bot playback share
+		// one AudioContext (lowest latency + reliable browser AEC on macOS).
+		const ctx = this.mixer.getAudioContext();
+		if (!ctx) throw new Error("Web Audio API unavailable in this browser.");
 		this.ctx = ctx;
 		const resumePromise =
 			ctx.state === "suspended" ? ctx.resume().catch(() => {}) : null;
 		this.down = new StreamResampler(ctx.sampleRate, this.inputRate);
 		this.chunker.reset();
 
-		await this.mixer.ensurePlaybackWorklet();
 		if (resumePromise) await resumePromise;
 		if (this.ctx !== ctx) {
-			void ctx.close().catch(() => {});
 			throw new Error("Voice session was stopped.");
 		}
 
@@ -371,9 +366,9 @@ export class ObservatoryVoiceMediaManager {
 			return null;
 		}
 		try {
-			if (!this.workletLoaded) {
+			if (!loadedCaptureContexts.has(ctx)) {
 				await ctx.audioWorklet.addModule("/audio/capture-worklet.js");
-				this.workletLoaded = true;
+				loadedCaptureContexts.add(ctx);
 			}
 			// Connect through a silent 0-gain sink to ctx.destination so Chromium
 			// always pulls the AudioWorkletNode render quantum.
@@ -621,15 +616,10 @@ export class ObservatoryVoiceMediaManager {
 			t.stop();
 		});
 		this.stream = null;
-		const ctx = this.ctx;
 		this.ctx = null;
 		this.down = null;
 		this.g2Down = null;
-		this.workletLoaded = false;
 		this.micLevel = 0;
 		this.mixer.setMicLevel(0);
-		if (ctx && ctx.state !== "closed") {
-			void ctx.close().catch(() => {});
-		}
 	}
 }
