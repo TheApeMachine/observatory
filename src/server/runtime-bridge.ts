@@ -1593,12 +1593,19 @@ async function runExternalHttpFetch(
 		return { ok: false, error: "URL must start with http:// or https://" };
 	}
 	const { fetchWithRedirectGuard } = await import("./warden-policy");
-	const { resolveVaultRefs } = await import("./secrets-vault");
+	const { hasVaultRef } = await import("./secrets-vault");
 	const method =
 		String(args.method ?? "GET").toUpperCase() === "POST" ? "POST" : "GET";
 	const body = typeof args.body === "string" ? args.body : undefined;
 	const rawHeaders = typeof args.headersJson === "string" ? args.headersJson : undefined;
-	const customHeaders = parseCustomHeaders(resolveVaultRefs(rawHeaders));
+	if (hasVaultRef(rawHeaders)) {
+		return {
+			ok: false,
+			error:
+				"Warden blocked vault:// secret resolution in ad-hoc ext_http_fetch. Store credentials on a configured http-source or http-sink node instead.",
+		};
+	}
+	const customHeaders = parseCustomHeaders(rawHeaders);
 	try {
 		const res = await fetchWithRedirectGuard(
 			url,
@@ -1997,7 +2004,8 @@ async function invokeMcpServerTool(
 	args: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
 	try {
-		const res = await fetchWithTimeout(
+		const { fetchWithRedirectGuard } = await import("./warden-policy");
+		const res = await fetchWithRedirectGuard(
 			url,
 			{
 				method: "POST",
@@ -2015,7 +2023,7 @@ async function invokeMcpServerTool(
 					},
 				}),
 			},
-			10000,
+			{ kind: "llm", timeoutMs: 10000 },
 		);
 		if (!res.ok) {
 			return { ok: false, error: `MCP HTTP ${res.status}` };
@@ -4741,7 +4749,8 @@ export const probeMcpServer = createServerFn({ method: "POST" })
 			error?: string;
 		}> => {
 			try {
-				const res = await fetchWithTimeout(
+				const { fetchWithRedirectGuard } = await import("./warden-policy");
+				const res = await fetchWithRedirectGuard(
 					data.url,
 					{
 						method: "POST",
@@ -4756,7 +4765,7 @@ export const probeMcpServer = createServerFn({ method: "POST" })
 							params: {},
 						}),
 					},
-					3000,
+					{ kind: "llm", timeoutMs: 3000 },
 				);
 				if (!res.ok) {
 					return {
@@ -4884,8 +4893,28 @@ export const executeHttpSourceNode = createServerFn({ method: "POST" })
 				};
 			}
 			const { fetchWithRedirectGuard, WardenPolicyError } = await import("./warden-policy");
-			const { resolveVaultRefs } = await import("./secrets-vault");
+			const { hasVaultRef, resolveVaultRefs } = await import("./secrets-vault");
 			const method = data.method === "POST" ? "POST" : "GET";
+			if (hasVaultRef(data.headersJson)) {
+				const parsedTarget = new URL(url);
+				const isLoopback =
+					parsedTarget.hostname === "localhost" ||
+					parsedTarget.hostname === "127.0.0.1" ||
+					parsedTarget.hostname === "::1";
+				if (parsedTarget.protocol !== "https:" && !isLoopback) {
+					return {
+						ok: false,
+						status: 0,
+						contentType: "",
+						detectedFormat: "text",
+						latencyMs: Date.now() - started,
+						payloadJson: "null",
+						itemCount: 0,
+						error:
+							"Warden blocked sending vault:// secrets over plaintext HTTP to a remote host.",
+					};
+				}
+			}
 			const customHeaders = parseCustomHeaders(resolveVaultRefs(data.headersJson));
 			try {
 				const res = await fetchWithRedirectGuard(
@@ -5054,9 +5083,26 @@ export const executeHttpSinkNode = createServerFn({ method: "POST" })
 				};
 			}
 			const { fetchWithRedirectGuard, WardenPolicyError } = await import("./warden-policy");
-			const { resolveVaultRefs } = await import("./secrets-vault");
+			const { hasVaultRef, resolveVaultRefs } = await import("./secrets-vault");
 			const method =
 				data.method === "PUT" || data.method === "PATCH" ? data.method : "POST";
+			if (hasVaultRef(data.headersJson)) {
+				const parsedTarget = new URL(url);
+				const isLoopback =
+					parsedTarget.hostname === "localhost" ||
+					parsedTarget.hostname === "127.0.0.1" ||
+					parsedTarget.hostname === "::1";
+				if (parsedTarget.protocol !== "https:" && !isLoopback) {
+					return {
+						ok: false,
+						status: 0,
+						latencyMs: Date.now() - started,
+						responsePreview: "",
+						error:
+							"Warden blocked sending vault:// secrets over plaintext HTTP to a remote webhook.",
+					};
+				}
+			}
 			const customHeaders = parseCustomHeaders(resolveVaultRefs(data.headersJson));
 			const bodyStr = data.body ?? "";
 			const looksJson =
@@ -5239,13 +5285,16 @@ export const synthesizeOpenAiSpeech = createServerFn({ method: "POST" })
 					: base.endsWith("/v1")
 						? `${base}/audio/speech`
 						: `${base}/v1/audio/speech`;
+				const { fetchWithRedirectGuard } = await import("./warden-policy");
+				const { resolveVaultRefs } = await import("./secrets-vault");
 				const headers: Record<string, string> = {
 					"Content-Type": "application/json",
 				};
-				const key = data.apiKey?.trim() || getServerEnv("OPENAI_API_KEY");
+				const key =
+					resolveVaultRefs(data.apiKey)?.trim() || getServerEnv("OPENAI_API_KEY");
 				if (key) headers.Authorization = `Bearer ${key}`;
 
-				const res = await fetchWithTimeout(
+				const res = await fetchWithRedirectGuard(
 					url,
 					{
 						method: "POST",
@@ -5257,7 +5306,7 @@ export const synthesizeOpenAiSpeech = createServerFn({ method: "POST" })
 							response_format: "mp3",
 						}),
 					},
-					12000,
+					{ kind: "llm", timeoutMs: 12000 },
 				);
 				if (!res.ok) {
 					return { ok: false, error: `TTS HTTP ${res.status}` };
@@ -5428,6 +5477,7 @@ export const computeEmbeddingFn = createServerFn({ method: "POST" })
 			return { ok: false, embedding: null };
 		}
 		try {
+			const { fetchWithRedirectGuard } = await import("./warden-policy");
 			const { resolveVaultRefs } = await import("./secrets-vault");
 			const key = resolveVaultRefs(data.apiKey);
 			const endpoint = baseUrl.endsWith("/v1")
@@ -5435,7 +5485,7 @@ export const computeEmbeddingFn = createServerFn({ method: "POST" })
 				: `${baseUrl}/v1/embeddings`;
 			const headers: Record<string, string> = { "Content-Type": "application/json" };
 			if (key) headers.Authorization = `Bearer ${key}`;
-			const res = await fetchWithTimeout(
+			const res = await fetchWithRedirectGuard(
 				endpoint,
 				{
 					method: "POST",
@@ -5445,7 +5495,7 @@ export const computeEmbeddingFn = createServerFn({ method: "POST" })
 						input: data.text.slice(0, 2000),
 					}),
 				},
-				3500,
+				{ kind: "llm", timeoutMs: 3500 },
 			);
 			if (!res.ok) return { ok: false, embedding: null };
 			const json = (await res.json()) as { data?: Array<{ embedding?: number[] }> };
@@ -5638,12 +5688,13 @@ export const analyzeVisionImageFn = createServerFn({ method: "POST" })
 					? `${baseUrl}/chat/completions`
 					: `${baseUrl}/v1/chat/completions`;
 			try {
+				const { fetchWithRedirectGuard } = await import("./warden-policy");
 				const { resolveVaultRefs } = await import("./secrets-vault");
 				const key = resolveVaultRefs(data.apiKey);
 				const headers: Record<string, string> = { "Content-Type": "application/json" };
 				if (key) headers.Authorization = `Bearer ${key}`;
 				const model = data.model?.trim() || "qwen2.5vl";
-				const res = await fetchWithTimeout(
+				const res = await fetchWithRedirectGuard(
 					endpoint,
 					{
 						method: "POST",
@@ -5669,7 +5720,7 @@ export const analyzeVisionImageFn = createServerFn({ method: "POST" })
 							],
 						}),
 					},
-					22000,
+					{ kind: "llm", timeoutMs: 22000 },
 				);
 				if (!res.ok) {
 					return {

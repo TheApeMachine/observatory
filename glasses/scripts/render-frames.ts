@@ -5,7 +5,7 @@
  * Usage: npm run frames   →  out/frames/*.png
  *
  * Outputs, per view and timestamp:
- *   - raw 576x144 quantized frame (exactly what gets tiled to the glasses)
+ *   - raw 576x262 quantized frame (exactly what gets tiled to the glasses)
  *   - 2x nearest-neighbor upscale for human/vision inspection
  */
 

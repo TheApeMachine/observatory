@@ -12,19 +12,26 @@ export type WorkspaceListener = (ws: GlassesWorkspace, status: RelayStatus) => v
  *             this folder) for live workspace snapshots pushed by the main
  *             app. Falls back to demo data when the relay is unreachable.
  */
+const DEFAULT_RELAY_URL =
+  (typeof import.meta !== "undefined" &&
+    (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_RELAY_URL) ||
+  (typeof window !== "undefined" && window.location?.hostname
+    ? `${window.location.protocol}//${window.location.hostname}:3010`
+    : "http://127.0.0.1:3010");
+
 export class DataSource {
   private mock = createMockWorkspace();
   private listeners = new Set<WorkspaceListener>();
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private demoTimer: ReturnType<typeof setInterval> | null = null;
-  private relayUrl = "http://192.168.0.93:3010";
+  private relayUrl = DEFAULT_RELAY_URL;
   private lastGood: GlassesWorkspace | null = null;
   private started = false;
   private startedAt = 0;
 
   status: RelayStatus = {
     mode: "relay",
-    url: "http://192.168.0.93:3010",
+    url: DEFAULT_RELAY_URL,
     state: "idle",
     lastSyncAt: 0,
     lastError: "",

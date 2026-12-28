@@ -15,6 +15,7 @@ interface MemoryStarMeta {
 	key: string;
 	value?: string;
 	sourceAgent?: string;
+	hitCount?: number;
 	accessCount?: number;
 	tags?: string[];
 	links?: string[];
@@ -158,7 +159,8 @@ function renderMemoryScreenCanvas(
 	// Source / Hits metadata
 	c.font = "500 18px ui-monospace, SFMono-Regular, Menlo, monospace";
 	c.fillStyle = "rgba(148, 163, 184, 0.88)";
-	const meta = `HITS: ${mem.accessCount ?? 0}  ·  ${mem.sourceAgent || "Observatory OS"}`;
+	const hits = mem.hitCount ?? mem.accessCount ?? 0;
+	const meta = `HITS: ${hits}  ·  ${mem.sourceAgent || "Observatory OS"}`;
 	c.fillText(meta, 38 + badgeW + 22, 56);
 
 	// Close button (top-right, UV x: 0.90..0.97, y: 0.88..0.97)
@@ -763,7 +765,7 @@ const plugin: ObservatoryPlugin = {
 						: undefined;
 
 					if (selectedMem && selectedStar) {
-						const scrSig = `${selectedMem.id}:${selectedMem.key}:${selectedMem.value ?? ""}:${selectedMem.accessCount ?? 0}`;
+						const scrSig = `${selectedMem.id}:${selectedMem.key}:${selectedMem.value ?? ""}:${selectedMem.hitCount ?? selectedMem.accessCount ?? 0}:${selectedMem.sourceAgent ?? ""}`;
 						if (scrSig !== lastScreenSig) {
 							lastScreenSig = scrSig;
 							const neighbors = memories

@@ -173,7 +173,6 @@ interface IsometricGridProps {
 	reelSnapshotUrl?: string | null;
 	reelNodeId?: string | null;
 	g2Active?: boolean;
-	timeMachineNodes?: Array<{ id: string; grid: [number, number] }> | null;
 	eclipse?: { startedAt: number; durationMs: number } | null;
 	pinArcSeq?: number;
 	pinArcFromId?: string | null;
@@ -185,6 +184,8 @@ interface IsometricGridProps {
 		category: string;
 		key: string;
 		value?: string;
+		sourceAgent?: string;
+		hitCount?: number;
 		tags?: string[];
 		links?: string[];
 		embedding?: number[];
@@ -279,15 +280,6 @@ interface IsometricGridProps {
 			kind: string;
 		}>;
 	}) => void;
-}
-
-interface ProjectedMemoryTag {
-	id: string;
-	key: string;
-	category: string;
-	x: number;
-	y: number;
-	visible: boolean;
 }
 
 interface ProjectedLabel {
@@ -405,7 +397,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 	const [cameraMode, setCameraMode] = createSignal<
 		"overview" | "focus" | "top" | "low" | "sky"
 	>("overview");
-	const [memoryTags, setMemoryTags] = createSignal<ProjectedMemoryTag[]>([]);
 	const [hoveredMemoryStarId, setHoveredMemoryStarId] = createSignal<
 		string | null
 	>(null);
@@ -803,7 +794,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			y: number;
 			z: number;
 		}> = [];
-		let lastMemoryTagsSig = "";
 
 		// Exponential depth fog + rich nocturnal obsidian-indigo skydome for strong figure-ground contrast
 		scene.fog = new THREE.FogExp2(0x040812, 0.0085);
@@ -919,29 +909,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		floorMesh.receiveShadow = true;
 		world.add(floorMesh);
 
-		// 4D Time Machine translucent amber ghost silhouette group
-		const tmGroup = new THREE.Group();
-		tmGroup.name = "time-machine-ghosts";
-		world.add(tmGroup);
-		const tmGeo = new THREE.BoxGeometry(
-			config.plinth.size * 0.88,
-			0.9,
-			config.plinth.size * 0.88,
-		);
-		const tmMat = new THREE.MeshBasicMaterial({
-			color: 0xf59e0b,
-			transparent: true,
-			opacity: 0.16,
-			depthWrite: false,
-		});
-		const tmEdgeGeo = new THREE.EdgesGeometry(tmGeo);
-		const tmEdgeMat = new THREE.LineBasicMaterial({
-			color: 0xfbbf24,
-			transparent: true,
-			opacity: 0.58,
-		});
-		let lastTmSig = "";
-
 		// Subtle low-res planar reflection gleaming softly through the brushed dark slate tabletop
 		let reflectorGeo = new THREE.PlaneGeometry(
 			PLATE_SPAN - 0.16,
@@ -1001,9 +968,13 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		world.add(pedestalMesh);
 
 		// Multi-tiered machined aerospace chamfer skirt + recessed OS-health perimeter light trough
-		const troughGeo = new THREE.EdgesGeometry(
-			new THREE.BoxGeometry(PLATE_SPAN + 0.34, 0.04, PLATE_SPAN + 0.34),
-		);
+		const buildTroughGeo = (span: number) => {
+			const box = new THREE.BoxGeometry(span + 0.34, 0.04, span + 0.34);
+			const edges = new THREE.EdgesGeometry(box);
+			box.dispose();
+			return edges;
+		};
+		let troughGeo = buildTroughGeo(PLATE_SPAN);
 		const troughMat = new THREE.LineBasicMaterial({
 			color: 0x38bdf8,
 			transparent: true,
@@ -1015,24 +986,25 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		perimeterTroughLine.position.y = -0.26;
 		world.add(perimeterTroughLine);
 
-		// Precision etched coordinate ruler ticks (-2..+2) glowing faintly along the rim
-		const rulerPts: number[] = [];
-		const rEdge = PLATE_SPAN * 0.5 + 0.08;
-		for (let i = -GRID_HALF; i <= GRID_HALF; i++) {
-			const pos = i * GRID_STEP;
-			const tickLen = i === 0 ? 0.42 : 0.24;
-			// North & South rim ticks
-			rulerPts.push(pos, 0.012, -rEdge, pos, 0.012, -rEdge - tickLen);
-			rulerPts.push(pos, 0.012, rEdge, pos, 0.012, rEdge + tickLen);
-			// East & West rim ticks
-			rulerPts.push(-rEdge, 0.012, pos, -rEdge - tickLen, 0.012, pos);
-			rulerPts.push(rEdge, 0.012, pos, rEdge + tickLen, 0.012, pos);
-		}
-		const rulerGeo = new THREE.BufferGeometry();
-		rulerGeo.setAttribute(
-			"position",
-			new THREE.Float32BufferAttribute(rulerPts, 3),
-		);
+		// Precision etched coordinate ruler ticks glowing faintly along the rim
+		const buildRulerGeo = (span: number, half: number) => {
+			const pts: number[] = [];
+			const rEdge = span * 0.5 + 0.08;
+			for (let i = -half; i <= half; i++) {
+				const pos = i * GRID_STEP;
+				const tickLen = i === 0 ? 0.42 : 0.24;
+				// North & South rim ticks
+				pts.push(pos, 0.012, -rEdge, pos, 0.012, -rEdge - tickLen);
+				pts.push(pos, 0.012, rEdge, pos, 0.012, rEdge + tickLen);
+				// East & West rim ticks
+				pts.push(-rEdge, 0.012, pos, -rEdge - tickLen, 0.012, pos);
+				pts.push(rEdge, 0.012, pos, rEdge + tickLen, 0.012, pos);
+			}
+			const geo = new THREE.BufferGeometry();
+			geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+			return geo;
+		};
+		let rulerGeo = buildRulerGeo(PLATE_SPAN, GRID_HALF);
 		const rulerMat = new THREE.LineBasicMaterial({
 			color: 0x7dd3fc,
 			transparent: true,
@@ -1101,19 +1073,20 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		world.add(emitterWellGroup);
 
 		// Blueprint / Holodeck Laser Scan-Grid Overlay (activates during Ghost / TimeMachine / Holodeck)
-		const bpGridPts: number[] = [];
-		const bpHalf = PLATE_SPAN * 0.5;
-		const bpStep = PLATE_SPAN / 16;
-		for (let i = 0; i <= 16; i++) {
-			const c = -bpHalf + i * bpStep;
-			bpGridPts.push(c, 0.024, -bpHalf, c, 0.024, bpHalf);
-			bpGridPts.push(-bpHalf, 0.024, c, bpHalf, 0.024, c);
-		}
-		const bpGridGeo = new THREE.BufferGeometry();
-		bpGridGeo.setAttribute(
-			"position",
-			new THREE.Float32BufferAttribute(bpGridPts, 3),
-		);
+		const buildBlueprintGridGeo = (span: number) => {
+			const pts: number[] = [];
+			const half = span * 0.5;
+			const step = span / 16;
+			for (let i = 0; i <= 16; i++) {
+				const c = -half + i * step;
+				pts.push(c, 0.024, -half, c, 0.024, half);
+				pts.push(-half, 0.024, c, half, 0.024, c);
+			}
+			const geo = new THREE.BufferGeometry();
+			geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+			return geo;
+		};
+		let bpGridGeo = buildBlueprintGridGeo(PLATE_SPAN);
 		const bpGridMat = new THREE.LineBasicMaterial({
 			color: 0x38bdf8,
 			transparent: true,
@@ -1572,6 +1545,21 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			tmpRimBox.dispose();
 			rimLine.geometry = rimGeo;
 			oldRim.dispose();
+
+			const oldTrough = troughGeo;
+			troughGeo = buildTroughGeo(PLATE_SPAN);
+			perimeterTroughLine.geometry = troughGeo;
+			oldTrough.dispose();
+
+			const oldRuler = rulerGeo;
+			rulerGeo = buildRulerGeo(PLATE_SPAN, currentGridHalf);
+			rulerTicks.geometry = rulerGeo;
+			oldRuler.dispose();
+
+			const oldBpGrid = bpGridGeo;
+			bpGridGeo = buildBlueprintGridGeo(PLATE_SPAN);
+			blueprintScanGrid.geometry = bpGridGeo;
+			oldBpGrid.dispose();
 
 			positionCornerBrackets(PLATE_SPAN);
 			rebuildSlotGrid(currentGridHalf);
@@ -4793,30 +4781,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					}
 				}
 
-				// Update 4D Time Machine amber ghost silhouettes when scrubbing history
-				const tmList = props.timeMachineNodes ?? null;
-				const tmSig = tmList
-					? tmList.map((n) => `${n.id}@${n.grid[0]},${n.grid[1]}`).join("|")
-					: "";
-				if (tmSig !== lastTmSig) {
-					lastTmSig = tmSig;
-					while (tmGroup.children.length > 0)
-						tmGroup.remove(tmGroup.children[0]);
-					if (tmList) {
-						for (const tn of tmList) {
-							const gMesh = new THREE.Mesh(tmGeo, tmMat);
-							const gEdge = new THREE.LineSegments(tmEdgeGeo, tmEdgeMat);
-							gMesh.add(gEdge);
-							gMesh.position.set(
-								tn.grid[0] * GRID_STEP,
-								0.55,
-								tn.grid[1] * GRID_STEP,
-							);
-							tmGroup.add(gMesh);
-						}
-					}
-				}
-
 				// Pure zero-sum oscillating camera breath (zero cumulative drift!)
 				if (!reducedMotion && !camTween && now > userCameraOverrideUntil) {
 					const prevT = t - dt;
@@ -5275,31 +5239,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					}
 				}
 
-				// Project floating monospace tags beside Memory Sky constellations during Sky View
-				if (skyView && latestMemoryStars.length > 0) {
-					const mTags: ProjectedMemoryTag[] = latestMemoryStars.map((st) => {
-						proj.set(st.x, st.y, st.z).project(camera);
-						return {
-							id: st.id,
-							key: st.key,
-							category: st.category,
-							x: Math.round(((proj.x + 1) / 2) * width),
-							y: Math.round(((1 - proj.y) / 2) * height),
-							visible: proj.z > -1 && proj.z < 1,
-						};
-					});
-					const mSig = mTags
-						.map((m) => `${m.id}:${m.x},${m.y},${m.visible ? 1 : 0}`)
-						.join("|");
-					if (mSig !== lastMemoryTagsSig) {
-						lastMemoryTagsSig = mSig;
-						setMemoryTags(mTags);
-					}
-				} else if (lastMemoryTagsSig !== "") {
-					lastMemoryTagsSig = "";
-					setMemoryTags([]);
-				}
-
 				// Hold-Alt Ash Thorp Smoked-Glass X-Ray + Chiaroscuro Subgraph Spotlight (dirty-checked!)
 				const xray = Boolean(props.xrayActive);
 				let spotlightSig = `${props.selectedId ?? ""}|${xray ? 1 : 0}|${rigs.size}|${conduitRigs.length}#`;
@@ -5544,10 +5483,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			contactAoMat.dispose();
 			reflectorGeo.dispose();
 			tableReflector.dispose();
-			tmGeo.dispose();
-			tmMat.dispose();
-			tmEdgeGeo.dispose();
-			tmEdgeMat.dispose();
 			composer.dispose();
 			composerTarget.dispose();
 			matCageGeo.dispose();
@@ -5858,49 +5793,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 							</div>
 						</Show>
 					)}
-				</Show>
-
-				{/* Floating Interactive Monospace Tags beside Memory Sky Constellations in Sky View */}
-				<Show when={props.skyViewActive && memoryTags().length > 0}>
-					<Index each={memoryTags()}>
-						{(tag) => (
-							<Show when={tag().visible}>
-								<button
-									type="button"
-									onClick={() => props.onSelectMemoryStar?.(tag().id)}
-									style={{
-										position: "absolute",
-										left: "0",
-										top: "0",
-										transform: `translate(${tag().x + 12}px, ${tag().y - 10}px)`,
-										"pointer-events": "auto",
-										cursor: "pointer",
-										"font-family":
-											"ui-monospace, SFMono-Regular, Menlo, monospace",
-										"font-size": "10px",
-										"letter-spacing": "0.1em",
-										"text-transform": "uppercase",
-										padding: "3px 7px",
-										"border-radius": "5px",
-										background: "rgba(6, 12, 24, 0.82)",
-										border: `1px solid ${
-											tag().category === "preference"
-												? "rgba(251,191,36,0.55)"
-												: tag().category === "watch"
-													? "rgba(34,211,238,0.55)"
-													: tag().category === "finding"
-														? "rgba(52,211,153,0.55)"
-														: "rgba(167,139,250,0.55)"
-										}`,
-										color: "rgba(226, 232, 240, 0.96)",
-										"white-space": "nowrap",
-									}}
-								>
-									✦ {tag().category.slice(0, 4)} · {tag().key}
-								</button>
-							</Show>
-						)}
-					</Index>
 				</Show>
 
 				{/* Live Cursor Badge While Dragging a 3D Wire */}

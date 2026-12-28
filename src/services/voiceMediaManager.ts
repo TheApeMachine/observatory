@@ -8,9 +8,9 @@
  * - Even Realities G2 Glasses Mic: consumes `/api/voice/stream` SSE from the
  *   relay, resamples PCM to 16 kHz Int16 512-sample frames, and emits to Pipecat.
  * - Playback: forwards incoming 24 kHz Int16 bot audio straight into
- *   `ObservatoryAudioMixer.enqueueDuplexPcm()` so the 3D Master OS Head
- *   52-blendshape lip-sync, `pcm-playback.worklet.js`, and alert/room-tone
- *   ducking continue working seamlessly.
+ *   `ObservatoryAudioMixer.enqueueDuplexPcm()` (direct AudioBufferSourceNode
+ *   scheduling on the shared AudioContext) so the 3D Master OS Head
+ *   52-blendshape lip-sync and alert/room-tone ducking continue working seamlessly.
  */
 
 import type { PipecatClientOptions, Tracks } from "@pipecat-ai/client-js";

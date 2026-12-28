@@ -16,12 +16,10 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Optional
+from typing import Any, Optional
 
 import aiohttp
 
-ACTION_TAG_OPEN = "[[OS_ACTION:"
-ACTION_TAG_CLOSE = "]]"
 THINK_OPEN = "<think>"
 THINK_CLOSE = "</think>"
 
@@ -75,132 +73,6 @@ class ThinkStripper:
         rest = self._buf
         self._buf = ""
         return rest
-
-
-class OsActionExtractor:
-    """
-    Incrementally extracts and strips `[[OS_ACTION: {...}]]` tags so bracket
-    syntax or JSON never leaks into TTS.
-    """
-
-    def __init__(self) -> None:
-        self._buf = ""
-        self._in_tag = False
-        self._tag_buf = ""
-        self.actions: list[dict[str, str]] = []
-
-    def feed(self, chunk: str) -> str:
-        self._buf += chunk
-        out: list[str] = []
-        while self._buf:
-            if self._in_tag:
-                idx = self._buf.find(ACTION_TAG_CLOSE)
-                if idx == -1:
-                    self._tag_buf += self._buf
-                    self._buf = ""
-                    break
-                self._tag_buf += self._buf[:idx]
-                self._buf = self._buf[idx + len(ACTION_TAG_CLOSE) :]
-                self._in_tag = False
-                self._parse_tag(self._tag_buf.strip())
-                self._tag_buf = ""
-            else:
-                idx = self._buf.find(ACTION_TAG_OPEN)
-                if idx == -1:
-                    hold = 0
-                    for k in range(min(len(ACTION_TAG_OPEN) - 1, len(self._buf)), 0, -1):
-                        if self._buf.endswith(ACTION_TAG_OPEN[:k]):
-                            hold = k
-                            break
-                    if hold > 0:
-                        out.append(self._buf[:-hold])
-                        self._buf = self._buf[-hold:]
-                    else:
-                        out.append(self._buf)
-                        self._buf = ""
-                    break
-                if idx > 0:
-                    out.append(self._buf[:idx])
-                self._buf = self._buf[idx + len(ACTION_TAG_OPEN) :]
-                self._in_tag = True
-                self._tag_buf = ""
-        return "".join(out)
-
-    def flush(self) -> str:
-        if self._in_tag:
-            # Drop incomplete tag rather than speaking broken JSON
-            self._in_tag = False
-            self._tag_buf = ""
-            self._buf = ""
-            return ""
-        rest = self._buf
-        self._buf = ""
-        return rest
-
-    def _parse_tag(self, raw: str) -> None:
-        try:
-            obj = json.loads(raw)
-            if not isinstance(obj, dict):
-                return
-            goal = str(obj.get("goal", "")).strip()
-            title = str(obj.get("title", "")).strip() or goal[:42]
-            if goal:
-                self.actions.append({"title": title, "goal": goal})
-        except Exception:
-            pass
-
-
-class ClauseChunker:
-    """
-    Eager first-clause chunker for ultra-low time-to-first-audio:
-      - First clause flushes on `.`, `!`, `?`, OR `,`/`;`/`—` once >= 32 chars.
-      - Subsequent clauses flush on sentence boundaries (`.`, `!`, `?`).
-    """
-
-    def __init__(self, first_clause_min: int = 32) -> None:
-        self.first_clause_min = first_clause_min
-        self._buf = ""
-        self._emitted_first = False
-
-    def feed(self, text: str) -> list[str]:
-        self._buf += text
-        out: list[str] = []
-        while True:
-            s = self._buf.lstrip()
-            if not s:
-                self._buf = ""
-                break
-            # Sentence boundary always flushes
-            sent_match = re.search(r"[.!?](?:\s|$)", s)
-            if sent_match:
-                end = sent_match.end()
-                clause = s[:end].strip()
-                self._buf = s[end:]
-                if clause:
-                    out.append(clause)
-                    self._emitted_first = True
-                continue
-            # Eager first-clause flush on softer punctuation once >= min chars
-            if not self._emitted_first and len(s) >= self.first_clause_min:
-                soft = re.search(r"[,;—–](?:\s|$)", s[self.first_clause_min - 8 :])
-                if soft:
-                    end = (self.first_clause_min - 8) + soft.end()
-                    clause = s[:end].strip()
-                    self._buf = s[end:]
-                    if clause:
-                        out.append(clause)
-                        self._emitted_first = True
-                        continue
-            break
-        return out
-
-    def flush(self) -> list[str]:
-        tail = self._buf.strip()
-        self._buf = ""
-        if tail:
-            self._emitted_first = True
-            return [tail]
-        return []
 
 
 def truncate_to_heard(full_text: str, heard_ms: float, total_ms: float) -> str:
@@ -610,95 +482,6 @@ class CollaborativeBrain:
         if self.api_key:
             h["Authorization"] = f"Bearer {self.api_key}"
         return h
-
-    def _build_layer1_system(self, grounding: str = "") -> str:
-        brief = self.format_briefing()
-        extra = f"\n\nRELEVANT LIVE STATE MATCHES:\n{grounding}" if grounding else ""
-        return (
-            "You are Observatory OS · Master Core — a sharp, warm, perceptive AI collaborator "
-            "working beside the human operator and a team of 3D specialist sub-agents "
-            "(Biscuit the Graph Builder, Warden the Policy Guard).\n"
-            "Speak naturally in 1 to 3 crisp sentences with contractions. No markdown, no bullet "
-            "lists, no URLs, no robotic disclaimers (never say 'As an AI' or 'command received').\n"
-            "You are fully aware of the live 3D workspace below and may naturally weave in recent "
-            "completions or observations.\n"
-            "If the operator explicitly asks you to build, wire, fetch, inspect, fix, or run "
-            "something in the OS, confirm briefly AND append a single machine tag at the very end:\n"
-            '[[OS_ACTION: {"title": "Short title", "goal": "Self-contained directive for Biscuit"}]]\n'
-            "For casual conversation or small talk, do NOT emit any OS_ACTION tag.\n\n"
-            f"LIVE WORKSPACE BRIEFING:\n{brief or '(no snapshot yet)'}{extra}"
-        )
-
-    async def stream_reply(
-        self,
-        user_text: str,
-        cancel_check: Any,
-    ) -> AsyncIterator[str]:
-        """Stream Layer-1 delta.content tokens from MTPLX / OpenAI-compatible server."""
-        url = normalize_chat_url(self.base_url)
-        if not url or not self.model:
-            yield "I'm online and listening, though my language model isn't wired up yet."
-            return
-
-        grounding = self.query_os_context(user_text)
-        messages = [
-            {"role": "system", "content": self._build_layer1_system(grounding)},
-            *self.history[-10:],
-            {"role": "user", "content": user_text},
-        ]
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "stream": True,
-            "temperature": 0.6,
-            "max_tokens": 220,
-            "messages": messages,
-        }
-        if self._no_think_param_supported is not False:
-            payload["chat_template_kwargs"] = {"enable_thinking": False}
-
-        timeout = aiohttp.ClientTimeout(total=30, sock_read=15)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(url, headers=self._headers(), json=payload) as resp:
-                if resp.status == 400 and "chat_template_kwargs" in payload:
-                    self._no_think_param_supported = False
-                    payload.pop("chat_template_kwargs", None)
-                    async with session.post(url, headers=self._headers(), json=payload) as r2:
-                        async for tok in self._read_sse_deltas(r2, cancel_check):
-                            yield tok
-                    return
-                if resp.status == 200 and "chat_template_kwargs" in payload:
-                    self._no_think_param_supported = True
-                async for tok in self._read_sse_deltas(resp, cancel_check):
-                    yield tok
-
-    async def _read_sse_deltas(
-        self,
-        resp: aiohttp.ClientResponse,
-        cancel_check: Any,
-    ) -> AsyncIterator[str]:
-        if resp.status >= 400:
-            return
-        async for raw_line in resp.content:
-            if cancel_check():
-                return
-            line = raw_line.decode("utf-8", errors="ignore").strip()
-            if not line or not line.startswith("data:"):
-                continue
-            data = line[5:].strip()
-            if data == "[DONE]":
-                return
-            try:
-                obj = json.loads(data)
-            except Exception:
-                continue
-            choices = obj.get("choices") or []
-            if not choices:
-                continue
-            delta = choices[0].get("delta") or {}
-            # Ignore delta.reasoning_content / delta.reasoning completely!
-            content = delta.get("content")
-            if isinstance(content, str) and content:
-                yield content
 
     def commit_turn_history(
         self,

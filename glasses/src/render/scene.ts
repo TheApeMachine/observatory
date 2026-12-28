@@ -6,7 +6,7 @@
  * traces with traveling packets, status lamps with the mockup's blink
  * patterns, and a detail card for the selected node.
  *
- * Renders into a 2x-supersampled canvas (1152x288 for the 576x144 scene
+ * Renders into a 2x-supersampled canvas (1152x524 for the 576x262 scene
  * strip); the rasterizer downsamples + quantizes to 16 greyscale levels.
  */
 

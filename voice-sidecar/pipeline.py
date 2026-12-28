@@ -248,7 +248,36 @@ class ObservatoryChatLLMService(OpenAILLMService):
 
         # Keep messages[0] (the system prompt) static across turns so local LLM
         # servers (Ollama, llama.cpp, LM Studio, MLX/MTPLX) reuse their prewarmed
-        # prompt KV cache instead of re-prefilling from token 0 every turn.
+        # prompt KV cache. Inject live workspace briefing + query grounding
+        # ephemerally onto the final user turn instead.
+        if self._brain is not None:
+            q = self._latest_user_text(params)
+            grounding = self._brain.query_os_context(q) if q else ""
+            briefing = self._brain.format_briefing()
+            blocks = []
+            if briefing:
+                blocks.append(f"LIVE WORKSPACE BRIEFING:\n{briefing}")
+            if grounding:
+                blocks.append(f"RELEVANT LIVE STATE:\n{grounding}")
+            if blocks:
+                ctx_text = "\n\n".join(blocks)
+                last_user_idx = -1
+                for idx in range(len(messages) - 1, -1, -1):
+                    m = messages[idx]
+                    if (
+                        isinstance(m, dict)
+                        and m.get("role") == "user"
+                        and isinstance(m.get("content"), str)
+                    ):
+                        last_user_idx = idx
+                        break
+                if last_user_idx != -1:
+                    orig = messages[last_user_idx]
+                    messages[last_user_idx] = {
+                        **orig,
+                        "content": f"[{ctx_text}]\n\nUser: {orig['content']}",
+                    }
+
         if self._turn.direct:
             if self._turn.bare:
                 for key in list(self._settings.extra) + list(self._direct_extra):

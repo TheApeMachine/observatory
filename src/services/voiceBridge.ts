@@ -203,6 +203,14 @@ export interface VoiceBridgeCallbacks {
 		secs?: number;
 		cut?: boolean;
 	}) => void;
+	onVoiceAnswer?: (ev: { id: string; answer: "yes" | "no" }) => void;
+	onVoiceStop?: () => void;
+	onBriefingItem?: (ev: {
+		index: number;
+		total: number;
+		item: Record<string, unknown>;
+	}) => void;
+	onWarm?: (ev: { ok: boolean; secs: number }) => void;
 	onError?: (message: string) => void;
 }
 
@@ -636,6 +644,25 @@ export class VoiceBridge {
 					turnId: 0,
 					title: String(msg.title ?? msg.goal.slice(0, 40)),
 					goal: msg.goal,
+				});
+			} else if (
+				type === "voice-answer" &&
+				typeof msg.id === "string" &&
+				(msg.answer === "yes" || msg.answer === "no")
+			) {
+				this.cb.onVoiceAnswer?.({ id: msg.id, answer: msg.answer });
+			} else if (type === "voice-stop") {
+				this.cb.onVoiceStop?.();
+			} else if (type === "briefing_item" && typeof msg.item === "object" && msg.item) {
+				this.cb.onBriefingItem?.({
+					index: Number(msg.index ?? 0),
+					total: Number(msg.total ?? 0),
+					item: msg.item as Record<string, unknown>,
+				});
+			} else if (type === "warm") {
+				this.cb.onWarm?.({
+					ok: msg.ok === true,
+					secs: Number(msg.secs ?? 0),
 				});
 			}
 		});

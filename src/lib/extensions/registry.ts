@@ -33,14 +33,15 @@ try {
 	pluginModules = import.meta.glob<{
 		default?: ObservatoryPlugin;
 		plugin?: ObservatoryPlugin;
-	}>("./plugins/*.ts", { eager: true });
+	}>(["./plugins/*.ts", "!./plugins/*.example.ts"], { eager: true });
 } catch {
 	pluginModules = {};
 }
 
 export function discoverPlugins(): ObservatoryPlugin[] {
 	const out: ObservatoryPlugin[] = [];
-	for (const mod of Object.values(pluginModules)) {
+	for (const [path, mod] of Object.entries(pluginModules)) {
+		if (path.endsWith(".example.ts")) continue;
 		const p = mod?.default ?? mod?.plugin;
 		if (p && typeof p.id === "string" && p.id.trim()) {
 			out.push(p);

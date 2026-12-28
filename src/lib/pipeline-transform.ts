@@ -342,15 +342,92 @@ const UNSAFE_TRANSFORM_PATTERNS: Array<{ re: RegExp; reason: string }> = [
 		reason: "unbounded for(;;) loops are disallowed in Data Wrangler",
 	},
 	{
-		re: /\b(eval|Function|constructor|import|debugger|__proto__|prototype|process|global|globalThis|Buffer|require|module|exports|Reflect|Proxy)\b/,
+		re: /\b(eval|Function|constructor|import|importScripts|debugger|__proto__|prototype|getPrototypeOf|setPrototypeOf|process|global|globalThis|window|document|self|top|parent|frames|fetch|XMLHttpRequest|WebSocket|EventSource|Worker|SharedWorker|ServiceWorker|localStorage|sessionStorage|indexedDB|cookie|location|navigator|Buffer|require|module|exports|Reflect|Proxy)\b/,
 		reason: "Restricted identifier in sandboxed Data Wrangler expression",
 	},
 	{
-		re: /["'`]\s*\+\s*["'`]|\[["'`](?:cons|pro|eva|glo|req|buf|imp)/i,
+		re: /\\u(?:\{[0-9a-fA-F]+\}|[0-9a-fA-F]{4})|\\x[0-9a-fA-F]{2}/,
+		reason: "Unicode/hex escape sequences are disallowed in Data Wrangler expressions",
+	},
+	{
+		re: /["'`]\s*\+\s*["'`]|\[["'`](?:cons|pro|eva|glo|req|buf|imp)|`[^`]*\$\{[^}]*\}`/i,
 		reason:
 			"Dynamic property obfuscation is disallowed in Data Wrangler; use simple property access",
 	},
 ];
+
+/**
+ * Execute `transformCode` inside an isolated Blob Web Worker with all network
+ * and storage globals stripped and a hard timeout (`worker.terminate()`).
+ */
+export async function runWorkerSandboxedTransform(
+	code: string,
+	items: unknown[],
+	raw: unknown,
+	timeoutMs = 800,
+): Promise<{ ok: boolean; output?: unknown[]; error?: string }> {
+	const trimmed = code.trim();
+	if (!trimmed) return { ok: true, output: items };
+	if (trimmed.length > 3000) {
+		return {
+			ok: false,
+			error: "transformCode exceeds 3000 character safety limit",
+		};
+	}
+	for (const rule of UNSAFE_TRANSFORM_PATTERNS) {
+		if (rule.re.test(trimmed)) {
+			return { ok: false, error: rule.reason };
+		}
+	}
+	if (typeof Worker === "undefined" || typeof Blob === "undefined") {
+		return {
+			ok: false,
+			error:
+				"Isolated Web Worker sandbox unavailable; use declarative extractPath, fieldMapJson, and filterExpr.",
+		};
+	}
+
+	const body = /\breturn\b/.test(trimmed) ? trimmed : `return (${trimmed});`;
+	const workerSrc = `
+		"use strict";
+		for (const k of ["fetch","XMLHttpRequest","WebSocket","EventSource","importScripts","BroadcastChannel","caches","indexedDB"]) {
+			try { Object.defineProperty(self, k, { value: undefined, configurable: false, writable: false }); } catch {}
+		}
+		self.onmessage = function(ev) {
+			try {
+				const { items, raw } = ev.data;
+				const fn = new Function("items", "raw", ${JSON.stringify(`"use strict";\n${body}`)});
+				const res = fn(items, raw);
+				const out = Array.isArray(res) ? res.slice(0, 50) : (res !== null && res !== undefined ? [res] : []);
+				self.postMessage({ ok: true, output: out });
+			} catch (err) {
+				self.postMessage({ ok: false, error: err && err.message ? String(err.message) : "Transform error" });
+			}
+		};
+	`;
+	const blobUrl = URL.createObjectURL(
+		new Blob([workerSrc], { type: "application/javascript" }),
+	);
+	return new Promise((resolve) => {
+		const worker = new Worker(blobUrl);
+		let settled = false;
+		const finish = (res: { ok: boolean; output?: unknown[]; error?: string }) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			worker.terminate();
+			URL.revokeObjectURL(blobUrl);
+			resolve(res);
+		};
+		const timer = setTimeout(() => {
+			finish({ ok: false, error: `transformCode timed out after ${timeoutMs}ms` });
+		}, timeoutMs);
+		worker.onmessage = (ev) => finish(ev.data);
+		worker.onerror = (ev) =>
+			finish({ ok: false, error: ev.message || "Worker transform error" });
+		worker.postMessage({ items: items.slice(0, 50), raw });
+	});
+}
 
 export function runSandboxedTransform(
 	code: string,

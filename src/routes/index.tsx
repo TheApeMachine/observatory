@@ -516,6 +516,7 @@ function ObservatoryHome() {
 		startedAt: number;
 		durationMs: number;
 	} | null>(null);
+	let eclipseTimer: number | undefined;
 	const [pinArcSeq, setPinArcSeq] = createSignal(0);
 	const [pinArcFromId, setPinArcFromId] = createSignal<string | null>(null);
 	const [tourFlowSeq, setTourFlowSeq] = createSignal(0);
@@ -600,13 +601,6 @@ function ObservatoryHome() {
 		}
 		prevErrorAlertState = active;
 	});
-	const [historyFrames, setHistoryFrames] = createSignal<
-		Array<{
-			at: number;
-			label: string;
-			nodes: Array<{ id: string; grid: [number, number] }>;
-		}>
-	>([]);
 	// Pillars 1-9 new interactive state
 	const [wiretapEdgeId, setWiretapEdgeId] = createSignal<string | null>(null);
 	const [openPortalNodeId, setOpenPortalNodeId] = createSignal<string | null>(
@@ -2804,30 +2798,65 @@ function ObservatoryHome() {
 	};
 
 	const updateNode = (id: string, patch: Partial<GraphNode>) => {
+		const modId = activeModuleId();
+		if (modId && id !== modId) {
+			setNodes((prev) =>
+				prev.map((m) => {
+					if (m.id !== modId) return m;
+					const inner = m.config.moduleInternalNodes ?? [];
+					if (!inner.some((n) => n.id === id)) return m;
+					return {
+						...m,
+						config: {
+							...m.config,
+							moduleInternalNodes: inner.map((n) =>
+								n.id === id ? { ...n, ...patch } : n,
+							),
+						},
+					};
+				}),
+			);
+			return;
+		}
 		setNodes((prev) => prev.map((n) => (n.id === id ? { ...n, ...patch } : n)));
 	};
 
 	const updateNodeConfig = (id: string, patch: Partial<NodeConfig>) => {
-		setNodes((prev) =>
-			prev.map((n) =>
-				n.id === id
+		const applyPatch = (n: GraphNode): GraphNode => ({
+			...n,
+			config: { ...n.config, ...patch },
+			region:
+				patch.focusLat !== undefined &&
+				patch.focusLng !== undefined &&
+				patch.focusLabel
 					? {
-							...n,
-							config: { ...n.config, ...patch },
-							region:
-								patch.focusLat !== undefined &&
-								patch.focusLng !== undefined &&
-								patch.focusLabel
-									? {
-											label: patch.focusLabel,
-											lat: patch.focusLat,
-											lng: patch.focusLng,
-										}
-									: n.region,
+							label: patch.focusLabel,
+							lat: patch.focusLat,
+							lng: patch.focusLng,
 						}
-					: n,
-			),
-		);
+					: n.region,
+		});
+		const modId = activeModuleId();
+		if (modId && id !== modId) {
+			setNodes((prev) =>
+				prev.map((m) => {
+					if (m.id !== modId) return m;
+					const inner = m.config.moduleInternalNodes ?? [];
+					if (!inner.some((n) => n.id === id)) return m;
+					return {
+						...m,
+						config: {
+							...m.config,
+							moduleInternalNodes: inner.map((n) =>
+								n.id === id ? applyPatch(n) : n,
+							),
+						},
+					};
+				}),
+			);
+			return;
+		}
+		setNodes((prev) => prev.map((n) => (n.id === id ? applyPatch(n) : n)));
 	};
 
 	const handleStepReader = (nodeId: string, delta: number) => {
@@ -3153,31 +3182,6 @@ function ObservatoryHome() {
 
 	// Keep the local voice sidecar synced with the board's primary LLM (e.g. MTPLX Qwen 4 35B-A3B)
 	createEffect(() => {
-		const live = nodes().filter((n) => !n.isGhost);
-		if (live.length === 0) return;
-		const sig = live.map((n) => `${n.id}@${n.grid[0]},${n.grid[1]}`).join("|");
-		setHistoryFrames((prev) => {
-			const last = prev[prev.length - 1];
-			const lastSig = last
-				? last.nodes.map((n) => `${n.id}@${n.grid[0]},${n.grid[1]}`).join("|")
-				: "";
-			if (sig === lastSig) return prev;
-			const next = [
-				...prev.slice(-23),
-				{
-					at: Date.now(),
-					label: `${live.length}n · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`,
-					nodes: live.map((n) => ({
-						id: n.id,
-						grid: [n.grid[0], n.grid[1]] as [number, number],
-					})),
-				},
-			];
-			return next;
-		});
-	});
-
-	createEffect(() => {
 		const llm = primaryLlmNode();
 		if (!llm) return;
 		const baseUrl = llm.config.baseUrl?.trim();
@@ -3421,40 +3425,53 @@ function ObservatoryHome() {
 		}
 	};
 
+	let lastPersistedQuickSig = "";
 	createEffect(() => {
 		const hydrated = workspaceHydrated();
-		// Subscribe to workspace state signals without synchronously running JSON.stringify on every 1.3s telemetry tick
-		nodes();
-		edges();
-		memories();
-		intelFeed();
-		tasks();
-		chatByNode();
-		selectedId();
-		incidents();
-		sinkDeliveriesByNode();
-		voiceSettings();
-		voiceReplyEnabled();
-		conversationMode();
-		micSource();
-		sfxEnabled();
-		cinemaCam();
-		idleEnabled();
-		autoHealEnabled();
-		idleIntervalSec();
-		announceIdle();
-		runtimeRunning();
-		governanceMode();
-		allowDemoFallback();
-		timeMachineCheckpoints();
-		ideaShards();
-		threads();
-		plates();
-		activePlateId();
-		cognitiveLens();
-		ergonomics();
-		roomBridgeUrl();
+		// Compute a lightweight structural signature before scheduling a snapshot
+		// so 1.3s stream status/lastOutput ticks don't trigger buildWorkspaceSnapshot + JSON.stringify GC churn.
+		const curNodes = nodes();
+		const curEdges = edges();
+		const curMemories = memories();
+		const curIntel = intelFeed();
+		const curTasks = tasks();
+		const curChats = chatByNode();
+		const curSelected = selectedId();
+		const curIncidents = incidents();
+		const curSinks = sinkDeliveriesByNode();
+		const curVoice = voiceSettings();
+		const curVoiceReply = voiceReplyEnabled();
+		const curConvMode = conversationMode();
+		const curMic = micSource();
+		const curSfx = sfxEnabled();
+		const curCinema = cinemaCam();
+		const curIdle = idleEnabled();
+		const curAutoHeal = autoHealEnabled();
+		const curIdleInt = idleIntervalSec();
+		const curAnnounce = announceIdle();
+		const curRuntime = runtimeRunning();
+		const curGov = governanceMode();
+		const curDemo = allowDemoFallback();
+		const curCheckpoints = timeMachineCheckpoints();
+		const curShards = ideaShards();
+		const curThreads = threads();
+		const curPlates = plates();
+		const curActivePlate = activePlateId();
+		const curClaims = epistemicClaims();
+		const curHolodeck = holodeck();
+		const curLens = cognitiveLens();
+		const curErgo = ergonomics();
+		const curRoomUrl = roomBridgeUrl();
 		if (!hydrated) return;
+
+		// Fast cheap fingerprint that ignores ephemeral node.status / node.lastOutput ticks
+		let nodePart = "";
+		for (let i = 0; i < curNodes.length; i++) {
+			const n = curNodes[i];
+			nodePart += `${n.id}:${n.grid[0]},${n.grid[1]},${n.turn},${n.label},${n.config.moduleInternalNodes?.length ?? 0},${n.config.moduleInternalEdges?.length ?? 0}|`;
+		}
+		const quickSig = `${nodePart}#e${curEdges.length}#m${curMemories.length}#i${curIntel.length}:${curIntel[0]?.id ?? ""}#t${curTasks.length}:${curTasks[curTasks.length - 1]?.status ?? ""}#c${Object.keys(curChats).length}#s${curSelected ?? ""}#inc${curIncidents.length}#sk${Object.keys(curSinks).length}#cp${curCheckpoints.length}#sh${curShards.length}#th${curThreads.length}#pl${curPlates.length}:${curActivePlate}#cl${curClaims.length}#hd${curHolodeck ? curHolodeck.id : ""}#ln${curLens}#rb${curRoomUrl}#v${curVoiceReply ? 1 : 0}${curConvMode}${curMic}${curSfx ? 1 : 0}${curCinema ? 1 : 0}${curIdle ? 1 : 0}${curAutoHeal ? 1 : 0}${curIdleInt}${curAnnounce ? 1 : 0}${curRuntime ? 1 : 0}${curGov}${curDemo ? 1 : 0}`;
+		if (quickSig === lastPersistedQuickSig && lastPersistedSig !== "") return;
 
 		window.clearTimeout(persistTimer);
 		persistTimer = window.setTimeout(() => {
@@ -3492,7 +3509,7 @@ function ObservatoryHome() {
 				sinkLogCounts: Object.entries(snap.sinkDeliveries ?? {})
 					.map(([k, v]) => `${k}:${v.length}:${v[0]?.at ?? 0}`)
 					.join(","),
-				voiceSettings: snap.voiceSettings,
+				voiceSettings: curVoice,
 				voiceReplyEnabled: snap.voiceReplyEnabled,
 				conversationMode: snap.conversationMode,
 				micSource: snap.micSource,
@@ -3505,7 +3522,18 @@ function ObservatoryHome() {
 				runtimeRunning: snap.runtimeRunning,
 				governanceMode: snap.governanceMode,
 				allowDemoFallback: snap.allowDemoFallback,
+				timeMachineCheckpoints: curCheckpoints.length,
+				ideaShards: curShards.map((s) => `${s.id}:${s.stage}`),
+				threads: curThreads.map((t) => `${t.id}:${t.lifecycle}`),
+				plates: curPlates.map((p) => p.id),
+				activePlateId: curActivePlate,
+				epistemicClaims: curClaims.map((c) => `${c.id}:${c.status}`),
+				holodeckId: curHolodeck?.id ?? null,
+				cognitiveLens: curLens,
+				ergonomics: curErgo.cadence,
+				roomBridgeUrl: curRoomUrl,
 			});
+			lastPersistedQuickSig = quickSig;
 			if (structuralSig === lastPersistedSig) return;
 			lastPersistedSig = structuralSig;
 
@@ -4485,11 +4513,66 @@ function ObservatoryHome() {
 					logWhisper(`💭 Voice thought stopped at budget (${ev.secs ?? 0}s)`);
 				}
 			},
+			onVoiceAnswer: ({ id, answer }) => {
+				if (id === "ghost-proposal") {
+					if (answer === "yes") approveGhost();
+					else rejectGhost();
+					return;
+				}
+				const pending = pendingApprovals().find((p) => p.id === id);
+				if (pending) {
+					setPendingApprovals((prev) => prev.filter((p) => p.id !== id));
+					logWhisper(
+						answer === "yes"
+							? `🎙 Voice approved: ${pending.title}`
+							: `🎙 Voice rejected: ${pending.title}`,
+					);
+				}
+			},
+			onVoiceStop: () => {
+				voiceBridge.bargeIn();
+				stopVoiceSpeaking();
+				logWhisper("🎙 Voice stop received.");
+			},
+			onBriefingItem: ({ index, total, item }) => {
+				const title = String(item.title ?? "Briefing");
+				logWhisper(`📋 Briefing ${index + 1}/${total}: ${title}`);
+				reflectG2Hud("BRIEF", `${index + 1}/${total} ${title.slice(0, 28)}`, 6000);
+			},
+			onWarm: ({ ok, secs }) => {
+				if (ok) {
+					logWhisper(`⚡ Voice LLM prewarmed (${secs.toFixed(1)}s).`);
+				}
+			},
 			onError: (msg) => {
 				logWhisper(`Voice sidecar: ${msg}`);
 			},
 		});
 		voiceBridge.connect();
+
+		// Arm/disarm VoiceCommandGate whenever a Ghost Proposal or Approval Gate is open
+		let armedQuestionId: string | null = null;
+		createEffect(() => {
+			const ghost = ghostProposal();
+			const approvals = pendingApprovals();
+			let nextId: string | null = null;
+			let nextPrompt = "";
+			if (ghost) {
+				nextId = "ghost-proposal";
+				nextPrompt = `Approve blueprint with ${ghost.nodes.length} nodes? Say yes or no.`;
+			} else if (approvals.length > 0) {
+				nextId = approvals[0].id;
+				nextPrompt = `Approve ${approvals[0].title}? Say yes or no.`;
+			}
+			if (nextId === armedQuestionId) return;
+			if (armedQuestionId) {
+				voiceBridge.closeQuestionState(armedQuestionId);
+			}
+			armedQuestionId = nextId;
+			if (nextId) {
+				voiceBridge.sendQuestionState(nextId, nextPrompt, true);
+			}
+		});
 
 		// Canary heartbeat check (runs on BOTH fresh page onMount AND SSE self_evolution_merged!)
 		const runCanaryHeartbeatCheck = async (explicit?: {
@@ -4914,6 +4997,10 @@ function ObservatoryHome() {
 			window.clearTimeout(quietTimer);
 			window.clearTimeout(standbyTimer);
 			if (dawnTimer) window.clearTimeout(dawnTimer);
+			if (eclipseTimer !== undefined) {
+				window.clearTimeout(eclipseTimer);
+				eclipseTimer = undefined;
+			}
 			window.removeEventListener("pointermove", wakeChrome);
 			window.removeEventListener("keydown", wakeChrome);
 			window.clearTimeout(persistTimer);
@@ -5882,8 +5969,11 @@ function ObservatoryHome() {
 
 	const handleConnectPorts = (outRef: PortRef, inRef: PortRef) => {
 		if (outRef.nodeId === inRef.nodeId) return;
-		const fromNode = nodes().find((n) => n.id === outRef.nodeId);
-		const toNode = nodes().find((n) => n.id === inRef.nodeId);
+		const modId = activeModuleId();
+		const boardNodes = visibleBoardNodes();
+		const boardEdges = visibleBoardEdges();
+		const fromNode = boardNodes.find((n) => n.id === outRef.nodeId);
+		const toNode = boardNodes.find((n) => n.id === inRef.nodeId);
 		if (!fromNode || !toNode) return;
 
 		const outDef = getNodePorts(fromNode).outputs[outRef.index];
@@ -5891,25 +5981,42 @@ function ObservatoryHome() {
 		if (!outDef || !inDef) return;
 
 		const connId = `${outRef.nodeId}:${outRef.index}->${inRef.nodeId}:${inRef.index}`;
-		if (edges().some((c) => c.id === connId)) {
+		if (boardEdges.some((c) => c.id === connId)) {
 			firePortPacket(outRef);
 			return;
 		}
 
 		const shared = sharedProtocols(outDef, inDef);
 		const proto = shared[0] ?? outDef.via[0] ?? "https";
-		setEdges((prev) => [
-			...prev,
-			{
-				id: connId,
-				fromNode: outRef.nodeId,
-				fromPort: outRef.index,
-				toNode: inRef.nodeId,
-				toPort: inRef.index,
-				protocol: proto,
-				contract: outDef.contract,
-			},
-		]);
+		const newEdge: GraphEdge = {
+			id: connId,
+			fromNode: outRef.nodeId,
+			fromPort: outRef.index,
+			toNode: inRef.nodeId,
+			toPort: inRef.index,
+			protocol: proto,
+			contract: outDef.contract,
+		};
+		if (modId) {
+			setNodes((prev) =>
+				prev.map((m) =>
+					m.id === modId
+						? {
+								...m,
+								config: {
+									...m.config,
+									moduleInternalEdges: [
+										...(m.config.moduleInternalEdges ?? []),
+										newEdge,
+									],
+								},
+							}
+						: m,
+				),
+			);
+		} else {
+			setEdges((prev) => [...prev, newEdge]);
+		}
 		firePortPacket(outRef);
 		soundEngine.playConnect();
 		window.setTimeout(() => void runPipelinePass(), 120);
@@ -5921,17 +6028,11 @@ function ObservatoryHome() {
 	const popoverDetail = createMemo(() => {
 		const p = popover();
 		if (!p) return null;
-		const node = nodes().find((n) => n.id === p.nodeId);
+		const node =
+			visibleBoardNodes().find((n) => n.id === p.nodeId) ??
+			nodes().find((n) => n.id === p.nodeId);
 		if (!node) return null;
 		return { ...p, node };
-	});
-
-	const activeTimeMachineNodes = createMemo(() => {
-		if (!timeMachineOpen()) return null;
-		const frames = historyFrames();
-		const idx = timeMachineIdx();
-		if (idx < 0 || idx >= frames.length) return null;
-		return frames[idx].nodes;
 	});
 
 	const expandedGlobeNode = createMemo(() => {
@@ -6472,20 +6573,26 @@ function ObservatoryHome() {
 										pressed={Boolean(eclipseSession())}
 										onClick={() => {
 											setHeaderMenuOpen(false);
+											if (eclipseTimer !== undefined) {
+												window.clearTimeout(eclipseTimer);
+												eclipseTimer = undefined;
+											}
 											if (eclipseSession()) {
 												setEclipseSession(null);
 												logWhisper("◐ Deep-Work Eclipse ended.");
 											} else {
 												const durationMs = 25 * 60 * 1000;
+												const startedAt = Date.now();
 												setEclipseSession({
-													startedAt: Date.now(),
+													startedAt,
 													durationMs,
 												});
 												logWhisper(
 													"◐ Deep-Work Eclipse started (25m calm flow horizon arc).",
 												);
-												window.setTimeout(() => {
-													if (eclipseSession()) {
+												eclipseTimer = window.setTimeout(() => {
+													eclipseTimer = undefined;
+													if (eclipseSession()?.startedAt === startedAt) {
 														setEclipseSession(null);
 														soundEngine.playComplete();
 														logWhisper("◐ Deep-Work Eclipse complete.");
@@ -6738,7 +6845,6 @@ function ObservatoryHome() {
 					reelSnapshotUrl={reelSnapshotUrl()}
 					reelNodeId={reelNodeId()}
 					g2Active={Boolean(g2HudStatus())}
-					timeMachineNodes={activeTimeMachineNodes()}
 					eclipse={eclipseSession()}
 					pinArcSeq={pinArcSeq()}
 					pinArcFromId={pinArcFromId()}
@@ -6752,6 +6858,8 @@ function ObservatoryHome() {
 							category: m.category,
 							key: m.key,
 							value: m.value,
+							sourceAgent: m.sourceAgent,
+							hitCount: m.hitCount,
 							tags: m.tags,
 							links: m.links,
 							embedding: m.embedding,
@@ -6853,7 +6961,26 @@ function ObservatoryHome() {
 					onWiringChange={setWiringFrom}
 					onConnectPorts={handleConnectPorts}
 					onDisconnect={(edgeId) => {
-						setEdges((prev) => prev.filter((e) => e.id !== edgeId));
+						const modId = activeModuleId();
+						if (modId) {
+							setNodes((prev) =>
+								prev.map((m) =>
+									m.id === modId
+										? {
+												...m,
+												config: {
+													...m.config,
+													moduleInternalEdges: (
+														m.config.moduleInternalEdges ?? []
+													).filter((e) => e.id !== edgeId),
+												},
+											}
+										: m,
+								),
+							);
+						} else {
+							setEdges((prev) => prev.filter((e) => e.id !== edgeId));
+						}
 						syncDiagnosticsNow();
 						logWhisper("Severed 3D cable.");
 					}}
@@ -6880,15 +7007,40 @@ function ObservatoryHome() {
 						logWhisper(`Relocated node to [${cell[0]}, ${cell[1]}].`);
 					}}
 					onRotateNode={(nodeId) => {
-						const cur = nodes().find((n) => n.id === nodeId);
+						const cur = visibleBoardNodes().find((n) => n.id === nodeId);
 						if (!cur) return;
 						updateNode(nodeId, { turn: (cur.turn + 1) % 4 });
 					}}
 					onDeleteNode={(nodeId) => {
-						setNodes((prev) => prev.filter((n) => n.id !== nodeId));
-						setEdges((prev) =>
-							prev.filter((e) => e.fromNode !== nodeId && e.toNode !== nodeId),
-						);
+						const modId = activeModuleId();
+						if (modId && nodeId !== modId) {
+							setNodes((prev) =>
+								prev.map((m) =>
+									m.id === modId
+										? {
+												...m,
+												config: {
+													...m.config,
+													moduleInternalNodes: (
+														m.config.moduleInternalNodes ?? []
+													).filter((n) => n.id !== nodeId),
+													moduleInternalEdges: (
+														m.config.moduleInternalEdges ?? []
+													).filter(
+														(e) =>
+															e.fromNode !== nodeId && e.toNode !== nodeId,
+													),
+												},
+											}
+										: m,
+								),
+							);
+						} else {
+							setNodes((prev) => prev.filter((n) => n.id !== nodeId));
+							setEdges((prev) =>
+								prev.filter((e) => e.fromNode !== nodeId && e.toNode !== nodeId),
+							);
+						}
 						if (selectedId() === nodeId) setSelectedId(null);
 						if (popover()?.nodeId === nodeId) setPopover(null);
 						syncDiagnosticsNow();

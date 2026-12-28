@@ -281,7 +281,7 @@ export class ObservatoryAudioMixer {
 	 * routed through `duplexGain -> duplexAnalyser` for 3D lip-sync and alert ducking.
 	 */
 	enqueueDuplexPcm(pcmBuffer: ArrayBuffer, sampleRate = 24000): void {
-		if (this.ducked || pcmBuffer.byteLength < 2) return;
+		if (pcmBuffer.byteLength < 2) return;
 		const ctx = this.ensureGraph();
 		if (!ctx || !this.duplexGain) return;
 
