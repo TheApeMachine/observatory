@@ -523,4 +523,38 @@ test("forecast-engine Pillars 1-7: deterministic tripwires, auto-resolution orac
 	// 6. G2 Waveguide 1-line forecast glint
 	const glint = formatG2ForecastGlint([fcTrip], now);
 	assert.ok(glint && glint.includes("25%") && glint.includes("+10PP"));
+
+	// 7. Perfectly calibrated forecaster (70% predicted, 7/10 YES) scores alpha = 1.00 (no false shrinkage!)
+	const perfectBatch = Array.from({ length: 10 }, (_, idx) =>
+		resolveForecastHypothesis(
+			createForecastHypothesis({
+				id: `perf-${idx}`,
+				question: `Calibrated forecast ${idx}`,
+				baseRate: 0.2,
+				probability: 0.7,
+				resolvesAt: now - 1000,
+				resolutionRule: "rule",
+				evidence: [
+					{
+						id: `ep-${idx}`,
+						summary: `signal ${idx}`,
+						direction: "supporting",
+						domain: "space",
+						sourceName: "NOAA",
+						sourceClusterId: `noaa-${idx}`,
+						observedAt: now - 2000,
+					},
+				],
+			}),
+			idx < 7 ? 1 : 0,
+			"Calibrated",
+			now,
+		),
+	);
+	const perfectShrinkage = computeDomainShrinkage(perfectBatch);
+	assert.equal(
+		perfectShrinkage.space.alpha,
+		1.0,
+		`expected perfectly calibrated forecaster to score alpha=1.0, got ${perfectShrinkage.space.alpha}`,
+	);
 });

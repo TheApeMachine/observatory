@@ -346,22 +346,28 @@ export function computeDomainShrinkage(
 			items.reduce((s, x) => s + x.p, 0) / Math.max(1, count);
 		const empiricalHitRate =
 			items.reduce((s, x) => s + x.y, 0) / Math.max(1, count);
-		// Compare average absolute departure from base rate vs actual empirical accuracy
-		const meanDev =
-			items.reduce((s, x) => s + Math.abs(x.p - x.base), 0) / Math.max(1, count);
-		const meanErr =
-			items.reduce((s, x) => s + Math.abs(x.p - x.y), 0) / Math.max(1, count);
-		// Shrink alpha when error exceeds departure (overconfidence), gently expand when sharp
-		let alpha = 1.0;
+
+		// Regularized 1D Brier-minimizing calibration slope over alpha in [0.40, 1.25].
+		// A perfectly calibrated forecaster scores alpha = 1.00; overconfidence shrinks < 1.0.
+		let bestAlpha = 1.0;
 		if (count >= 2) {
-			const rawRatio = meanErr > 0.01 ? (1 - meanErr) / Math.max(0.25, 1 - meanDev * 0.5) : 1.0;
-			// Dampen toward 1.0 for small sample sizes
-			const sampleWeight = Math.min(1, count / 8);
-			const blended = 1.0 * (1 - sampleWeight) + rawRatio * sampleWeight;
-			alpha = Math.max(0.4, Math.min(1.25, blended));
+			let bestLoss = Number.POSITIVE_INFINITY;
+			const reg = 0.04 / Math.max(1, count);
+			for (let a = 0.4; a <= 1.251; a += 0.05) {
+				let brierSum = 0;
+				for (const x of items) {
+					const pc = calibrateProbability(x.p, x.base, a);
+					brierSum += (pc - x.y) ** 2;
+				}
+				const loss = brierSum / count + reg * (a - 1) ** 2;
+				if (loss < bestLoss) {
+					bestLoss = loss;
+					bestAlpha = a;
+				}
+			}
 		}
 		out[dom] = {
-			alpha: Number(alpha.toFixed(3)),
+			alpha: Number(bestAlpha.toFixed(3)),
 			count,
 			meanPredicted: Number(meanPredicted.toFixed(3)),
 			empiricalHitRate: Number(empiricalHitRate.toFixed(3)),

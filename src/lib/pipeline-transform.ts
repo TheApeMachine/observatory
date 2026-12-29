@@ -651,10 +651,15 @@ export async function evaluateDataTransformAsync(params: {
 }): Promise<TransformEvalResult> {
 	const code = params.spec.transformCode?.trim();
 	if (code && typeof Worker !== "undefined" && typeof Blob !== "undefined") {
-		const pre = extractArrayFromPayload(
+		const rawExtracted = extractArrayFromPayload(
 			params.rawPayload,
 			params.spec.extractPath,
 		);
+		// Match evaluateDataTransformPure order: extractPath -> filterExpr -> transformCode -> normalizeRecord
+		const filter = params.spec.filterExpr?.trim();
+		const pre = filter
+			? rawExtracted.filter((it) => matchesFilterExpr(it, filter))
+			: rawExtracted;
 		const workerRes = await runWorkerSandboxedTransform(
 			code,
 			pre,
@@ -664,7 +669,7 @@ export async function evaluateDataTransformAsync(params: {
 		if (!workerRes.ok) {
 			return {
 				ok: false,
-				inputCount: pre.length,
+				inputCount: rawExtracted.length,
 				outputCount: 0,
 				geoReadyCount: 0,
 				records: [],
@@ -677,6 +682,7 @@ export async function evaluateDataTransformAsync(params: {
 			spec: {
 				...params.spec,
 				extractPath: undefined,
+				filterExpr: undefined,
 				transformCode: undefined,
 			},
 			nodeId: params.nodeId,

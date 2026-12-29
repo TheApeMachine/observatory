@@ -875,13 +875,21 @@ export function createCodingSidecar(opts = {}) {
 
 			if (req.method === "POST" && pathname === "/api/dream/roadmap") {
 				const body = await readJsonBody(req);
-				const items = Array.isArray(body)
-					? body
-					: Array.isArray(body?.items)
-						? body.items
-						: [];
-				const saved = dreamEngine.writeRoadmap(items);
-				return sendJson(res, 200, { ok: true, items: saved }, CORS_HEADERS);
+				if (Array.isArray(body) || Array.isArray(body?.items)) {
+					const items = Array.isArray(body) ? body : body.items;
+					const saved = dreamEngine.writeRoadmap(items);
+					return sendJson(res, 200, { ok: true, items: saved }, CORS_HEADERS);
+				}
+				if (!body?.title && !body?.signal) {
+					return sendJson(
+						res,
+						400,
+						{ ok: false, error: "items array or title/signal is required" },
+						CORS_HEADERS,
+					);
+				}
+				const entry = dreamEngine.queueRoadmapItem(body);
+				return sendJson(res, 200, { ok: true, entry }, CORS_HEADERS);
 			}
 
 			if (req.method === "POST" && pathname === "/api/dream/trigger-now") {
@@ -933,20 +941,6 @@ export function createCodingSidecar(opts = {}) {
 					if (ctrl) ctrl.abort();
 					return sendJson(res, 200, { ok: true, cancelling: Boolean(ctrl) }, CORS_HEADERS);
 				}
-			}
-
-			if (req.method === "POST" && pathname === "/api/dream/roadmap") {
-				const body = await readJsonBody(req);
-				if (!body.title && !body.signal) {
-					return sendJson(
-						res,
-						400,
-						{ ok: false, error: "title or signal is required" },
-						CORS_HEADERS,
-					);
-				}
-				const entry = dreamEngine.queueRoadmapItem(body);
-				return sendJson(res, 200, { ok: true, entry }, CORS_HEADERS);
 			}
 
 			if (req.method === "GET" && pathname === "/api/tools") {

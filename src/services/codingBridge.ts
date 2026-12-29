@@ -315,7 +315,12 @@ export class CodingBridge {
 		try {
 			const res = await fetch(`${this.baseUrl}/api/missions`, {
 				method: "POST",
-				headers: { "Content-Type": "application/json" },
+				headers: {
+					"Content-Type": "application/json",
+					...(this.authToken
+						? { Authorization: `Bearer ${this.authToken}` }
+						: {}),
+				},
 				body: JSON.stringify(input),
 			});
 			const data = (await res.json()) as {

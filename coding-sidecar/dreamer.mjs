@@ -220,6 +220,7 @@ export class DreamEngine {
 				// reset malformed roadmap
 			}
 		}
+		const specText = String(item.specification ?? item.spec ?? item.description ?? "").slice(0, 1200);
 		const entry = {
 			id: `rm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
 			tier: item.tier === "artifact" || item.tier === "self_evolution" ? item.tier : "mcp_tool",
@@ -228,7 +229,8 @@ export class DreamEngine {
 			signal: String(item.signal || "").slice(0, 200),
 			forecastId: item.forecastId ? String(item.forecastId) : undefined,
 			sourceUrl: item.sourceUrl ? String(item.sourceUrl) : undefined,
-			spec: String(item.spec || "").slice(0, 1200),
+			specification: specText,
+			spec: specText,
 			createdAt: Date.now(),
 		};
 		// Deduplicate by title/signal
@@ -458,7 +460,7 @@ export class DreamEngine {
 						.map((item, idx) =>
 							typeof item === "string"
 								? `${idx + 1}. ${item}`
-								: `${idx + 1}. [${item.priority ?? "normal"}/${item.tier ?? "any"}] ${item.title ?? "Untitled"}: ${item.specification ?? item.description ?? ""}`,
+								: `${idx + 1}. [${item.priority ?? "normal"}/${item.tier ?? "any"}] ${item.title ?? "Untitled"}: ${item.specification ?? item.spec ?? item.description ?? ""}${item.signal ? ` (blind-spot signal: ${item.signal})` : ""}`,
 						)
 						.join("\n")
 				: "(no prioritized roadmap items)";

@@ -414,15 +414,23 @@ export async function verifyAndPromoteTier3({
 	// Pre-Stage Kernel Guard: validate every modified/untracked worktree file
 	// BEFORE running npm run build or testCommand so tampered package.json scripts
 	// or immutable security files can never execute.
-	const preStatus = await runCommandBounded("git status --porcelain", {
-		cwd: wtDir,
-		timeoutMs: 10_000,
-	});
-	const dirtyFiles = preStatus.stdout
-		.split("\n")
-		.map((l) => l.slice(3).trim())
-		.filter(Boolean)
-		.map((p) => (p.includes(" -> ") ? p.split(" -> ").pop().trim() : p));
+	// Uses `git diff --name-only HEAD` + `git ls-files --others` (no status prefix
+	// columns) so leading whitespace trimming can never slice off path characters.
+	const [trackedDiff, untrackedFiles] = await Promise.all([
+		runGitArgs(["diff", "--name-only", "HEAD"], { cwd: wtDir, timeoutMs: 10_000 }),
+		runGitArgs(["ls-files", "--others", "--exclude-standard"], {
+			cwd: wtDir,
+			timeoutMs: 10_000,
+		}),
+	]);
+	const dirtyFiles = [
+		...new Set(
+			`${trackedDiff.stdout}\n${untrackedFiles.stdout}`
+				.split(/\r?\n/)
+				.map((l) => l.trim())
+				.filter(Boolean),
+		),
+	];
 	for (const relPath of dirtyFiles) {
 		try {
 			const full = path.join(wtDir, relPath);

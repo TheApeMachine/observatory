@@ -4481,7 +4481,54 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 							}
 						: undefined;
 
-				const created = createForecastHypothesis({
+				const parsedIndicators = Array.isArray(argsObj.indicators)
+					? argsObj.indicators
+							.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+							.map((x, idx) => ({
+								id: String(x.id ?? `ind-${now}-${idx}`),
+								sourceNodeId: String(x.sourceNodeId ?? "").trim(),
+								matchExpr: String(x.matchExpr ?? "").trim(),
+								logOddsShift: Number(x.logOddsShift ?? 0.35),
+								label: typeof x.label === "string" ? x.label.trim() : undefined,
+							}))
+							.filter((x) => x.sourceNodeId && x.matchExpr)
+					: undefined;
+				const parsedResolutionSpec =
+					argsObj.resolutionSpec &&
+					typeof argsObj.resolutionSpec === "object" &&
+					typeof (argsObj.resolutionSpec as Record<string, unknown>).matchExpr ===
+						"string"
+						? {
+								sourceNodeId:
+									typeof (argsObj.resolutionSpec as Record<string, unknown>)
+										.sourceNodeId === "string"
+										? String(
+												(argsObj.resolutionSpec as Record<string, unknown>)
+													.sourceNodeId,
+											).trim()
+										: undefined,
+								matchExpr: String(
+									(argsObj.resolutionSpec as Record<string, unknown>).matchExpr,
+								).trim(),
+								invert: Boolean(
+									(argsObj.resolutionSpec as Record<string, unknown>).invert,
+								),
+							}
+						: undefined;
+				const parsedLinks = Array.isArray(argsObj.linkedForecasts)
+					? argsObj.linkedForecasts
+							.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+							.map((x) => ({
+								targetId: String(x.targetId ?? "").trim(),
+								direction: (x.direction === "inhibits" ? "inhibits" : "amplifies") as
+									| "amplifies"
+									| "inhibits",
+								strength: Math.max(0.1, Math.min(1, Number(x.strength ?? 0.5))),
+							}))
+							.filter((x) => x.targetId)
+					: undefined;
+
+				const createdBase = createForecastHypothesis({
 					question,
 					horizon: normalizeHorizon(
 						typeof argsObj.horizon === "string" ? argsObj.horizon : undefined,
@@ -4494,6 +4541,9 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 							? argsObj.resolutionUrl
 							: undefined,
 					resolutionRule,
+					resolutionSpec: parsedResolutionSpec,
+					indicators: parsedIndicators,
+					linkedForecasts: parsedLinks,
 					falsificationTrigger:
 						typeof argsObj.falsificationTrigger === "string"
 							? argsObj.falsificationTrigger
@@ -4511,6 +4561,36 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 					reason:
 						typeof argsObj.reason === "string" ? argsObj.reason : undefined,
 				});
+				const created: ForecastHypothesis = {
+					...createdBase,
+					agentEstimates:
+						typeof argsObj.blindEstimateP === "number" &&
+						Number.isFinite(argsObj.blindEstimateP)
+							? {
+									[data.agentNodeId]: {
+										agentId: data.agentNodeId,
+										agentLabel: data.agentLabel,
+										p: clampProbability(argsObj.blindEstimateP),
+										rationale:
+											String(argsObj.agentRationale ?? argsObj.reason ?? "").trim() ||
+											"Independent blind estimate",
+										updatedAt: now,
+									},
+								}
+							: undefined,
+					pilotEstimate:
+						typeof argsObj.pilotEstimateP === "number" &&
+						Number.isFinite(argsObj.pilotEstimateP)
+							? {
+									p: clampProbability(argsObj.pilotEstimateP),
+									updatedAt: now,
+									note:
+										typeof argsObj.reason === "string"
+											? argsObj.reason.trim()
+											: undefined,
+								}
+							: undefined,
+				};
 				recordForecastChange(created);
 				return {
 					category: "os_graph",
@@ -4724,23 +4804,24 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 				);
 				recordForecastChange(resolved);
 
-				// Automatically promote a Calibration Star into Memory Sky!
-				const brier = resolved.brierScore ?? 0;
+				// Automatically promote a Calibration Star into Memory Sky using TW-Brier parity!
+				const endBrier = resolved.brierScore ?? 0;
+				const twBrier = resolved.timeWeightedBrier ?? endBrier;
 				const qualityTag =
-					brier < 0.15
+					twBrier < 0.15
 						? "calibration-emerald"
-						: brier >= 0.25
+						: twBrier >= 0.25
 							? "calibration-amber"
 							: "calibration-neutral";
 				const calMem: OsMemoryEntry = {
 					id: `mem-cal-${resolved.id}`,
 					key: `Calibration · ${resolved.question.slice(0, 40)}`,
-					value: `Outcome=${outcomeNum}, P=${Math.round(resolved.probability * 100)}% (base ${Math.round(resolved.baseRate * 100)}%), Brier=${brier.toFixed(3)}. ${postMortem}`,
+					value: `Outcome=${outcomeNum}, P=${Math.round(resolved.probability * 100)}% (base ${Math.round(resolved.baseRate * 100)}%), TW-Brier=${twBrier.toFixed(3)} (end ${endBrier.toFixed(3)}). ${postMortem}`,
 					category: "finding",
 					sourceAgent: data.agentLabel,
 					updatedAt: Date.now(),
 					tags: ["calibration", qualityTag, ...resolved.independentDomains],
-					importance: brier >= 0.25 ? 0.92 : 0.78,
+					importance: twBrier >= 0.25 ? 0.92 : 0.78,
 				};
 				savedMemories.push(calMem);
 				memoryStore.unshift(calMem);
@@ -4754,9 +4835,9 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 						forecastId: resolved.id,
 						outcome: outcomeNum,
 						brierScore: resolved.brierScore,
+						timeWeightedBrier: resolved.timeWeightedBrier,
 						baseRateBrier: resolved.baseRateBrier,
-						beatBaseRate:
-							(resolved.brierScore ?? 1) < (resolved.baseRateBrier ?? 1),
+						beatBaseRate: twBrier < (resolved.baseRateBrier ?? 1),
 						rollingBrierSkillScore: stats.brierSkillScore,
 						calibrationStarMemoryId: calMem.id,
 					},
