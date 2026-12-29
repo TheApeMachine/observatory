@@ -36,17 +36,28 @@ const DEFAULT_DASHBOARD_HTML = `<!doctype html>
   </div>
   <div id="list"></div>
   <script>
+    let latestRecs = [];
+    const escHtml = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const listEl = document.getElementById("list");
+    listEl.addEventListener("click", (e) => {
+      const row = e.target && e.target.closest ? e.target.closest(".row") : null;
+      if (!row) return;
+      const idx = Number(row.getAttribute("data-idx"));
+      const rec = latestRecs[idx];
+      if (!rec) return;
+      parent.postMessage({ type: "observatory:portal-event", action: "select", title: String(rec.title || "") }, "*");
+    });
     window.addEventListener("message", (ev) => {
       if (!ev.data || ev.data.type !== "observatory:records") return;
       const recs = ev.data.records || [];
+      latestRecs = recs.slice(0, 24);
       document.getElementById("kpi-count").textContent = String(recs.length);
       document.getElementById("kpi-cats").textContent = String(new Set(recs.map(r => r.category)).size);
       document.getElementById("kpi-geo").textContent = String(recs.filter(r => r.lat !== undefined && r.lng !== undefined).length);
-      const list = document.getElementById("list");
-      list.innerHTML = recs.slice(0, 24).map(r => \`
-        <div class="row" onclick='parent.postMessage({type:"observatory:portal-event",action:"select",title:\${JSON.stringify(r.title)}},"*")'>
-          <div><strong>\${(r.title||"").replace(/</g,"&lt;")}</strong><div class="muted">\${(r.source||"")} · \${(r.category||"")}</div></div>
-          <button class="btn">Emit</button>
+      listEl.innerHTML = latestRecs.map((r, i) => \`
+        <div class="row" data-idx="\${i}">
+          <div><strong>\${escHtml(r.title)}</strong><div class="muted">\${escHtml(r.source)} · \${escHtml(r.category)}</div></div>
+          <button class="btn" type="button">Emit</button>
         </div>\`).join("");
     });
   </script>
@@ -69,6 +80,9 @@ export const AppPortalModal = (props: AppPortalModalProps) => {
 	};
 
 	const onMessage = (ev: MessageEvent) => {
+		if (!iframeRef?.contentWindow || ev.source !== iframeRef.contentWindow) {
+			return;
+		}
 		if (
 			ev.data &&
 			typeof ev.data === "object" &&

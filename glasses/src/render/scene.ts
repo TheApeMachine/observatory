@@ -630,6 +630,10 @@ function renderVitals(
 
   ctx.fillStyle = L(8);
   drawText(ctx, state.live ? "VITALS · LIVE" : "VITALS", 10 * px, 8 * px, px);
+  if (ws.forecastGlint) {
+    ctx.fillStyle = L(12);
+    drawText(ctx, ws.forecastGlint.slice(0, 30), 268 * px, 8 * px, px);
+  }
 
   // Radar: left half, generously scaled for the full 576x262 scene.
   const rcx = 152 * px;

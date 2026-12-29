@@ -274,10 +274,19 @@ interface IsometricGridProps {
 	forecasts?: Array<{
 		id: string;
 		question: string;
+		horizon?: "24-72h" | "1-2w" | "30d";
 		status: "active" | "resolved" | "voided";
 		probability: number;
 		baseRate: number;
+		resolvesAt?: number;
 		independentSourceCount?: number;
+		marketBenchmarks?: Array<{ p: number }>;
+		evidence?: Array<{ sourceNodeId?: string; direction?: string }>;
+		linkedForecasts?: Array<{
+			targetId: string;
+			direction: "amplifies" | "inhibits";
+			strength?: number;
+		}>;
 	}>;
 	onSpatialAttention?: (attention: {
 		hoveredNodeId: string | null;

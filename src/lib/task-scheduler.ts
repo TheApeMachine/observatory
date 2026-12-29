@@ -1,6 +1,7 @@
 import {
 	computeCalibrationStats,
 	findDueForecasts,
+	formatCalibrationBiasForWarden,
 	MAX_ACTIVE_HYPOTHESES,
 	TARGET_ACTIVE_HYPOTHESES,
 } from "./forecast-engine";
@@ -234,8 +235,8 @@ export function createIdleArchitectDirective(
 				`2. Use ext_web_search + ext_http_fetch to discover & verify a REAL, FREE, NO-AUTH public JSON/GeoJSON/RSS API (favoring physical/leading data: USGS, NOAA SWPC, NASA FIRMS, CISA KEV, SEC EDGAR, Cloudflare Radar, GitHub, arXiv, or Metaculus/Polymarket/Manifold odds as a benchmark).`,
 				`3. Wire a reactive 3D pipeline using os_spawn_node + os_connect_nodes: http-source -> data-transform -> diff-watcher (deltas only) -> data-store. ${displayHint} ${globeHint}`,
 				forecastWithBlindSpot
-					? `4. Log what the new feed shows via os_log_forecast_evidence(forecastId='${forecastWithBlindSpot.id}', ...) and remove this signal from missingSignals via os_upsert_forecast if now covered.`
-					: `4. Record the new sensor coverage via os_remember.`,
+					? `4. Log what the new feed shows via os_log_forecast_evidence(forecastId='${forecastWithBlindSpot.id}', ...), attach deterministic indicator tripwires (indicators=[{sourceNodeId, matchExpr, logOddsShift}]) if quantifiable, and remove this signal from missingSignals via os_upsert_forecast if now covered. If the data source is messy HTML/CSV/paginated and cannot be parsed cleanly with http-source + data-transform, call os_queue_sensor_roadmap to queue a Tier 2 MCP sensor for Overnight Dream Mode / Forge!`
+					: `4. Record the new sensor coverage via os_remember (or call os_queue_sensor_roadmap if it needs a custom Tier 2 MCP sensor built overnight by Forge).`,
 				`5. Summarize the newly wired blind-spot sensor in 2 crisp sentences.`,
 			].join("\n"),
 		};
@@ -294,6 +295,7 @@ export function createIdleArchitectDirective(
 		(needsWarden || cycleIndex % 3 === 2)
 	) {
 		const target = needsWarden ?? activeForecasts[cycleIndex % activeForecasts.length];
+		const biasNote = formatCalibrationBiasForWarden(forecasts);
 		return {
 			id: `idle-warden-${target.id}-${cycleIndex}`,
 			title: `Warden Red-Team · ${target.question.slice(0, 34)}`,
@@ -301,16 +303,19 @@ export function createIdleArchitectDirective(
 			preferredRole: "warden",
 			phase: "warden_red_team",
 			goal: [
-				`INTELLIGENCE CYCLE STEP 4 — WARDEN ADVERSARIAL RED-TEAM & BAYESIAN UPDATE:`,
+				`INTELLIGENCE CYCLE STEP 4 — WARDEN ADVERSARIAL RED-TEAM & BLIND OUTSIDE-VIEW ESTIMATE:`,
 				`Attack active hypothesis '${target.id}' to prevent apophenia and overconfidence:`,
-				`Question: "${target.question}" (Current P=${Math.round(target.probability * 100)}%, Base Rate=${Math.round(target.baseRate * 100)}%, Independent Sources=${target.independentSourceCount} across [${target.independentDomains.join(", ")}]).`,
-				`1. Call os_list_forecasts(status='active') and inspect the evidence ledger.`,
-				`2. BASE-RATE ANCHOR: Challenge how often this happens normally. If P drifted far from baseRate on thin evidence, pull P back conservatively.`,
-				`3. INDEPENDENCE AUDIT: Check whether cited signals are genuinely independent or circular/syndicated reporting.`,
+				`Question: "${target.question}" (Base Rate=${Math.round(target.baseRate * 100)}%, Independent Sources=${target.independentSourceCount} across [${target.independentDomains.join(", ")}]).`,
+				biasNote,
+				`1. Call os_list_forecasts(status='active') and inspect the evidence ledger (watch for suspectedEchoOf circularity flags!).`,
+				`2. BASE-RATE ANCHOR & BLIND ESTIMATE: Form your own independent outside-view probability (blindEstimateP) anchored to historical base rates and empirical bias above without anchoring to Pathfinder's number.`,
+				`3. INDEPENDENCE AUDIT: Check whether cited signals are genuinely independent or circular/syndicated echoes.`,
 				`4. FALSIFICATION TRIGGER: Define a concrete observable signal in the next 24-72h that would drop this hypothesis below 15%, and list any missing disconfirming signal in missingSignals (which spawns a hollow unknown pedestal for Biscuit).`,
-				`5. Call os_upsert_forecast(id='${target.id}', wardenCounterCase='...', falsificationTrigger='...', missingSignals=[...], probability=..., reason='Warden red-team audit') — small conservative log-odds updates only.`,
+				`5. Call os_upsert_forecast(id='${target.id}', wardenCounterCase='...', falsificationTrigger='...', missingSignals=[...], blindEstimateP=..., agentRationale='...', reason='Warden blind outside-view red-team audit').`,
 				`6. Summarize Warden's counter-case in 2 crisp sentences.`,
-			].join("\n"),
+			]
+				.filter(Boolean)
+				.join("\n"),
 		};
 	}
 

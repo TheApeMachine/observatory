@@ -411,6 +411,38 @@ export async function verifyAndPromoteTier3({
 		canary: "pending",
 	};
 
+	// Pre-Stage Kernel Guard: validate every modified/untracked worktree file
+	// BEFORE running npm run build or testCommand so tampered package.json scripts
+	// or immutable security files can never execute.
+	const preStatus = await runCommandBounded("git status --porcelain", {
+		cwd: wtDir,
+		timeoutMs: 10_000,
+	});
+	const dirtyFiles = preStatus.stdout
+		.split("\n")
+		.map((l) => l.slice(3).trim())
+		.filter(Boolean)
+		.map((p) => (p.includes(" -> ") ? p.split(" -> ").pop().trim() : p));
+	for (const relPath of dirtyFiles) {
+		try {
+			const full = path.join(wtDir, relPath);
+			const nextContent = existsSync(full) ? readFileSync(full, "utf8") : "";
+			const headRes = await runGitArgs(["show", `HEAD:${relPath}`], {
+				cwd: wtDir,
+				timeoutMs: 8000,
+			});
+			const prevContent = headRes.exitCode === 0 ? headRes.stdout : "";
+			assertWritablePath(wtDir, relPath, "self_evolution", nextContent, prevContent);
+		} catch (err) {
+			stages.static = "failed";
+			return {
+				ok: false,
+				stages,
+				error: `Pre-stage Immutable Kernel Guard blocked '${relPath}': ${err instanceof Error ? err.message : String(err)}`,
+			};
+		}
+	}
+
 	// Stage 1: Static Integrity (tsc + optional lint + build)
 	onStage?.("static", "running");
 	if (customGates?.staticCheck) {
@@ -488,6 +520,7 @@ export async function verifyAndPromoteTier3({
 			const t = await runCommandBounded(args.testCommand, {
 				cwd: wtDir,
 				timeoutMs: 90_000,
+				sandbox: true,
 				signal,
 			});
 			if (t.exitCode !== 0) {

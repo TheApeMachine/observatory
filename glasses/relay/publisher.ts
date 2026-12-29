@@ -98,6 +98,7 @@ export interface PublisherInput {
   edgeCounts?: Record<string, number>;
   pendingApproval?: PublisherPendingApproval | null;
   voxCaption?: { user?: string; reply?: string; level?: number } | null;
+  forecastGlint?: string | null;
   nodeItemCounts?: Record<string, number>;
   governance?: string;
   hudStatus?: PublisherHudStatus | null;
@@ -354,6 +355,7 @@ export function mapWorkspace(input: PublisherInput) {
     hudStatus: input.hudStatus ?? null,
     pendingApproval: input.pendingApproval ?? null,
     voxCaption: input.voxCaption ?? null,
+    forecastGlint: input.forecastGlint ?? null,
     updatedAt: Date.now(),
   };
 }

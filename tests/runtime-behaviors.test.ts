@@ -32,6 +32,10 @@ import {
 import { GraphPipelineEngine } from "../src/lib/pipeline-engine";
 import { extractWorkflowBlueprint } from "../src/lib/workflow-blueprint";
 import {
+	computeNodePatina,
+	findArchiveEligibleNodes,
+} from "../src/lib/patina";
+import {
 	collapseNodesToModule,
 	unpackModuleNodesAndEdges,
 } from "../src/lib/module-graph";
@@ -407,4 +411,49 @@ test("workflow-blueprint & module-graph: preserves Pipelines 2.0 node kinds and 
 	);
 	assert.ok(reattached, "Newly wired edge on collapsed module should be preserved");
 	assert.equal(reattached.fromNode, "gate");
+});
+
+test("secrets-vault: blocks arbitrary host env var exfiltration via vault:// refs", () => {
+	const prevOpenAi = process.env.OPENAI_API_KEY;
+	const prevObsSecret = process.env.OBSERVATORY_SECRET_UNIT_ALLOW;
+	process.env.OPENAI_API_KEY = "sk-host-secret-do-not-leak";
+	process.env.OBSERVATORY_SECRET_UNIT_ALLOW = "allowed-scoped-secret";
+	try {
+		// Bare host env var must NOT be resolved
+		assert.equal(
+			resolveVaultRefs("Bearer vault://OPENAI_API_KEY"),
+			"Bearer vault://OPENAI_API_KEY",
+		);
+		// Explicitly scoped OBSERVATORY_SECRET_* MUST still resolve
+		assert.equal(
+			resolveVaultRefs("Bearer vault://UNIT_ALLOW"),
+			"Bearer allowed-scoped-secret",
+		);
+	} finally {
+		if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY;
+		else process.env.OPENAI_API_KEY = prevOpenAi;
+		if (prevObsSecret === undefined) delete process.env.OBSERVATORY_SECRET_UNIT_ALLOW;
+		else process.env.OBSERVATORY_SECRET_UNIT_ALLOW = prevObsSecret;
+	}
+});
+
+test("patina: never ages or archives Warden even when specialKind is undefined", () => {
+	const now = Date.now();
+	const thirtyDaysAgo = now - 30 * 24 * 3_600_000;
+	const wardenNode: GraphNode = {
+		id: "warden-guard",
+		componentId: "agent-warden",
+		agentPresetId: "warden",
+		label: "Warden",
+		category: "agent",
+		grid: [1, 1],
+		turn: 0,
+		typeIndex: 0,
+		stateIndex: 0,
+		region: { label: "Observatory", lng: 0, lat: 0 },
+		config: {},
+		runtimeState: { status: "idle", metrics: {}, lastUpdatedAt: thirtyDaysAgo },
+	};
+	assert.equal(computeNodePatina(wardenNode, now), 0);
+	assert.deepEqual(findArchiveEligibleNodes([wardenNode], 168, now), []);
 });

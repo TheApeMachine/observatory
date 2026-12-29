@@ -635,3 +635,54 @@ export function evaluateDataTransformPure(params: {
 		hint,
 	};
 }
+
+/**
+ * Browser-safe async Data Wrangler evaluator: when `transformCode` is present
+ * and Web Workers are available, runs user/agent JS inside the isolated Blob
+ * Web Worker (`runWorkerSandboxedTransform`) with hard `worker.terminate()`
+ * timeout so heavy/recursive code can never freeze the UI thread.
+ */
+export async function evaluateDataTransformAsync(params: {
+	rawPayload: unknown;
+	spec: TransformSpec;
+	nodeId: string;
+	nodeLabel: string;
+	defaultSource: string;
+}): Promise<TransformEvalResult> {
+	const code = params.spec.transformCode?.trim();
+	if (code && typeof Worker !== "undefined" && typeof Blob !== "undefined") {
+		const pre = extractArrayFromPayload(
+			params.rawPayload,
+			params.spec.extractPath,
+		);
+		const workerRes = await runWorkerSandboxedTransform(
+			code,
+			pre,
+			params.rawPayload,
+			800,
+		);
+		if (!workerRes.ok) {
+			return {
+				ok: false,
+				inputCount: pre.length,
+				outputCount: 0,
+				geoReadyCount: 0,
+				records: [],
+				upstreamSampleKeys: [],
+				error: workerRes.error ?? "Worker transform failed",
+			};
+		}
+		return evaluateDataTransformPure({
+			rawPayload: workerRes.output ?? [],
+			spec: {
+				...params.spec,
+				extractPath: undefined,
+				transformCode: undefined,
+			},
+			nodeId: params.nodeId,
+			nodeLabel: params.nodeLabel,
+			defaultSource: params.defaultSource,
+		});
+	}
+	return evaluateDataTransformPure(params);
+}

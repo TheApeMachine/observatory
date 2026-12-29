@@ -1,14 +1,18 @@
 import { createServerFn } from "@tanstack/solid-start";
 import {
 	applyConservativeBayesianUpdate,
+	calibrateProbability,
 	clampProbability,
 	computeCalibrationStats,
+	computeDomainShrinkage,
 	createForecastHypothesis,
+	detectEvidenceEcho,
 	findDueForecasts,
 	MAX_ACTIVE_HYPOTHESES,
 	normalizeClusterId,
 	normalizeDomain,
 	normalizeHorizon,
+	poolBlindAgentEstimates,
 	recomputeIndependenceMetrics,
 	resolveForecastHypothesis,
 } from "../lib/forecast-engine";
@@ -875,7 +879,74 @@ function buildResponsesToolSet(
 					regionLabel: { type: "string" },
 					regionLat: { type: "number" },
 					regionLng: { type: "number" },
+					blindEstimateP: {
+						type: "number",
+						description:
+							"Independent blind probability estimate (0.01..0.99) from this agent for Spatial Council pooling",
+					},
+					agentRationale: {
+						type: "string",
+						description: "Brief rationale for this agent's blind estimate",
+					},
+					pilotEstimateP: {
+						type: "number",
+						description: "Human pilot's gut probability (0.01..0.99) for the Pilot Duel leaderboard",
+					},
+					indicators: {
+						type: "array",
+						description:
+							"Pre-registered deterministic sensor tripwires bound to live 3D pipeline nodes",
+						items: {
+							type: "object",
+							properties: {
+								id: { type: "string" },
+								sourceNodeId: { type: "string" },
+								matchExpr: { type: "string" },
+								logOddsShift: { type: "number" },
+								label: { type: "string" },
+							},
+						},
+					},
+					resolutionSpec: {
+						type: "object",
+						description:
+							"Optional deterministic auto-resolution oracle bound to a live pipeline node",
+						properties: {
+							sourceNodeId: { type: "string" },
+							matchExpr: { type: "string" },
+							invert: { type: "boolean" },
+						},
+					},
+					linkedForecasts: {
+						type: "array",
+						description: "Cross-hypothesis causal web links",
+						items: {
+							type: "object",
+							properties: {
+								targetId: { type: "string" },
+								direction: { type: "string", enum: ["amplifies", "inhibits"] },
+								strength: { type: "number" },
+							},
+						},
+					},
 				},
+			},
+		},
+		{
+			type: "function",
+			name: "os_queue_sensor_roadmap",
+			description:
+				"Queue a high-priority Tier 2 MCP sensor spec into .observatory-evolution/roadmap.json so Overnight Dream Mode / Forge builds and hot-mounts a real MCP tool for a blind spot that cannot be parsed cleanly with generic http-source + data-transform.",
+			parameters: {
+				type: "object",
+				properties: {
+					title: { type: "string" },
+					signal: { type: "string" },
+					forecastId: { type: "string" },
+					sourceUrl: { type: "string" },
+					spec: { type: "string" },
+				},
+				required: ["title", "signal", "spec"],
 			},
 		},
 		{
@@ -4159,16 +4230,48 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 					const hasWarden = Boolean(
 						argsObj.wardenCounterCase || existing.wardenCounterCase,
 					);
+					const nextAgentEstimates = { ...(existing.agentEstimates ?? {}) };
+					let pooledFromCouncil = false;
+					if (
+						typeof argsObj.blindEstimateP === "number" &&
+						Number.isFinite(argsObj.blindEstimateP)
+					) {
+						nextAgentEstimates[data.agentNodeId] = {
+							agentId: data.agentNodeId,
+							agentLabel: data.agentLabel,
+							p: clampProbability(argsObj.blindEstimateP),
+							rationale:
+								String(argsObj.agentRationale ?? argsObj.reason ?? "").trim() ||
+								"Independent blind estimate",
+							updatedAt: now,
+						};
+						pooledFromCouncil = true;
+					}
+
+					const calStats = computeCalibrationStats(forecastStore);
+					const skillWeights: Record<string, number> = {};
+					for (const row of calStats.agentLeaderboard) {
+						skillWeights[row.agentId] = 1 / Math.max(0.08, row.meanBrier);
+					}
+					const proposedP =
+						typeof argsObj.probability === "number" &&
+						Number.isFinite(argsObj.probability)
+							? argsObj.probability
+							: pooledFromCouncil
+								? poolBlindAgentEstimates(
+										nextAgentEstimates,
+										existing.baseRate,
+										skillWeights,
+									).pooledP
+								: undefined;
+
 					let nextP = existing.probability;
 					let delta = 0;
 					let capped = false;
-					if (
-						typeof argsObj.probability === "number" &&
-						Number.isFinite(argsObj.probability)
-					) {
+					if (proposedP !== undefined) {
 						const upd = applyConservativeBayesianUpdate(
 							existing.probability,
-							argsObj.probability,
+							proposedP,
 							{
 								independentDomainsCount: existing.independentDomains.length,
 								hasWardenReview: hasWarden,
@@ -4178,9 +4281,74 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 						delta = upd.delta;
 						capped = upd.capped;
 					}
+					const shrinkage = computeDomainShrinkage(forecastStore);
+					const dom = existing.independentDomains[0] ?? "osint";
+					const calP = calibrateProbability(
+						nextP,
+						existing.baseRate,
+						shrinkage[dom]?.alpha ?? 1.0,
+					);
 					const nextMissing = Array.isArray(argsObj.missingSignals)
 						? argsObj.missingSignals.map(String).filter(Boolean).slice(0, 6)
 						: existing.missingSignals;
+					const nextIndicators = Array.isArray(argsObj.indicators)
+						? argsObj.indicators
+								.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+								.map((x, idx) => ({
+									id: String(x.id ?? `ind-${now}-${idx}`),
+									sourceNodeId: String(x.sourceNodeId ?? "").trim(),
+									matchExpr: String(x.matchExpr ?? "").trim(),
+									logOddsShift: Number(x.logOddsShift ?? 0.35),
+									label: typeof x.label === "string" ? x.label.trim() : undefined,
+								}))
+								.filter((x) => x.sourceNodeId && x.matchExpr)
+						: existing.indicators;
+					const nextResolutionSpec =
+						argsObj.resolutionSpec &&
+						typeof argsObj.resolutionSpec === "object" &&
+						typeof (argsObj.resolutionSpec as Record<string, unknown>).matchExpr ===
+							"string"
+							? {
+									sourceNodeId:
+										typeof (argsObj.resolutionSpec as Record<string, unknown>)
+											.sourceNodeId === "string"
+											? String(
+													(argsObj.resolutionSpec as Record<string, unknown>)
+														.sourceNodeId,
+												).trim()
+											: undefined,
+									matchExpr: String(
+										(argsObj.resolutionSpec as Record<string, unknown>).matchExpr,
+									).trim(),
+									invert: Boolean(
+										(argsObj.resolutionSpec as Record<string, unknown>).invert,
+									),
+								}
+							: existing.resolutionSpec;
+					const nextLinks = Array.isArray(argsObj.linkedForecasts)
+						? argsObj.linkedForecasts
+								.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+								.map((x) => ({
+									targetId: String(x.targetId ?? "").trim(),
+									direction: (x.direction === "inhibits" ? "inhibits" : "amplifies") as
+										| "amplifies"
+										| "inhibits",
+									strength: Math.max(0.1, Math.min(1, Number(x.strength ?? 0.5))),
+								}))
+								.filter((x) => x.targetId && x.targetId !== existing.id)
+						: existing.linkedForecasts;
+					const nextPilotEstimate =
+						typeof argsObj.pilotEstimateP === "number" &&
+						Number.isFinite(argsObj.pilotEstimateP)
+							? {
+									p: clampProbability(argsObj.pilotEstimateP),
+									updatedAt: now,
+									note:
+										typeof argsObj.reason === "string"
+											? argsObj.reason.trim()
+											: undefined,
+								}
+							: existing.pilotEstimate;
 					const nextHistory =
 						delta !== 0 || argsObj.reason
 							? [
@@ -4191,7 +4359,9 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 										at: now,
 										reason:
 											String(argsObj.reason ?? "").trim() ||
-											"Bayesian probability update",
+											(pooledFromCouncil
+												? "Blind Spatial Council pooled update"
+												: "Bayesian probability update"),
 										agentLabel: data.agentLabel,
 										wardenCritique:
 											typeof argsObj.wardenCounterCase === "string"
@@ -4212,7 +4382,13 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 								? normalizeHorizon(argsObj.horizon)
 								: existing.horizon,
 						probability: nextP,
+						calibratedProbability: calP,
 						probabilityHistory: nextHistory,
+						agentEstimates: nextAgentEstimates,
+						pilotEstimate: nextPilotEstimate,
+						indicators: nextIndicators,
+						resolutionSpec: nextResolutionSpec,
+						linkedForecasts: nextLinks,
 						resolutionUrl:
 							typeof argsObj.resolutionUrl === "string" && argsObj.resolutionUrl.trim()
 								? argsObj.resolutionUrl.trim()
@@ -4392,6 +4568,7 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 				const alreadySeenCluster = target.evidence.some(
 					(e) => e.sourceClusterId === clusterId,
 				);
+				const echoCheck = detectEvidenceEcho(summary, target.evidence);
 				const ev: ForecastEvidence = {
 					id: `ev-${now}-${target.evidence.length}`,
 					summary,
@@ -4404,6 +4581,7 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 						typeof argsObj.sourceNodeId === "string"
 							? argsObj.sourceNodeId.trim() || undefined
 							: undefined,
+					suspectedEchoOf: echoCheck.isEcho ? echoCheck.matchedEvidenceId : undefined,
 					observedAt: now,
 				};
 				const nextEvidence = [...target.evidence.slice(-29), ev];
@@ -4421,7 +4599,8 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 						{
 							independentDomainsCount: metrics.independentDomains.length,
 							hasWardenReview: Boolean(target.wardenCounterCase),
-							maxStepLogOdds: alreadySeenCluster ? 0.12 : undefined,
+							maxStepLogOdds:
+								alreadySeenCluster || echoCheck.isEcho ? 0.12 : undefined,
 						},
 					);
 					nextP = upd.nextP;
@@ -4460,12 +4639,63 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 						forecastId: updated.id,
 						clusterId,
 						duplicateSyndicatedCluster: alreadySeenCluster,
+						suspectedEchoOf: echoCheck.isEcho ? echoCheck.matchedEvidenceId : null,
+						echoSimilarity: echoCheck.similarity,
 						independentSourceCount: updated.independentSourceCount,
 						independentDomains: updated.independentDomains,
 						probability: updated.probability,
 						delta,
 					},
 				};
+			}
+
+			if (name === "os_queue_sensor_roadmap") {
+				const codingBase =
+					process.env.OBSERVATORY_CODING_URL ?? "http://127.0.0.1:8766";
+				const sidecarToken = (process.env.OBSERVATORY_SIDECAR_TOKEN ?? "").trim();
+				try {
+					const resp = await fetchWithTimeout(
+						`${codingBase}/api/dream/roadmap`,
+						{
+							method: "POST",
+							headers: {
+								"Content-Type": "application/json",
+								...(sidecarToken
+									? { Authorization: `Bearer ${sidecarToken}` }
+									: {}),
+							},
+							body: JSON.stringify({
+								tier: "mcp_tool",
+								priority: "high",
+								title: String(argsObj.title ?? "Blind-Spot MCP Sensor"),
+								signal: String(argsObj.signal ?? ""),
+								forecastId: argsObj.forecastId ? String(argsObj.forecastId) : undefined,
+								sourceUrl: argsObj.sourceUrl ? String(argsObj.sourceUrl) : undefined,
+								spec: String(argsObj.spec ?? ""),
+							}),
+						},
+						6000,
+					);
+					const dataOut = (await resp.json().catch(() => ({}))) as Record<
+						string,
+						unknown
+					>;
+					return {
+						category: "os_graph",
+						ok: resp.ok,
+						result: dataOut,
+					};
+				} catch (err) {
+					return {
+						category: "os_graph",
+						ok: false,
+						result: {
+							ok: false,
+							error:
+								err instanceof Error ? err.message : "coding-sidecar offline",
+						},
+					};
+				}
 			}
 
 			if (name === "os_resolve_forecast") {
@@ -6221,7 +6451,40 @@ export const pollStreamSourceFn = createServerFn({ method: "POST" })
 				if (!res.ok) {
 					return { ok: false, events: [], error: `Stream HTTP ${res.status}` };
 				}
-				const text = (await res.text()).slice(0, 12000);
+				// Read bounded chunks from res.body.getReader() with a ~1.5s budget so
+				// real persistent `text/event-stream` endpoints never hang waiting for EOF.
+				let text = "";
+				if (res.body && typeof res.body.getReader === "function") {
+					const reader = res.body.getReader();
+					const decoder = new TextDecoder();
+					const deadline = Date.now() + 1500;
+					try {
+						while (text.length < 12000) {
+							const remaining = deadline - Date.now();
+							if (remaining <= 0) break;
+							const chunkRes = await Promise.race([
+								reader.read(),
+								new Promise<{ done: true; value: undefined }>((resolve) =>
+									setTimeout(
+										() => resolve({ done: true, value: undefined }),
+										remaining,
+									),
+								),
+							]);
+							if (chunkRes.done || !chunkRes.value) break;
+							text += decoder.decode(chunkRes.value, { stream: true });
+							const dataLines = text
+								.split(/\r?\n/)
+								.filter((l) => l.trim().startsWith("data:")).length;
+							if (dataLines >= 6) break;
+						}
+					} finally {
+						await reader.cancel().catch(() => {});
+					}
+				} else {
+					text = (await res.text()).slice(0, 12000);
+				}
+				text = text.slice(0, 12000);
 				const lines = text
 					.split(/\r?\n/)
 					.map((l) => l.trim())

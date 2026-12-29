@@ -99,6 +99,7 @@ export interface GlassesWorkspace {
   hudStatus?: GlassesHudStatus | null;
   pendingApproval?: GlassesPendingApproval | null;
   voxCaption?: GlassesVoxCaption | null;
+  forecastGlint?: string | null;
   updatedAt: number;
 }
 

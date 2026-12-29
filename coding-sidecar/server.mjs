@@ -6,6 +6,7 @@
  * self-edits and can autonomously roll git back via its 15s Canary Watchdog.
  */
 
+import crypto from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -714,6 +715,19 @@ export function createCodingSidecar(opts = {}) {
 		}
 	};
 
+	const sseTickets = new Map(); // ticket -> expiresAt
+	const consumeSseTicket = (ticket) => {
+		if (!ticket) return false;
+		const now = Date.now();
+		for (const [k, exp] of sseTickets.entries()) {
+			if (exp <= now) sseTickets.delete(k);
+		}
+		const exp = sseTickets.get(ticket);
+		if (!exp || exp <= now) return false;
+		sseTickets.delete(ticket);
+		return true;
+	};
+
 	const server = http.createServer(async (req, res) => {
 		const url = new URL(req.url ?? "/", "http://127.0.0.1");
 		const pathname = url.pathname;
@@ -744,7 +758,11 @@ export function createCodingSidecar(opts = {}) {
 		if (requiredBearer) {
 			const headerVal = String(req.headers.authorization ?? "").trim();
 			const expected = `Bearer ${requiredBearer}`;
-			if (headerVal !== expected) {
+			const isTicketedSse =
+				req.method === "GET" &&
+				pathname === "/api/events" &&
+				consumeSseTicket(url.searchParams.get("ticket") || "");
+			if (headerVal !== expected && !isTicketedSse) {
 				return sendJson(
 					res,
 					401,
@@ -755,6 +773,18 @@ export function createCodingSidecar(opts = {}) {
 		}
 
 		try {
+			if (req.method === "POST" && pathname === "/api/sse-ticket") {
+				const ticket = crypto.randomBytes(24).toString("hex");
+				const expiresInMs = 60_000;
+				sseTickets.set(ticket, Date.now() + expiresInMs);
+				return sendJson(
+					res,
+					200,
+					{ ok: true, ticket, expiresInMs },
+					CORS_HEADERS,
+				);
+			}
+
 			if (req.method === "GET" && pathname === "/api/health") {
 				const rollbackPoints = await listGitRollbackPoints(repoRoot).catch(() => []);
 				return sendJson(res, 200, {
@@ -903,6 +933,20 @@ export function createCodingSidecar(opts = {}) {
 					if (ctrl) ctrl.abort();
 					return sendJson(res, 200, { ok: true, cancelling: Boolean(ctrl) }, CORS_HEADERS);
 				}
+			}
+
+			if (req.method === "POST" && pathname === "/api/dream/roadmap") {
+				const body = await readJsonBody(req);
+				if (!body.title && !body.signal) {
+					return sendJson(
+						res,
+						400,
+						{ ok: false, error: "title or signal is required" },
+						CORS_HEADERS,
+					);
+				}
+				const entry = dreamEngine.queueRoadmapItem(body);
+				return sendJson(res, 200, { ok: true, entry }, CORS_HEADERS);
 			}
 
 			if (req.method === "GET" && pathname === "/api/tools") {

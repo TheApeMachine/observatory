@@ -57,10 +57,13 @@ import type {
 } from "../lib/graph-ir";
 import {
 	buildForecastHolodeck,
+	clampProbability,
 	computeCalibrationStats,
 	deriveForecastEpistemicClaims,
 	detectSignificantShift,
+	evaluateForecastTripwiresAndOracles,
 	findDueForecasts,
+	formatG2ForecastGlint,
 	renderForecastLedgerHtml,
 } from "../lib/forecast-engine";
 import {
@@ -323,6 +326,7 @@ function ObservatoryHome() {
 					reply: speechBubble()?.body || "",
 					level: listening() ? 0.65 : anyVoiceSpeaking() ? 0.85 : 0.14,
 				},
+				forecastGlint: formatG2ForecastGlint(forecasts()),
 			};
 		});
 		// Poll one-shot commands sent from the Even G2 glasses or companion UI.
@@ -2148,6 +2152,7 @@ function ObservatoryHome() {
 	};
 
 	const lastForecastNudgedP = new Map<string, number>();
+	const premortemAskedIds = new Set<string>();
 
 	const upsertForecasts = (incoming: ForecastHypothesis[]) => {
 		if (incoming.length === 0) return;
@@ -2216,6 +2221,18 @@ function ObservatoryHome() {
 						summary: `Forecast "${f.question}" shifted ${sign}${pctDelta}pp to ${Math.round(f.probability * 100)}% (${shift.domainsCount} independent domains).`,
 					});
 				}
+			}
+			// Quiet 20-second voice pre-mortem trigger when an active forecast crosses >= 65%
+			if (
+				f.probability >= 0.65 &&
+				!premortemAskedIds.has(f.id) &&
+				shouldTakeInitiative(salience()).allowed
+			) {
+				premortemAskedIds.add(f.id);
+				voiceBridge.sendOsEvent({
+					kind: "forecast_premortem",
+					summary: `Quick pre-mortem candidate: we're at ${Math.round(f.probability * 100)}% on "${f.question}". At the next natural breath, ask the pilot: imagine it passed the deadline and we were dead wrong — what's the most likely reason?`,
+				});
 			}
 		}
 	};
@@ -3219,6 +3236,58 @@ function ObservatoryHome() {
 			setPipelineGeoAlertsByGlobe(res.geoAlertsByGlobe);
 			setPipelineEdgeCounts(res.edgeCountsById);
 			setPipelineSnapshots(res.nodeSnapshots);
+
+			// Pillar 1: Deterministic Zero-LLM Evaluation of Pre-Registered Sensor Tripwires & Auto-Resolution Oracles
+			const activeFcs = forecasts();
+			if (activeFcs.some((f) => f.status === "active")) {
+				const det = evaluateForecastTripwiresAndOracles(
+					activeFcs,
+					res.recordsByNode,
+				);
+				if (det.updatedForecasts.length > 0) {
+					upsertForecasts(det.updatedForecasts);
+					for (const tw of det.firedTripwires) {
+						const sign = tw.delta >= 0 ? "+" : "";
+						logWhisper(
+							`⚡ Tripwire [${tw.label}] shifted "${tw.question.slice(0, 42)}" ${sign}${Math.round(tw.delta * 100)}pp -> ${Math.round(tw.nextP * 100)}%`,
+						);
+						reflectG2Hud(
+							"ARCH",
+							`TW ${sign}${Math.round(tw.delta * 100)}PP · ${tw.question.slice(0, 20)}`,
+							8000,
+						);
+					}
+					for (const ar of det.autoResolved) {
+						const qualityTag =
+							ar.timeWeightedBrier < 0.15
+								? "calibration-emerald"
+								: ar.timeWeightedBrier >= 0.25
+									? "calibration-amber"
+									: "calibration-neutral";
+						upsertMemories([
+							{
+								id: `mem-cal-${ar.forecastId}`,
+								key: `Calibration · ${ar.question.slice(0, 40)}`,
+								value: `Auto-resolved Outcome=${ar.outcome}, TW-Brier=${ar.timeWeightedBrier.toFixed(3)} (end ${ar.brierScore.toFixed(3)}).`,
+								category: "finding",
+								sourceAgent: "Oracle Auto-Resolver",
+								updatedAt: Date.now(),
+								tags: ["calibration", qualityTag],
+								importance: 0.88,
+							},
+						]);
+						logWhisper(
+							`✦ Oracle auto-resolved "${ar.question.slice(0, 42)}" = ${ar.outcome} (TW-Brier ${ar.timeWeightedBrier.toFixed(3)})`,
+						);
+					}
+					if (det.cascadeTargetIds.length > 0) {
+						voiceBridge.sendOsEvent({
+							kind: "forecast_cascade",
+							summary: `Causal web pulse triggered reassessment on ${det.cascadeTargetIds.length} downstream hypothesis(es).`,
+						});
+					}
+				}
+			}
 		}
 
 		if (res.statusUpdates.length > 0) {
@@ -4336,6 +4405,62 @@ function ObservatoryHome() {
 					setHolodeck(sim);
 					soundEngine.playDirectionalFoley("shard_chime", 0.45);
 					return `Projected "${target.question}" (P=${Math.round(target.probability * 100)}%) into 3 Holodeck branches: Baseline, Escalation, and Warden Tail Risk.`;
+				}
+				if (action === "log_pilot_estimate") {
+					const q = String(args.query ?? "").trim().toLowerCase();
+					const target =
+						active.find(
+							(f) =>
+								f.id.toLowerCase() === q ||
+								(q && f.question.toLowerCase().includes(q)),
+						) ?? active[0];
+					if (!target) return "No active forecast hypothesis to log a pilot estimate on.";
+					const rawP = Number(args.probability);
+					if (!Number.isFinite(rawP)) return "Specify a probability between 1% and 99%.";
+					const normP = clampProbability(rawP > 1 ? rawP / 100 : rawP);
+					upsertForecasts([
+						{
+							...target,
+							pilotEstimate: {
+								p: normP,
+								updatedAt: Date.now(),
+								note:
+									typeof args.premortem === "string"
+										? args.premortem.trim()
+										: undefined,
+							},
+							updatedAt: Date.now(),
+						},
+					]);
+					return `Logged Pilot estimate ${Math.round(normP * 100)}% vs Observatory ${Math.round(target.probability * 100)}% on "${target.question}".`;
+				}
+				if (action === "log_premortem") {
+					const q = String(args.query ?? "").trim().toLowerCase();
+					const target =
+						active.find(
+							(f) =>
+								f.id.toLowerCase() === q ||
+								(q && f.question.toLowerCase().includes(q)),
+						) ?? active[0];
+					if (!target) return "No active forecast hypothesis to attach a pre-mortem to.";
+					const pm = String(args.premortem ?? "").trim();
+					if (!pm) return "Provide the pre-mortem reasoning.";
+					const extraSig = String(args.missingSignal ?? "").trim();
+					const nextMissing = extraSig
+						? [...new Set([...(target.missingSignals ?? []), extraSig])].slice(0, 6)
+						: target.missingSignals;
+					upsertForecasts([
+						{
+							...target,
+							wardenCounterCase: target.wardenCounterCase
+								? `${target.wardenCounterCase} | Pilot Pre-Mortem: ${pm}`
+								: `Pilot Pre-Mortem: ${pm}`,
+							falsificationTrigger: target.falsificationTrigger || pm,
+							missingSignals: nextMissing,
+							updatedAt: Date.now(),
+						},
+					]);
+					return `Recorded Pilot pre-mortem on "${target.question}"${extraSig ? ` and spawned hollow unknown pedestal for "${extraSig}"` : ""}.`;
 				}
 				if (action === "run_cycle") {
 					void triggerIdleMissionNow(true);

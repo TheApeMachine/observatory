@@ -119,14 +119,26 @@ export interface CodingBridgeCallbacks {
 
 export class CodingBridge {
 	private baseUrl: string;
+	private authToken: string;
 	private es: EventSource | null = null;
+	private connecting = false;
 	private connected = false;
 	private cb: CodingBridgeCallbacks = {};
 	private disposed = false;
 	private lastLlmConfig: CodingLlmConfig | null = null;
 
-	constructor(baseUrl = DEFAULT_CODING_SIDECAR_URL) {
+	constructor(baseUrl = DEFAULT_CODING_SIDECAR_URL, authToken?: string) {
 		this.baseUrl = baseUrl.replace(/\/+$/, "");
+		const envToken =
+			typeof import.meta !== "undefined"
+				? (import.meta as unknown as { env?: Record<string, string | undefined> })
+						.env?.VITE_OBSERVATORY_SIDECAR_TOKEN
+				: undefined;
+		this.authToken = String(authToken ?? envToken ?? "").trim();
+	}
+
+	setAuthToken(token: string): void {
+		this.authToken = token.trim();
 	}
 
 	setCallbacks(cb: CodingBridgeCallbacks): void {
@@ -139,9 +151,31 @@ export class CodingBridge {
 
 	connect(): void {
 		if (this.disposed || typeof window === "undefined") return;
-		if (this.es) return;
+		if (this.es || this.connecting) return;
+		if (this.authToken) {
+			this.connecting = true;
+			void this.jsonReq<{ ok: boolean; ticket?: string }>("/api/sse-ticket", {
+				method: "POST",
+			})
+				.then((res) => {
+					this.connecting = false;
+					if (this.disposed || this.es) return;
+					const url = res?.ticket
+						? `${this.baseUrl}/api/events?ticket=${encodeURIComponent(res.ticket)}`
+						: `${this.baseUrl}/api/events`;
+					this.openEventSource(url);
+				})
+				.catch(() => {
+					this.connecting = false;
+				});
+			return;
+		}
+		this.openEventSource(`${this.baseUrl}/api/events`);
+	}
+
+	private openEventSource(eventsUrl: string): void {
 		try {
-			const es = new EventSource(`${this.baseUrl}/api/events`);
+			const es = new EventSource(eventsUrl);
 			this.es = es;
 
 			es.onopen = () => {
@@ -247,6 +281,9 @@ export class CodingBridge {
 				...init,
 				headers: {
 					"Content-Type": "application/json",
+					...(this.authToken
+						? { Authorization: `Bearer ${this.authToken}` }
+						: {}),
 					...(init?.headers ?? {}),
 				},
 			});

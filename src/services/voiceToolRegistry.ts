@@ -432,17 +432,36 @@ export const OBSERVATORY_VOICE_TOOLS: OpenAiToolSpec[] = [
 		function: {
 			name: "os_forecast_ledger",
 			description:
-				"Autonomous I&W / Superforecasting Ledger: list active falsifiable hypotheses and rolling Brier Skill Score, open the interactive Forecast Ledger App Portal, project a hypothesis into the 3D Holodeck (Baseline / Escalation / Tail Risk), or run an immediate intelligence cycle.",
+				"Autonomous I&W / Superforecasting Ledger: list active falsifiable hypotheses and rolling Brier Skill Score, open the interactive Forecast Ledger App Portal, project a hypothesis into the 3D Holodeck (Baseline / Escalation / Tail Risk), log the human pilot's gut probability for the Pilot Duel, record a spoken pre-mortem counter-case, or run an immediate intelligence cycle.",
 			parameters: {
 				type: "object",
 				properties: {
 					action: {
 						type: "string",
-						enum: ["list", "open_portal", "holodeck", "run_cycle"],
+						enum: [
+							"list",
+							"open_portal",
+							"holodeck",
+							"log_pilot_estimate",
+							"log_premortem",
+							"run_cycle",
+						],
 					},
 					query: {
 						type: "string",
-						description: "Optional keyword or ID to pick a specific hypothesis for Holodeck projection.",
+						description: "Optional keyword or ID to pick a specific hypothesis.",
+					},
+					probability: {
+						type: "number",
+						description: "Pilot's gut probability in [0.01, 0.99] (or 1..99 percent) for log_pilot_estimate.",
+					},
+					premortem: {
+						type: "string",
+						description: "Spoken pre-mortem explanation of why the forecast could fail.",
+					},
+					missingSignal: {
+						type: "string",
+						description: "Optional unmonitored signal implied by the pre-mortem (spawns a hollow unknown pedestal).",
 					},
 				},
 				required: ["action"],

@@ -209,6 +209,38 @@ export class DreamEngine {
 		mkdirSync(this.snapshotsDir, { recursive: true });
 	}
 
+	queueRoadmapItem(item) {
+		this._ensureDirs();
+		let list = [];
+		if (existsSync(this.roadmapPath)) {
+			try {
+				const parsed = JSON.parse(readFileSync(this.roadmapPath, "utf8"));
+				if (Array.isArray(parsed)) list = parsed;
+			} catch {
+				// reset malformed roadmap
+			}
+		}
+		const entry = {
+			id: `rm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+			tier: item.tier === "artifact" || item.tier === "self_evolution" ? item.tier : "mcp_tool",
+			priority: item.priority || "high",
+			title: String(item.title || "MCP Blind-Spot Sensor").slice(0, 84),
+			signal: String(item.signal || "").slice(0, 200),
+			forecastId: item.forecastId ? String(item.forecastId) : undefined,
+			sourceUrl: item.sourceUrl ? String(item.sourceUrl) : undefined,
+			spec: String(item.spec || "").slice(0, 1200),
+			createdAt: Date.now(),
+		};
+		// Deduplicate by title/signal
+		const normTitle = entry.title.toLowerCase();
+		list = [
+			entry,
+			...list.filter((x) => String(x?.title ?? "").toLowerCase() !== normTitle),
+		].slice(0, 24);
+		writeFileSync(this.roadmapPath, JSON.stringify(list, null, 2), "utf8");
+		return entry;
+	}
+
 	readJournal(limit = 30) {
 		if (!existsSync(this.journalPath)) return [];
 		const lines = readFileSync(this.journalPath, "utf8")

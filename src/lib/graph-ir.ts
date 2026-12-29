@@ -764,7 +764,43 @@ export interface ForecastEvidence {
 	sourceNodeId?: string;
 	/** Optional log-odds weight hint (0.05..0.8) */
 	weight?: number;
+	/** Optional semantic embedding vector for cross-source echo detection */
+	embedding?: number[];
+	/** ID of an earlier evidence entry if flagged as a suspected syndicated echo */
+	suspectedEchoOf?: string;
 	observedAt: number;
+}
+
+export interface ForecastIndicatorTripwire {
+	id: string;
+	sourceNodeId: string;
+	matchExpr: string;
+	logOddsShift: number;
+	label?: string;
+	firedAt?: number;
+	cooldownMs?: number;
+}
+
+export interface ForecastResolutionSpec {
+	sourceNodeId?: string;
+	url?: string;
+	extractPath?: string;
+	matchExpr: string;
+	invert?: boolean;
+}
+
+export interface ForecastCausalLink {
+	targetId: string;
+	direction: "amplifies" | "inhibits";
+	strength: number; // 0.1..1
+}
+
+export interface ForecastAgentEstimate {
+	agentId: string;
+	agentLabel: string;
+	p: number; // 0.01..0.99
+	rationale: string;
+	updatedAt: number;
 }
 
 export interface ForecastProbabilityPoint {
@@ -795,12 +831,23 @@ export interface ForecastHypothesis {
 	status: ForecastStatus;
 	baseRate: number; // 0.01..0.99
 	probability: number; // 0.01..0.99
+	calibratedProbability?: number; // 0.01..0.99 after empirical domain shrinkage
 	probabilityHistory: ForecastProbabilityPoint[];
 	createdAt: number;
 	updatedAt: number;
 	resolvesAt: number;
 	resolutionUrl?: string;
 	resolutionRule: string;
+	/** Optional deterministic auto-resolution oracle spec */
+	resolutionSpec?: ForecastResolutionSpec;
+	/** Pre-registered I&W sensor tripwires evaluated deterministically on pipeline ticks */
+	indicators?: ForecastIndicatorTripwire[];
+	/** Cross-hypothesis causal web links */
+	linkedForecasts?: ForecastCausalLink[];
+	/** Independent blind estimates from Pathfinder / Warden / specialists */
+	agentEstimates?: Record<string, ForecastAgentEstimate>;
+	/** Human pilot's own gut probability for the Pilot vs. Observatory vs. Market duel */
+	pilotEstimate?: { p: number; updatedAt: number; note?: string };
 	falsificationTrigger?: string;
 	wardenCounterCase?: string;
 	/** Signals that would confirm or falsify this hypothesis; surfaced as hollow unknown pedestals */
@@ -813,6 +860,7 @@ export interface ForecastHypothesis {
 	outcome?: 0 | 1;
 	resolvedAt?: number;
 	brierScore?: number;
+	timeWeightedBrier?: number;
 	baseRateBrier?: number;
 	postMortem?: string;
 }
@@ -821,6 +869,7 @@ export interface ForecastCalibrationStats {
 	resolvedCount: number;
 	activeCount: number;
 	meanBrier: number | null;
+	meanTimeWeightedBrier: number | null;
 	meanBaseRateBrier: number | null;
 	/** Brier Skill Score: 1 - (meanBrier / meanBaseRateBrier). > 0 beats naive base rates. */
 	brierSkillScore: number | null;
@@ -828,6 +877,23 @@ export interface ForecastCalibrationStats {
 	overconfidentCount: number;
 	marketLeadWins: number;
 	marketLeadTotal: number;
+	domainShrinkage: Record<
+		string,
+		{
+			alpha: number;
+			count: number;
+			meanPredicted: number;
+			empiricalHitRate: number;
+		}
+	>;
+	agentLeaderboard: Array<{
+		agentId: string;
+		agentLabel: string;
+		resolvedCount: number;
+		meanBrier: number;
+	}>;
+	pilotMeanBrier: number | null;
+	pilotResolvedCount: number;
 }
 
 /** Leap 4: Anti-Sycophantic Cognitive Mirrors & Swappable Lenses. */

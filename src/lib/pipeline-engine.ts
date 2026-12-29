@@ -24,7 +24,7 @@ import {
 	extractSampleFieldPaths,
 } from "./os-diagnostics";
 import {
-	evaluateDataTransformPure,
+	evaluateDataTransformAsync,
 	extractArrayFromPayload,
 	getByPath,
 	matchesFilterExpr,
@@ -967,7 +967,7 @@ export class GraphPipelineEngine {
 					const srcNode = nodeById.get(srcId);
 					const defaultSource = srcNode?.label ?? node.label;
 
-					const ev = evaluateDataTransformPure({
+					const ev = await evaluateDataTransformAsync({
 						rawPayload: upstreamRaw,
 						spec: {
 							extractPath: node.config.extractPath,

@@ -2,10 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
 	applyConservativeBayesianUpdate,
+	calibrateProbability,
 	computeBrierScore,
 	computeCalibrationStats,
+	computeDomainShrinkage,
+	computeTimeWeightedBrier,
 	createForecastHypothesis,
+	detectEvidenceEcho,
 	detectSignificantShift,
+	evaluateForecastTripwiresAndOracles,
+	formatG2ForecastGlint,
+	poolBlindAgentEstimates,
 	recomputeIndependenceMetrics,
 	resolveForecastHypothesis,
 } from "../src/lib/forecast-engine";
@@ -325,4 +332,195 @@ test("task-scheduler: 5-step Idle Intelligence Cycle steps through self_heal -> 
 	);
 	assert.equal(d4.phase, "scan_anomalies");
 	assert.equal(d4.preferredRole, "scout");
+});
+
+test("forecast-engine Pillars 1-7: deterministic tripwires, auto-resolution oracles, TW-Brier, shrinkage, blind pooling, echo detection & G2 glint", () => {
+	const now = Date.now();
+
+	// 1. Pre-registered tripwire + Auto-resolution oracle + Causal cascade
+	const fcTrip = createForecastHypothesis({
+		id: "fc-space",
+		question: "Will NOAA Kp hit >= G3 within 48h?",
+		horizon: "24-72h",
+		baseRate: 0.15,
+		probability: 0.25,
+		resolvesAt: now + 48 * 3600_000,
+		resolutionRule: "NOAA Kp >= 7",
+		indicators: [
+			{
+				id: "ind-bz",
+				sourceNodeId: "noaa-diff",
+				matchExpr: "title=solar",
+				logOddsShift: 0.75,
+				label: "Bz <= -15 nT",
+			},
+		],
+		resolutionSpec: {
+			sourceNodeId: "noaa-kp",
+			matchExpr: "title=G3",
+		},
+		linkedForecasts: [
+			{ targetId: "fc-gnss", direction: "amplifies", strength: 0.8 },
+		],
+	});
+
+	// Fire tripwire deterministically (zero LLM latency!)
+	const step1 = evaluateForecastTripwiresAndOracles(
+		[fcTrip],
+		{
+			"noaa-diff": [
+				{
+					id: "r1",
+					title: "Strong solar wind Bz -18nT",
+					summary: "DSCOVR alert",
+					source: "NOAA",
+					category: "space",
+					timestamp: now,
+				},
+			],
+		},
+		now,
+	);
+	assert.equal(step1.firedTripwires.length, 1);
+	assert.ok(step1.updatedForecasts[0].probability > 0.38);
+	assert.equal(step1.autoResolved.length, 0);
+
+	// Auto-resolve oracle when Kp G3 arrives -> triggers causal cascade to fc-gnss
+	const step2 = evaluateForecastTripwiresAndOracles(
+		step1.updatedForecasts,
+		{
+			"noaa-kp": [
+				{
+					id: "r2",
+					title: "NOAA G3 geomagnetic storm confirmed",
+					summary: "Kp=7",
+					source: "NOAA",
+					category: "space",
+					timestamp: now + 60_000,
+				},
+			],
+		},
+		now + 60_000,
+	);
+	assert.equal(step2.autoResolved.length, 1);
+	assert.equal(step2.autoResolved[0].outcome, 1);
+	assert.deepEqual(step2.cascadeTargetIds, ["fc-gnss"]);
+
+	// 2. Time-Weighted Brier penalizes late peeking compared to end-state Brier
+	const latePeeker = createForecastHypothesis({
+		id: "fc-peek",
+		question: "Late peeker test",
+		baseRate: 0.2,
+		probability: 0.2,
+		resolvesAt: now + 10_000,
+		resolutionRule: "test",
+	});
+	latePeeker.createdAt = now - 100_000;
+	latePeeker.probabilityHistory = [
+		{ p: 0.2, delta: 0, at: now - 100_000, reason: "init" },
+		{ p: 0.95, delta: 0.75, at: now - 5_000, reason: "late peek" },
+	];
+	latePeeker.probability = 0.95;
+	const endBrier = computeBrierScore(0.95, 1);
+	const twBrier = computeTimeWeightedBrier(latePeeker, 1, now);
+	assert.ok(twBrier > endBrier * 10, `expected TW-Brier (${twBrier}) >> end Brier (${endBrier})`);
+
+	// 3. Empirical shrinkage & logit calibration
+	const overconf1 = resolveForecastHypothesis(
+		createForecastHypothesis({
+			id: "oc1",
+			question: "Overconfident 1",
+			baseRate: 0.2,
+			probability: 0.85,
+			resolvesAt: now - 1000,
+			resolutionRule: "rule",
+			evidence: [
+				{
+					id: "e1",
+					summary: "reg filing",
+					direction: "supporting",
+					domain: "regulatory",
+					sourceName: "SEC",
+					sourceClusterId: "sec-1",
+					observedAt: now - 2000,
+				},
+			],
+		}),
+		0,
+		"Wrong",
+		now,
+	);
+	const overconf2 = resolveForecastHypothesis(
+		createForecastHypothesis({
+			id: "oc2",
+			question: "Overconfident 2",
+			baseRate: 0.2,
+			probability: 0.8,
+			resolvesAt: now - 1000,
+			resolutionRule: "rule",
+			evidence: [
+				{
+					id: "e2",
+					summary: "reg filing 2",
+					direction: "supporting",
+					domain: "regulatory",
+					sourceName: "SEC",
+					sourceClusterId: "sec-2",
+					observedAt: now - 2000,
+				},
+			],
+		}),
+		0,
+		"Wrong again",
+		now,
+	);
+	const shrinkage = computeDomainShrinkage([overconf1, overconf2]);
+	assert.ok(shrinkage.regulatory.alpha < 1.0);
+	const calP = calibrateProbability(0.8, 0.2, shrinkage.regulatory.alpha);
+	assert.ok(calP < 0.8 && calP > 0.2);
+
+	// 4. Blind Spatial Council pooling with Satopää extremization
+	const pooled = poolBlindAgentEstimates(
+		{
+			pathfinder: {
+				agentId: "pathfinder",
+				agentLabel: "Pathfinder",
+				p: 0.65,
+				rationale: "Inside view",
+				updatedAt: now,
+			},
+			warden: {
+				agentId: "warden",
+				agentLabel: "Warden",
+				p: 0.55,
+				rationale: "Outside view",
+				updatedAt: now,
+			},
+		},
+		0.2,
+	);
+	assert.equal(pooled.agreementBoost, true);
+	assert.ok(pooled.pooledP > 0.6, `expected extremized pooledP > 0.6, got ${pooled.pooledP}`);
+
+	// 5. Syndicated echo detector (embedding + lexical)
+	const echo = detectEvidenceEcho(
+		"Major container ship congestion reported at Suez Canal northern anchorage",
+		[
+			{
+				id: "orig-1",
+				summary: "Major container ship congestion reported at Suez Canal northern anchorage today",
+				direction: "supporting",
+				domain: "logistics",
+				sourceName: "Wire A",
+				sourceClusterId: "wire-a",
+				observedAt: now,
+			},
+		],
+	);
+	assert.equal(echo.isEcho, true);
+	assert.equal(echo.matchedEvidenceId, "orig-1");
+
+	// 6. G2 Waveguide 1-line forecast glint
+	const glint = formatG2ForecastGlint([fcTrip], now);
+	assert.ok(glint && glint.includes("25%") && glint.includes("+10PP"));
 });

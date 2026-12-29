@@ -16,9 +16,18 @@ const CORE_KINDS = new Set([
 	"warden-guard",
 ]);
 
+function isProtectedCoreNode(node: GraphNode): boolean {
+	return Boolean(
+		node.isGhost ||
+			(node.specialKind && CORE_KINDS.has(node.specialKind)) ||
+			node.id === "warden-guard" ||
+			node.agentPresetId === "warden",
+	);
+}
+
 /** Returns patina intensity in [0, 1] (0 = freshly touched, 1 = 72h+ untouched). */
 export function computeNodePatina(node: GraphNode, now = Date.now()): number {
-	if (node.isGhost || (node.specialKind && CORE_KINDS.has(node.specialKind))) {
+	if (isProtectedCoreNode(node)) {
 		return 0;
 	}
 	if (
@@ -42,7 +51,7 @@ export function findArchiveEligibleNodes(
 	now = Date.now(),
 ): GraphNode[] {
 	return nodes.filter((n) => {
-		if (n.isGhost || (n.specialKind && CORE_KINDS.has(n.specialKind))) {
+		if (isProtectedCoreNode(n)) {
 			return false;
 		}
 		const last = n.runtimeState.lastUpdatedAt;

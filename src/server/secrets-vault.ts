@@ -133,9 +133,9 @@ export function getVaultSecretValue(rawName: string): string | undefined {
 	if (!name) return undefined;
 	const map = readVaultMap();
 	if (name in map) return map[name];
+	// Only resolve explicit OBSERVATORY_SECRET_* env vars — never arbitrary host env vars!
 	const envKey = `OBSERVATORY_SECRET_${name}`;
 	if (process.env[envKey]) return process.env[envKey];
-	if (process.env[name]) return process.env[name];
 	return undefined;
 }
 
