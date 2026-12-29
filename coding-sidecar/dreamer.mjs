@@ -243,6 +243,29 @@ export class DreamEngine {
 		return entry;
 	}
 
+	drainRoadmapForTitle(title) {
+		const norm = String(title ?? "").trim().toLowerCase();
+		if (!norm || !existsSync(this.roadmapPath)) return false;
+		const items = this.readRoadmap();
+		if (items.length === 0) return false;
+		const next = items.filter((item) => {
+			if (typeof item === "string") {
+				const s = item.trim().toLowerCase();
+				return s !== norm && !norm.includes(s);
+			}
+			const t = String(item?.title ?? "").trim().toLowerCase();
+			const sig = String(item?.signal ?? "").trim().toLowerCase();
+			if (t && (t === norm || norm.includes(t) || t.includes(norm))) return false;
+			if (sig && norm.includes(sig)) return false;
+			return true;
+		});
+		if (next.length !== items.length) {
+			this.writeRoadmap(next);
+			return true;
+		}
+		return false;
+	}
+
 	readJournal(limit = 30) {
 		if (!existsSync(this.journalPath)) return [];
 		const lines = readFileSync(this.journalPath, "utf8")
@@ -302,6 +325,9 @@ export class DreamEngine {
 			entries.map((e) => JSON.stringify(e)).join("\n") + "\n",
 			"utf8",
 		);
+		if (patch.status === "promoted" && updated?.title) {
+			this.drainRoadmapForTitle(updated.title);
+		}
 		this.emit?.("dream_journal_updated", updated);
 		this.emit?.("dream_status", this.getStatus());
 		if (updated.status === "promoted") {

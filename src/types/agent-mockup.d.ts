@@ -1,4 +1,4 @@
-declare module "*mockup/agent/data.js" {
+declare module "*catalog/agent/data.js" {
 	import type * as THREE from "three";
 
 	export interface AgentPartPort {
@@ -87,7 +87,7 @@ declare module "*mockup/agent/data.js" {
 	export const LIBRARY: AgentLibraryEntry[];
 }
 
-declare module "*mockup/agent/utils.js" {
+declare module "*catalog/agent/utils.js" {
 	import type * as THREE from "three";
 
 	export const META: WeakMap<THREE.Object3D, Record<string, unknown>>;
@@ -97,8 +97,8 @@ declare module "*mockup/agent/utils.js" {
 	): THREE.Object3D;
 }
 
-declare module "*mockup/agent/schemas.js" {
-	import type { AgentDesignPart, AgentPartDef } from "*mockup/agent/data.js";
+declare module "*catalog/agent/schemas.js" {
+	import type { AgentDesignPart, AgentPartDef } from "*catalog/agent/data.js";
 
 	export function cleanConfig(
 		def: AgentPartDef,

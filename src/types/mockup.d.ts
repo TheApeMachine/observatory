@@ -1,4 +1,4 @@
-declare module "*mockup/config.js" {
+declare module "*catalog/config.js" {
 	export interface PaletteFamily {
 		body: string;
 		deep: string;
@@ -46,7 +46,7 @@ declare module "*mockup/config.js" {
 	export const config: MockupConfig;
 }
 
-declare module "*mockup/data.js" {
+declare module "*catalog/data.js" {
 	export type LevelKey = "ok" | "busy" | "warn" | "crit" | "off";
 
 	export interface MockupCategory {
@@ -115,13 +115,13 @@ declare module "*mockup/data.js" {
 	export const components: MockupComponent[];
 }
 
-declare module "*mockup/components.js" {
+declare module "*catalog/components.js" {
 	import type * as THREE from "three";
 	import type {
 		LevelKey,
 		MockupComponent,
 		MockupPortDef,
-	} from "*mockup/data.js";
+	} from "*catalog/data.js";
 
 	export interface ModelPalette {
 		body: string;

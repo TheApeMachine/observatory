@@ -259,16 +259,27 @@ export async function isMainCheckoutClean(repoRoot) {
 	return { clean: dirtyLines.length === 0, dirtyLines };
 }
 
+const SAFE_GIT_REF_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$/;
+
+export function isSafeGitRef(ref) {
+	return (
+		typeof ref === "string" &&
+		SAFE_GIT_REF_RE.test(ref) &&
+		!ref.includes("..") &&
+		!ref.endsWith(".lock")
+	);
+}
+
 export async function createSelfEvolutionWorktree(repoRoot, missionId, title) {
 	const slug = slugify(title, 22);
 	const branch = `evo/${missionId}-${slug}`;
 	const wtRel = path.join(".observatory-worktrees", `evo-${missionId}`);
 	const wtDir = path.join(repoRoot, wtRel);
 
-	const res = await runCommandBounded(
-		`git worktree add "${wtDir}" -b "${branch}" HEAD`,
-		{ cwd: repoRoot, timeoutMs: 20_000 },
-	);
+	const res = await runGitArgs(["worktree", "add", wtDir, "-b", branch, "HEAD"], {
+		cwd: repoRoot,
+		timeoutMs: 20_000,
+	});
 	if (res.exitCode !== 0) {
 		throw new Error(`git worktree add failed: ${res.stderr || res.stdout}`);
 	}
@@ -298,26 +309,30 @@ export async function removeWorktreeCleanly(repoRoot, wtDir) {
 			// ignore non-symlink or already removed
 		}
 	}
-	await runCommandBounded(`git worktree remove --force "${wtDir}"`, {
+	await runGitArgs(["worktree", "remove", "--force", wtDir], {
 		cwd: repoRoot,
 		timeoutMs: 20_000,
 	});
 }
 
 export async function rollbackGitToRef(repoRoot, preMergeRef, failedMissionId) {
+	if (!isSafeGitRef(preMergeRef)) {
+		return { ok: false, error: `Invalid git rollback ref: ${String(preMergeRef)}` };
+	}
 	if (failedMissionId) {
-		await runCommandBounded(`git tag -f "obs-failed-${failedMissionId}" HEAD`, {
+		const safeFailTag = `obs-failed-${String(failedMissionId).replace(/[^a-zA-Z0-9._-]/g, "")}`;
+		await runGitArgs(["tag", "-f", safeFailTag, "HEAD"], {
 			cwd: repoRoot,
 			timeoutMs: 10_000,
 		});
 	}
-	const reset = await runCommandBounded(`git reset --hard "${preMergeRef}"`, {
+	const reset = await runGitArgs(["reset", "--hard", preMergeRef], {
 		cwd: repoRoot,
 		timeoutMs: 15_000,
 	});
 	// Clean ONLY newly created untracked files inside safe source roots
-	await runCommandBounded(
-		"git clean -fd -- src glasses public voice-sidecar",
+	await runGitArgs(
+		["clean", "-fd", "--", "src", "glasses", "public", "voice-sidecar"],
 		{ cwd: repoRoot, timeoutMs: 10_000 },
 	);
 	return { ok: reset.exitCode === 0, error: reset.stderr || reset.stdout };
@@ -642,12 +657,12 @@ export async function verifyAndPromoteTier3({
 		let nextContent;
 		let prevContent = "";
 		if (path.basename(relPath) === "package.json") {
-			const showRes = await runCommandBounded(`git show :${JSON.stringify(relPath)}`, {
+			const showRes = await runGitArgs(["show", `:${relPath}`], {
 				cwd: wtDir,
 				timeoutMs: 5000,
 			});
 			if (showRes.exitCode === 0) nextContent = showRes.stdout;
-			const headShowRes = await runCommandBounded(`git show HEAD:${JSON.stringify(relPath)}`, {
+			const headShowRes = await runGitArgs(["show", `HEAD:${relPath}`], {
 				cwd: wtDir,
 				timeoutMs: 5000,
 			});
@@ -704,12 +719,12 @@ export async function verifyAndPromoteTier3({
 	const ts = new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
 	const preMergeRef = `obs-good-${ts}-${preMergeHash}`;
 
-	await runCommandBounded(`git tag "${preMergeRef}" HEAD`, {
+	await runGitArgs(["tag", preMergeRef, "HEAD"], {
 		cwd: repoRoot,
 		timeoutMs: 8000,
 	});
-	await runCommandBounded(
-		`git update-ref refs/observatory/last-known-good HEAD`,
+	await runGitArgs(
+		["update-ref", "refs/observatory/last-known-good", "HEAD"],
 		{ cwd: repoRoot, timeoutMs: 8000 },
 	);
 

@@ -125,7 +125,11 @@ export function buildSeatbeltProfile(rootDir) {
 		'  (subpath "/dev"))',
 		"(deny file-read-data",
 		'  (regex #"/.observatory/\\.vault\\.key$")',
-		'  (regex #"/\\.env(\\..+)?$"))',
+		'  (regex #"/\\.env(\\..+)?$")',
+		'  (regex #"/\\.ssh(/|$)")',
+		'  (regex #"/\\.aws(/|$)")',
+		'  (regex #"/\\.kube(/|$)")',
+		'  (regex #"/\\.gnupg(/|$)"))',
 	].join("\n");
 }
 

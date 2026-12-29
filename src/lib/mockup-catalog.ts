@@ -11,8 +11,8 @@ import {
 	setRenderHook,
 	swapIn,
 	turnTo,
-} from "../../mockup/components.js";
-import { config } from "../../mockup/config.js";
+} from "./catalog/components.js";
+import { config } from "./catalog/config.js";
 import {
 	categories,
 	components,
@@ -21,7 +21,7 @@ import {
 	type MockupComponent,
 	type MockupPortDef,
 	protocols,
-} from "../../mockup/data.js";
+} from "./catalog/data.js";
 
 const categoryById = new Map(categories.map((c) => [c.id, c]));
 const componentById = new Map(components.map((c) => [c.id, c]));

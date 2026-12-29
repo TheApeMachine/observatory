@@ -15,13 +15,52 @@ import { createServerFn } from "@tanstack/solid-start";
 
 const execFileAsync = promisify(execFile);
 
-function resolveSafeLocalDir(rawPath?: string): string {
+function getAllowedGravityRoots(): string[] {
+	const raw = (process.env.OBSERVATORY_GRAVITY_ROOTS ?? "").trim();
+	const roots = raw
+		? raw
+				.split(",")
+				.map((p) => p.trim())
+				.filter(Boolean)
+				.map((p) =>
+					p.startsWith("~/") ? path.join(os.homedir(), p.slice(2)) : path.resolve(p),
+				)
+		: [path.resolve(process.cwd())];
+	return roots.map((r) => {
+		try {
+			return fs.realpathSync(r);
+		} catch {
+			return path.resolve(r);
+		}
+	});
+}
+
+function resolveSafeLocalDir(rawPath?: string): { ok: true; dir: string } | { ok: false; dir: string; error: string } {
 	const cleaned = (rawPath ?? "").trim();
-	if (!cleaned) return path.dirname(process.cwd());
-	if (cleaned.startsWith("~/")) {
-		return path.join(os.homedir(), cleaned.slice(2));
+	const candidate = !cleaned
+		? path.resolve(process.cwd())
+		: cleaned.startsWith("~/")
+			? path.join(os.homedir(), cleaned.slice(2))
+			: path.resolve(cleaned);
+	let realCandidate = candidate;
+	try {
+		realCandidate = fs.realpathSync(candidate);
+	} catch {
+		// keep resolved path for containment check
 	}
-	return path.resolve(cleaned);
+	const allowedRoots = getAllowedGravityRoots();
+	const permitted = allowedRoots.some((root) => {
+		const rel = path.relative(root, realCandidate);
+		return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+	});
+	if (!permitted) {
+		return {
+			ok: false,
+			dir: candidate,
+			error: `Path '${candidate}' is outside allowed Gravity roots. Set OBSERVATORY_GRAVITY_ROOTS to opt in external directories.`,
+		};
+	}
+	return { ok: true, dir: realCandidate };
 }
 
 export interface LocalGitRepoInfo {
@@ -43,7 +82,16 @@ export const scanLocalGitReposFn = createServerFn({ method: "POST" })
 			repos: LocalGitRepoInfo[];
 			error?: string;
 		}> => {
-			const rootDir = resolveSafeLocalDir(data.rootDir);
+			const resolved = resolveSafeLocalDir(data.rootDir);
+			if (!resolved.ok) {
+				return {
+					ok: false,
+					rootDir: resolved.dir,
+					repos: [],
+					error: resolved.error,
+				};
+			}
+			const rootDir = resolved.dir;
 			const limit = Math.max(1, Math.min(20, data.limit ?? 10));
 			try {
 				if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) {
@@ -137,9 +185,18 @@ export const mountMarkdownVaultFn = createServerFn({ method: "POST" })
 			notes: VaultNoteEntry[];
 			error?: string;
 		}> => {
-			const vaultDir = resolveSafeLocalDir(
+			const resolved = resolveSafeLocalDir(
 				data.vaultDir || path.join(process.cwd(), "docs"),
 			);
+			if (!resolved.ok) {
+				return {
+					ok: false,
+					vaultDir: resolved.dir,
+					notes: [],
+					error: resolved.error,
+				};
+			}
+			const vaultDir = resolved.dir;
 			const limit = Math.max(1, Math.min(32, data.limit ?? 16));
 			try {
 				if (!fs.existsSync(vaultDir) || !fs.statSync(vaultDir).isDirectory()) {

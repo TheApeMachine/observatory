@@ -269,14 +269,17 @@ export class VoiceBridge {
 	private healthTimer: number | null = null;
 	private disposed = false;
 	private lastSpeakingEmit = false;
+	private userMicEnabled = true;
+	private isDucked = false;
 	private assistantTurnBuf = "";
 
 	constructor(mixer: ObservatoryAudioMixer, baseUrl = DEFAULT_SIDECAR_HTTP) {
 		this.mixer = mixer;
 		this.baseUrl = baseUrl.replace(/\/+$/, "").replace(/^ws:/, "http:");
 		this.mixer.setOnDuckChange((ducked) => {
+			this.isDucked = ducked;
 			if (this.media) {
-				this.media.enableMic(!ducked);
+				this.media.enableMic(this.userMicEnabled && !ducked);
 			}
 		});
 		this.mixer.setOnDuplexStateChange((st) => {
@@ -285,6 +288,13 @@ export class VoiceBridge {
 				this.cb.onSpeakingChange?.(st.speaking);
 			}
 		});
+	}
+
+	setMicEnabled(enabled: boolean): void {
+		this.userMicEnabled = enabled;
+		if (this.media) {
+			this.media.enableMic(this.userMicEnabled && !this.isDucked);
+		}
 	}
 
 	setCallbacks(cb: VoiceBridgeCallbacks): void {

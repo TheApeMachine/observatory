@@ -85,8 +85,10 @@ const BOARD_CY = 152;
 const BOARD_SCALE = 34; // final px per grid unit
 const CARD = { x: 344, y: 28, w: 220, h: 206 };
 
-let lastRenderedView: string | null = null;
-let viewWipeStartT = -10;
+const wipeStateByCtx = new WeakMap<
+  object,
+  { lastView: string | null; wipeStartT: number }
+>();
 
 export function renderScene(
   ctx: SceneCtx,
@@ -97,10 +99,16 @@ export function renderScene(
   const px = 2; // supersample factor: all coords below are in device px
   ctx.clearRect(0, 0, w, h);
 
-  if (lastRenderedView !== null && lastRenderedView !== state.view) {
-    viewWipeStartT = state.t;
+  const wipeKey = (ctx as unknown as { canvas?: object }).canvas ?? (ctx as unknown as object);
+  let wipe = wipeStateByCtx.get(wipeKey);
+  if (!wipe) {
+    wipe = { lastView: null, wipeStartT: -10 };
+    wipeStateByCtx.set(wipeKey, wipe);
   }
-  lastRenderedView = state.view;
+  if (wipe.lastView !== null && wipe.lastView !== state.view) {
+    wipe.wipeStartT = state.t;
+  }
+  wipe.lastView = state.view;
 
   if (state.view === "vitals") {
     renderVitals(ctx, w, h, state, px);
@@ -112,7 +120,7 @@ export function renderScene(
   }
 
   // Crisp 3-frame phosphor horizontal scan-wipe on SCOPE <-> VITALS transitions
-  const wipeElapsed = state.t - viewWipeStartT;
+  const wipeElapsed = state.t - wipe.wipeStartT;
   if (wipeElapsed >= 0 && wipeElapsed < 0.28) {
     const k = wipeElapsed / 0.28;
     const beamY = Math.round(k * h);

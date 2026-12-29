@@ -266,6 +266,7 @@ class SharedPocketTTSService(TTSService):
         tts_model: Any,
         voice_state: Any,
         voice: str,
+        synth_lock: Any = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(
@@ -277,6 +278,7 @@ class SharedPocketTTSService(TTSService):
         )
         self._model = tts_model
         self._voice_state = voice_state
+        self._synth_lock = synth_lock
         stock = getattr(self, "_text_aggregator")
         setattr(
             self,
@@ -302,15 +304,29 @@ class SharedPocketTTSService(TTSService):
         import torch
 
         def _next_chunk(gen: Any) -> Any:
+            if self._synth_lock is not None:
+                with self._synth_lock:
+                    try:
+                        return next(gen)
+                    except StopIteration:
+                        return None
             try:
                 return next(gen)
             except StopIteration:
                 return None
 
         async def _pcm_iter() -> AsyncIterator[bytes]:
-            stream = self._model.generate_audio_stream(
-                self._voice_state, text, copy_state=True
-            )
+            def _open_stream() -> Any:
+                if self._synth_lock is not None:
+                    with self._synth_lock:
+                        return self._model.generate_audio_stream(
+                            self._voice_state, text, copy_state=True
+                        )
+                return self._model.generate_audio_stream(
+                    self._voice_state, text, copy_state=True
+                )
+
+            stream = await asyncio.to_thread(_open_stream)
             while True:
                 chunk = await asyncio.to_thread(_next_chunk, stream)
                 if chunk is None:

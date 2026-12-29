@@ -716,6 +716,7 @@ def build_worker(
             tts_model=engines.tts,
             voice_state=engines.get_voice_state(config.voice),
             voice=config.voice,
+            synth_lock=getattr(engines, "_synth_lock", None),
         )
 
     settings_kwargs: dict[str, Any] = {

@@ -652,6 +652,15 @@ const server = createServer(async (req, res) => {
   // ---- glasses → Observatory OS command queue ----
 
   if (req.method === "POST" && url === "/api/glasses/command") {
+    const requiredToken = (process.env.OBSERVATORY_GLASSES_TOKEN ?? "").trim();
+    if (requiredToken) {
+      const auth = String(req.headers.authorization ?? "").trim();
+      const queryTok = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("token") ?? "";
+      if (auth !== `Bearer ${requiredToken}` && queryTok !== requiredToken) {
+        send(res, 401, { error: "Unauthorized: invalid OBSERVATORY_GLASSES_TOKEN" });
+        return;
+      }
+    }
     try {
       const body = await readBody(req, 32 * 1024);
       const parsed = JSON.parse(body.toString("utf8") || "{}");

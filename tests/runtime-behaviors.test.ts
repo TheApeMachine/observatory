@@ -44,6 +44,10 @@ test("warden-policy: blocks metadata, RFC1918, loopback & enforces allow/deny + 
 	assert.equal(isPrivateOrMetadataHost("169.254.169.254"), true);
 	assert.equal(isPrivateOrMetadataHost("10.0.0.5"), true);
 	assert.equal(isPrivateOrMetadataHost("192.168.1.10"), true);
+	assert.equal(isPrivateOrMetadataHost("fd12:3456:789a::1"), true);
+	assert.equal(isPrivateOrMetadataHost("fc00::1"), true);
+	assert.equal(isPrivateOrMetadataHost("fda.gov"), false);
+	assert.equal(isPrivateOrMetadataHost("fdic.gov"), false);
 	assert.equal(isPrivateOrMetadataHost("example.com"), false);
 
 	const meta = checkOutboundUrlPolicy("http://169.254.169.254/latest/meta-data/", {

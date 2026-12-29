@@ -13,9 +13,9 @@ import {
 	LOOK,
 	MATERIALS,
 	PARTS,
-} from "../../mockup/agent/data.js";
-import { parseDesign } from "../../mockup/agent/schemas.js";
-import { META, tag } from "../../mockup/agent/utils.js";
+} from "./catalog/agent/data.js";
+import { parseDesign } from "./catalog/agent/schemas.js";
+import { META, tag } from "./catalog/agent/utils.js";
 import type { BuiltModel, BuiltPort, ModelPalette } from "./mockup-catalog";
 import { config } from "./mockup-catalog";
 

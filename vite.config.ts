@@ -14,18 +14,18 @@ const NO_DAILY_SHIM = new URL(
 	import.meta.url,
 ).pathname;
 
-function shimMockupAgentConfig(): Plugin {
+function shimCatalogAgentConfig(): Plugin {
 	return {
-		name: "shim-mockup-agent-config",
+		name: "shim-catalog-agent-config",
 		enforce: "pre",
 		resolveId(source, importer) {
 			if (
-				importer?.includes("/mockup/agent/") &&
-				(source === "./config.js" || source.endsWith("/mockup/agent/config.js"))
+				importer?.includes("/catalog/agent/") &&
+				(source === "./config.js" || source.endsWith("/catalog/agent/config.js"))
 			) {
 				return AGENT_CONFIG_SHIM;
 			}
-			if (source.endsWith("/mockup/agent/config.js")) {
+			if (source.endsWith("/catalog/agent/config.js")) {
 				return AGENT_CONFIG_SHIM;
 			}
 			return null;
@@ -46,7 +46,7 @@ export default defineConfig({
 		},
 	},
 	plugins: [
-		shimMockupAgentConfig(),
+		shimCatalogAgentConfig(),
 		devtools(),
 		nitro(),
 		tanstackStart(),
