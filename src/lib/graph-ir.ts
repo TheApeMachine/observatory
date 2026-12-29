@@ -729,8 +729,105 @@ export interface EpistemicClaim {
 	confidence: number;
 	status: "verified" | "contested" | "unknown";
 	contradictsIds?: string[];
+	/** Optional link to a ForecastHypothesis when this claim/pedestal tracks a forecast signal */
+	hypothesisId?: string;
 	createdAt: number;
 	updatedAt: number;
+}
+
+/** Autonomous Indications & Warnings (I&W) / Superforecasting Engine. */
+export type ForecastHorizon = "24-72h" | "1-2w" | "30d";
+
+export type ForecastDomain =
+	| "geophysical"
+	| "space"
+	| "weather"
+	| "logistics"
+	| "cyber"
+	| "science"
+	| "economic"
+	| "regulatory"
+	| "geopolitical"
+	| "market"
+	| "osint";
+
+export interface ForecastEvidence {
+	id: string;
+	summary: string;
+	direction: "supporting" | "contradicting";
+	domain: ForecastDomain;
+	sourceName: string;
+	sourceUrl?: string;
+	/** Normalized cluster identifier so syndicated copies of one wire story count as 1 source */
+	sourceClusterId: string;
+	/** Optional ID of the live 3D pipeline node that observed this signal */
+	sourceNodeId?: string;
+	/** Optional log-odds weight hint (0.05..0.8) */
+	weight?: number;
+	observedAt: number;
+}
+
+export interface ForecastProbabilityPoint {
+	p: number; // 0.01..0.99
+	delta: number;
+	at: number;
+	reason: string;
+	agentLabel?: string;
+	wardenCritique?: string;
+	marketBenchmarkP?: number;
+}
+
+export interface MarketBenchmarkSnapshot {
+	source: "polymarket" | "metaculus" | "manifold" | "other";
+	marketId: string;
+	marketUrl?: string;
+	p: number; // 0.01..0.99
+	observatoryP: number;
+	capturedAt: number;
+}
+
+export type ForecastStatus = "active" | "resolved" | "voided";
+
+export interface ForecastHypothesis {
+	id: string;
+	question: string;
+	horizon: ForecastHorizon;
+	status: ForecastStatus;
+	baseRate: number; // 0.01..0.99
+	probability: number; // 0.01..0.99
+	probabilityHistory: ForecastProbabilityPoint[];
+	createdAt: number;
+	updatedAt: number;
+	resolvesAt: number;
+	resolutionUrl?: string;
+	resolutionRule: string;
+	falsificationTrigger?: string;
+	wardenCounterCase?: string;
+	/** Signals that would confirm or falsify this hypothesis; surfaced as hollow unknown pedestals */
+	missingSignals?: string[];
+	evidence: ForecastEvidence[];
+	independentSourceCount: number;
+	independentDomains: ForecastDomain[];
+	marketBenchmarks?: MarketBenchmarkSnapshot[];
+	region?: { label: string; lat: number; lng: number };
+	outcome?: 0 | 1;
+	resolvedAt?: number;
+	brierScore?: number;
+	baseRateBrier?: number;
+	postMortem?: string;
+}
+
+export interface ForecastCalibrationStats {
+	resolvedCount: number;
+	activeCount: number;
+	meanBrier: number | null;
+	meanBaseRateBrier: number | null;
+	/** Brier Skill Score: 1 - (meanBrier / meanBaseRateBrier). > 0 beats naive base rates. */
+	brierSkillScore: number | null;
+	wellCalibratedCount: number;
+	overconfidentCount: number;
+	marketLeadWins: number;
+	marketLeadTotal: number;
 }
 
 /** Leap 4: Anti-Sycophantic Cognitive Mirrors & Swappable Lenses. */

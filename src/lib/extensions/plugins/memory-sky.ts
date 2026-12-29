@@ -487,17 +487,26 @@ const plugin: ObservatoryPlugin = {
 							pts.push(p);
 							idToPt.set(m.id, p);
 
-							const col = CAT_COLORS[m.category] ?? 0xe2e8f0;
+							const tags = Array.isArray(m.tags) ? m.tags : [];
+							const isCalEmerald = tags.includes("calibration-emerald");
+							const isCalAmber = tags.includes("calibration-amber");
+							const isCalStar = tags.includes("calibration") || isCalEmerald || isCalAmber;
+							const col = isCalEmerald
+								? 0x10b981
+								: isCalAmber
+									? 0xf59e0b
+									: (CAT_COLORS[m.category] ?? 0xe2e8f0);
 							const mat = new THREE.MeshBasicMaterial({
 								color: col,
 								transparent: true,
-								opacity: 0.9,
+								opacity: isCalStar ? 0.98 : 0.9,
 								blending: THREE.AdditiveBlending,
 								fog: false,
 								depthWrite: false,
 							});
 							const mesh = new THREE.Mesh(starGeo, mat);
 							mesh.position.copy(p);
+							if (isCalStar) mesh.scale.setScalar(1.38);
 							mesh.userData = {
 								memoryStarId: m.id,
 								memoryStarKey: m.key,

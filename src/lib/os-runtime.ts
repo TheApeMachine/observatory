@@ -13,6 +13,7 @@ import {
 	type ConstructionBeamEvent,
 	type DelegationBeamEvent,
 	type DirectorBeat,
+	type ForecastHypothesis,
 	type GeoAlert,
 	type GeoEntity,
 	type GhostProposal,
@@ -904,6 +905,7 @@ export interface ExecuteAgentDirectiveCallbacks {
 	getIncidents?: () => OsIncident[];
 	getRuntimeErrors?: () => OsRuntimeErrorRecord[];
 	getMemories?: () => OsMemoryEntry[];
+	getForecasts?: () => ForecastHypothesis[];
 	onVerifyAfterMutation?: (mutatedNodeIds: string[]) => Promise<{
 		snapshots: NodeOutputSnapshot[];
 		incidents: OsIncident[];
@@ -929,6 +931,7 @@ export interface ExecuteAgentDirectiveCallbacks {
 	onPublishIntel?: (items: WorldIntelItem[]) => void;
 	onScheduleTasks?: (tasks: ScheduledTaskSpec[]) => void;
 	onSaveMemories?: (entries: OsMemoryEntry[]) => void;
+	onUpdateForecasts?: (forecasts: ForecastHypothesis[]) => void;
 	onDelegateTasks?: (
 		fromNodeId: string,
 		delegations: AgentDelegationSpec[],
@@ -1216,6 +1219,7 @@ export async function executeAgentDirective(
 				activeIncidents: cb.getIncidents?.() ?? [],
 				runtimeErrors: cb.getRuntimeErrors?.() ?? [],
 				osMemories: cb.getMemories?.() ?? [],
+				osForecasts: cb.getForecasts?.() ?? [],
 				graphSnapshot: {
 					nodes: virtualNodes.map((n) => ({
 						id: n.id,
@@ -1377,6 +1381,9 @@ export async function executeAgentDirective(
 		}
 		if (response.savedMemories.length > 0) {
 			cb.onSaveMemories?.(response.savedMemories);
+		}
+		if (response.updatedForecasts && response.updatedForecasts.length > 0) {
+			cb.onUpdateForecasts?.(response.updatedForecasts);
 		}
 		if (response.scheduledTasks.length > 0) {
 			cb.onScheduleTasks?.(response.scheduledTasks);

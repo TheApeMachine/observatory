@@ -13,6 +13,16 @@ interface EpistemicClaimMeta {
 	statement: string;
 	status: "verified" | "contested" | "unknown";
 	contradictsIds?: string[];
+	hypothesisId?: string;
+}
+
+interface ForecastNodeMeta {
+	id: string;
+	question: string;
+	status: "active" | "resolved" | "voided";
+	probability: number;
+	baseRate: number;
+	independentSourceCount?: number;
 }
 
 function hash01(str: string, seed = 0): number {
@@ -55,9 +65,20 @@ const plugin: ObservatoryPlugin = {
 			return {
 				tick(t, _dt, state) {
 					const claims = (state?.epistemicClaims as EpistemicClaimMeta[] | undefined) ?? [];
-					const sig = claims
-						.map((c) => `${c.id}:${c.status}:${(c.contradictsIds ?? []).join(",")}`)
-						.join("|");
+					const forecasts = ((state?.forecasts as ForecastNodeMeta[] | undefined) ?? []).filter(
+						(f) => f.status === "active",
+					);
+					const forecastById = new Map<string, ForecastNodeMeta>();
+					for (const f of forecasts) forecastById.set(f.id, f);
+
+					const sig =
+						claims
+							.map((c) => `${c.id}:${c.status}:${c.hypothesisId ?? ""}:${(c.contradictsIds ?? []).join(",")}`)
+							.join("|") +
+						"##" +
+						forecasts
+							.map((f) => `${f.id}:${f.probability.toFixed(2)}:${f.baseRate.toFixed(2)}`)
+							.join("|");
 					if (sig !== lastSig) {
 						lastSig = sig;
 						clear();
@@ -84,15 +105,21 @@ const plugin: ObservatoryPlugin = {
 								group.add(ped);
 								disposables.push(pMat);
 							} else {
+								// If linked to an active ForecastHypothesis, size & brighten by |p - baseRate|
+								const linked = c.hypothesisId ? forecastById.get(c.hypothesisId) : undefined;
+								const shift = linked ? Math.abs(linked.probability - linked.baseRate) : 0;
+								const scale = linked ? 1 + Math.min(1.4, shift * 2.4) : 1;
+								const opacity = linked ? Math.min(0.98, 0.58 + shift * 0.9) : 0.82;
 								const cMat = new THREE.MeshBasicMaterial({
 									color: c.status === "contested" ? 0xf59e0b : 0x34d399,
 									transparent: true,
-									opacity: 0.82,
+									opacity,
 									blending: THREE.AdditiveBlending,
 									depthWrite: false,
 								});
 								const mesh = new THREE.Mesh(claimGeo, cMat);
 								mesh.position.copy(pos);
+								mesh.scale.setScalar(scale);
 								group.add(mesh);
 								disposables.push(cMat);
 							}

@@ -457,6 +457,29 @@ class CollaborativeBrain:
             lines.append(
                 f"EPISTEMIC MAP: {len(claims)} claims, {len(contested)} contested friction arcs, {len(unknowns)} hollow unknowns"
             )
+        forecasts = ctx.get("forecasts") or []
+        fstats = ctx.get("forecastStats") if isinstance(ctx.get("forecastStats"), dict) else {}
+        if forecasts:
+            active_fc = [f for f in forecasts if f.get("status") == "active"]
+            bss = fstats.get("brierSkillScore")
+            bss_txt = (
+                f", BSS={bss * 100:+.1f}% ({fstats.get('resolvedCount', 0)} resolved)"
+                if isinstance(bss, (int, float))
+                else ""
+            )
+            fc_parts = []
+            for f in active_fc[:4]:
+                p_pct = round(float(f.get("probability", 0.5)) * 100)
+                b_pct = round(float(f.get("baseRate", 0.5)) * 100)
+                d_pp = round(float(f.get("delta", 0.0)) * 100)
+                indep = int(f.get("independentSourceCount", 0) or 0)
+                fc_parts.append(
+                    f"{str(f.get('question', ''))[:56]} [P={p_pct}% vs base {b_pct}%, Δ={d_pp:+}pp, {indep} indep.]"
+                )
+            lines.append(
+                f"FORECAST LEDGER ({len(active_fc)} active{bss_txt}): "
+                + ("; ".join(fc_parts) if fc_parts else "none active")
+            )
         cadence = ctx.get("pilotCadence")
         if isinstance(cadence, str) and cadence.strip():
             lines.append(f"PILOT CADENCE: {cadence.strip()}")
@@ -630,6 +653,23 @@ class CollaborativeBrain:
             if "thread" in q or "earlier" in q or "monday" in q or (tokens and any(t in text for t in tokens)):
                 hits.append(
                     f"[THREAD:{th.get('lifecycle','spark')}] {th.get('title','')}: {th.get('summary','')}"
+                )
+
+        # 8. Active & Resolved Forecasts (I&W Superforecasting Ledger)
+        for fc in self.os_context.get("forecasts") or []:
+            text = f"{fc.get('question','')} {fc.get('wardenCounterCase','')} {' '.join(fc.get('independentDomains') or [])}".lower()
+            if (
+                "forecast" in q
+                or "hypothes" in q
+                or "brier" in q
+                or "probab" in q
+                or "predict" in q
+                or (tokens and any(t in text for t in tokens))
+            ):
+                p_pct = round(float(fc.get("probability", 0.5)) * 100)
+                b_pct = round(float(fc.get("baseRate", 0.5)) * 100)
+                hits.append(
+                    f"[FORECAST:{fc.get('status','active')}] {fc.get('question','')} (P={p_pct}%, base={b_pct}%, indep={fc.get('independentSourceCount',0)})"
                 )
 
         if not hits:

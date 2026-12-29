@@ -138,6 +138,33 @@ export interface ObservatoryOsContext {
 		status: EpistemicClaim["status"];
 		contradictsIds?: string[];
 	}>;
+	forecasts?: Array<{
+		id: string;
+		question: string;
+		horizon: string;
+		status: string;
+		baseRate: number;
+		probability: number;
+		delta: number;
+		independentSourceCount: number;
+		independentDomains: string[];
+		missingSignals?: string[];
+		wardenCounterCase?: string;
+		resolvesAt: number;
+		outcome?: 0 | 1;
+		brierScore?: number;
+	}>;
+	forecastStats?: {
+		resolvedCount: number;
+		activeCount: number;
+		meanBrier: number | null;
+		meanBaseRateBrier: number | null;
+		brierSkillScore: number | null;
+		wellCalibratedCount: number;
+		overconfidentCount: number;
+		marketLeadWins: number;
+		marketLeadTotal: number;
+	};
 	pilotCadence?: string;
 	salience?: string;
 }

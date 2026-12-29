@@ -3,6 +3,7 @@ import {
 	type CognitiveLens,
 	type CuriosityThread,
 	type EpistemicClaim,
+	type ForecastHypothesis,
 	type GraphEdge,
 	type GraphNode,
 	type HolodeckSimulation,
@@ -56,6 +57,7 @@ export interface PersistedOsWorkspace {
 	plates?: HolographicPlate[];
 	activePlateId?: string;
 	epistemicClaims?: EpistemicClaim[];
+	forecasts?: ForecastHypothesis[];
 	holodeck?: HolodeckSimulation | null;
 	cognitiveLens?: CognitiveLens;
 	ergonomics?: PilotErgonomicsProfile;
@@ -247,6 +249,9 @@ export function sanitizePersistedWorkspace(
 			typeof parsed.activePlateId === "string" ? parsed.activePlateId : undefined,
 		epistemicClaims: Array.isArray(parsed.epistemicClaims)
 			? (parsed.epistemicClaims as EpistemicClaim[]).slice(-40)
+			: undefined,
+		forecasts: Array.isArray(parsed.forecasts)
+			? (parsed.forecasts as ForecastHypothesis[]).slice(-60)
 			: undefined,
 		holodeck: parsed.holodeck ?? undefined,
 		cognitiveLens: parsed.cognitiveLens,

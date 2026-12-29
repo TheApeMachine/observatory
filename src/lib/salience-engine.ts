@@ -7,7 +7,15 @@
  *  - Peaks during natural transitions (morning arrival, G2 walk return, commit done)
  */
 
-import type { CuriosityThread, EpistemicClaim } from "./graph-ir";
+import {
+	SIGNIFICANT_MIN_DOMAINS,
+	SIGNIFICANT_SHIFT_THRESHOLD,
+} from "./forecast-engine";
+import type {
+	CuriosityThread,
+	EpistemicClaim,
+	ForecastHypothesis,
+} from "./graph-ir";
 
 export type TransitionMoment =
 	| "morning"
@@ -42,6 +50,7 @@ export function stepSalience(
 	input: {
 		threads: CuriosityThread[];
 		claims: EpistemicClaim[];
+		forecasts?: ForecastHypothesis[];
 		inEclipse: boolean;
 		now?: number;
 	},
@@ -151,4 +160,31 @@ export function shouldTakeInitiative(
 
 export function formatSalienceForBrain(state: SalienceState): string {
 	return `energy=${Math.round(state.energy * 100)}% | curiosity=${Math.round(state.curiosity * 100)}% | eclipse=${state.inEclipse ? "ON" : "OFF"} | ignored=${state.ignoredSuggestions}${state.lastTransitionKind ? ` | transition=${state.lastTransitionKind}` : ""}`;
+}
+
+/**
+ * Quiet-by-default I&W salience gate: only nudges the pilot (or flashes a crisp
+ * G2 HUD `ARCH` glint) when a hypothesis experiences a sharp probability delta
+ * (`|Δp| >= 0.15`) backed by `>= 2` genuinely independent signal domains.
+ */
+export function shouldNudgeForForecastShift(
+	state: SalienceState,
+	shift: { delta: number; domainsCount: number },
+): { allowed: boolean; reason: string } {
+	if (state.inEclipse) {
+		return { allowed: false, reason: "Deep-Work Eclipse active" };
+	}
+	if (Math.abs(shift.delta) < SIGNIFICANT_SHIFT_THRESHOLD) {
+		return { allowed: false, reason: "Probability delta below 15pp threshold" };
+	}
+	if (shift.domainsCount < SIGNIFICANT_MIN_DOMAINS) {
+		return {
+			allowed: false,
+			reason: "Requires >=2 independent signal domains to interrupt",
+		};
+	}
+	return {
+		allowed: true,
+		reason: `High-salience ${shift.delta >= 0 ? "+" : ""}${Math.round(shift.delta * 100)}pp shift across ${shift.domainsCount} independent domains`,
+	};
 }

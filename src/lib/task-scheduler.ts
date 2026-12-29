@@ -1,4 +1,12 @@
+import {
+	computeCalibrationStats,
+	findDueForecasts,
+	MAX_ACTIVE_HYPOTHESES,
+	TARGET_ACTIVE_HYPOTHESES,
+} from "./forecast-engine";
 import type {
+	EpistemicClaim,
+	ForecastHypothesis,
 	GraphEdge,
 	GraphNode,
 	OsIncident,
@@ -89,31 +97,45 @@ export interface IdleArchitectDirective {
 	id: string;
 	title: string;
 	requiresArchitect: boolean;
+	preferredRole?: "architect" | "scout" | "warden";
+	phase?:
+		| "self_heal"
+		| "resolve_grade"
+		| "hunt_blind_spots"
+		| "scan_anomalies"
+		| "warden_red_team"
+		| "portfolio_hygiene";
 	goal: string;
 }
 
 /**
- * Generates an open-ended, unscripted autonomous OS engineering directive
- * whenever the operator has no active/queued goals.
+ * Generates a disciplined 5-Step Autonomous Indications & Warnings (I&W) /
+ * Superforecasting Intelligence Cycle whenever the operator has no active goals:
  *
- * Zero hardcoded vertical feeds: Biscuit inspects the board, checks operator
- * memories, searches the open web via DuckDuckGo (`ext_web_search` / `ext_browse_page`),
- * probes candidate public APIs/RSS/GeoJSON endpoints live (`ext_http_fetch`),
- * and composes generic 3D pipelines (`http-source` -> `data-transform` ->
- * `data-store` -> `intel-reader-display` / `world-globe`) that run autonomously.
+ *  0. Self-Heal broken pipeline nodes first
+ *  1. Resolve & Grade due hypotheses (Brier Score + Memory Sky Calibration Star)
+ *  2. Hunt Missing / Disconfirming Signals (fill Hollow Unknown Pedestals with live 3D pipelines)
+ *  3. Scan Cross-Domain Deltas & Convergences (diff-watcher / merge-join / Globe -> ForecastHypothesis)
+ *  4. Adversarial Red-Team & Bayesian Update (Warden base-rate anchor + independence audit + falsification trigger)
+ *  5. Portfolio Hygiene (keep 6-10 active hypotheses sharp across 24-72h / 1-2w / 30d horizons)
  */
 export function createIdleArchitectDirective(
 	nodes: GraphNode[],
 	edges: GraphEdge[],
 	memories: OsMemoryEntry[],
 	cycleIndex: number,
+	forecasts: ForecastHypothesis[] = [],
+	epistemicClaims: EpistemicClaim[] = [],
 ): IdleArchitectDirective {
-	// 1. Self-healing priority: if any live pipeline node has an error, fix it first!
+	// 0. Self-healing priority: if any live pipeline node has an error, fix it first!
 	const brokenNode = nodes.find(
 		(n) =>
 			!n.isGhost &&
 			(n.specialKind === "http-source" ||
+				n.specialKind === "stream-source" ||
 				n.specialKind === "data-transform" ||
+				n.specialKind === "diff-watcher" ||
+				n.specialKind === "merge-join" ||
 				n.specialKind === "llm-transform" ||
 				n.specialKind === "condition-router" ||
 				n.specialKind === "data-store" ||
@@ -126,7 +148,37 @@ export function createIdleArchitectDirective(
 			id: `idle-heal-${brokenNode.id}`,
 			title: `Self-Heal · Repair ${brokenNode.label}`,
 			requiresArchitect: true,
+			preferredRole: "architect",
+			phase: "self_heal",
 			goal: `Idle self-healing check: pipeline node '${brokenNode.id}' (${brokenNode.label}) is reporting an error (${brokenNode.runtimeState.error ?? brokenNode.runtimeState.lastEvent ?? "unknown"}). Call os_inspect_node_output(nodeId='${brokenNode.id}') to inspect what failed. If its URL is unreachable, discover a working alternative via ext_web_search + ext_http_fetch; if its data-transform mapping failed, inspect the upstream output and repair extractPath / fieldMapJson / transformCode via os_update_node_config. Confirm the fix briefly.`,
+		};
+	}
+
+	const activeForecasts = forecasts.filter((f) => f.status === "active");
+	const dueForecasts = findDueForecasts(forecasts);
+	const calStats = computeCalibrationStats(forecasts);
+
+	// 1. RESOLVE & GRADE (Calibration First): any hypothesis past resolvesAt
+	if (dueForecasts.length > 0) {
+		const due = dueForecasts[0];
+		return {
+			id: `idle-resolve-${due.id}-${cycleIndex}`,
+			title: `Resolve & Grade · ${due.question.slice(0, 36)}`,
+			requiresArchitect: false,
+			preferredRole: "warden",
+			phase: "resolve_grade",
+			goal: [
+				`INTELLIGENCE CYCLE STEP 1 — RESOLVE & GRADE (CALIBRATION FIRST):`,
+				`Active hypothesis '${due.id}' has passed its resolution deadline (${new Date(due.resolvesAt).toISOString()}).`,
+				`Question: "${due.question}"`,
+				`Final Forecast P=${Math.round(due.probability * 100)}% vs Base Rate=${Math.round(due.baseRate * 100)}% (${due.independentSourceCount} independent sources across [${due.independentDomains.join(", ")}]).`,
+				`Resolution Rule: ${due.resolutionRule}`,
+				due.resolutionUrl
+					? `Resolution Source URL: ${due.resolutionUrl} — probe it live with ext_http_fetch first.`
+					: `Use ext_web_search / ext_http_fetch to objectively verify whether the event occurred (outcome=1) or not (outcome=0).`,
+				`Call os_resolve_forecast(forecastId='${due.id}', outcome=0|1, postMortem='...') with an honest calibration lesson (e.g., whether base rate held or a single-source rumor was over-weighted). This automatically records the Brier Score and promotes a Calibration Star into Memory Sky.`,
+				`Summarize the outcome and Brier score in 2 crisp sentences.`,
+			].join("\n"),
 		};
 	}
 
@@ -139,56 +191,169 @@ export function createIdleArchitectDirective(
 	const globe = nodes.find(
 		(n) => !n.isGhost && n.specialKind === "world-globe",
 	);
-	const hasRoom = true; // Control plane expands automatically with no node limit
+	const diffWatchers = nodes.filter(
+		(n) => !n.isGhost && n.specialKind === "diff-watcher",
+	);
+	const mergeJoins = nodes.filter(
+		(n) => !n.isGhost && n.specialKind === "merge-join",
+	);
 
-	const memoryHint =
-		memories.length > 0
-			? `Operator Long-Term Memory hints (prioritize domains relevant to these!): ${memories
-					.slice(0, 6)
-					.map((m) => `${m.key}=${m.value}`)
-					.join("; ")}.`
-			: "No operator preferences stored yet—choose a compelling real-world live information domain not already covered on the board (for example: global news RSS, AI/open-source engineering releases, scientific discoveries, global geophysical/seismic GeoJSON, or public company/economic data).";
-
-	// 2. If there are fewer than 3 live pipelines and free tiles remain, discover a real API and engineer a generic pipeline!
-	if (httpSources.length < 3 && hasRoom) {
-		const existingSummary =
-			httpSources.length > 0
-				? `Existing http-source nodes already running: ${httpSources.map((n) => `${n.id} (${n.label}: ${n.config.url || "no url"})`).join(", ")}. Pick a DIFFERENT, complementary domain.`
-				: "There are currently NO live http-source pipelines on the board yet.";
-
+	// 2. HUNT MISSING / DISCONFIRMING SIGNALS (Blind-Spot Filling — Biscuit + Pathfinder)
+	const unknownPedestals = epistemicClaims.filter((c) => c.status === "unknown");
+	const forecastWithBlindSpot = activeForecasts.find(
+		(f) => (f.missingSignals?.length ?? 0) > 0,
+	);
+	if (
+		(forecastWithBlindSpot || unknownPedestals.length > 0) &&
+		cycleIndex % 3 === 1
+	) {
+		const targetSignal =
+			forecastWithBlindSpot?.missingSignals?.[0] ??
+			unknownPedestals[0]?.statement ??
+			"disconfirming telemetry feed";
+		const targetQuestion =
+			forecastWithBlindSpot?.question ?? "active epistemic blind spot";
 		const displayHint =
 			displays.length > 0
-				? `Reuse existing 3D Holo Display '${displays[0].id}' (or spawn a second display if appropriate).`
-				: "Also spawn a generic 'intel-reader-display' (3D Holo Display) so the user can read the live records directly in 3D space (and optionally wire an 'audio-output' Audio / Voice Sink to speak major updates aloud).";
-
+				? `Wire output into existing 3D Holo Display '${displays[0].id}'.`
+				: `Spawn an 'intel-reader-display' if needed.`;
 		const globeHint = globe
-			? `If the data you discover includes geographic coordinates (lat/lng) or world locations, ALSO wire your data-transform output 1 (Geo Points) -> '${globe.id}' input 0 so live pins appear on the 3D World Globe.`
+			? `If the feed has lat/lng coordinates, also wire data-transform out 1 -> '${globe.id}' in 0.`
 			: "";
 
 		return {
-			id: `idle-engineer-${cycleIndex}`,
-			title:
-				httpSources.length === 0
-					? "Idle Architect · Engineer First Live Pipeline"
-					: "Idle Architect · Discover & Build New Pipeline",
+			id: `idle-blindspot-${cycleIndex}`,
+			title: `Blind-Spot Hunt · ${targetSignal.slice(0, 36)}`,
 			requiresArchitect: true,
-			goal: `Observatory is idle with no open user goals. Act as an autonomous systems engineer building out this 3D OS:\n1. Call os_inspect_graph and check what is already on the board. ${existingSummary}\n2. ${memoryHint}\n3. Use ext_web_search (DuckDuckGo) and/or ext_browse_page to find a REAL, FREE, NO-AUTH public JSON, GeoJSON, or RSS/Atom feed URL for your chosen domain.\n4. Probe that URL live with ext_http_fetch to verify HTTP 200 and inspect its exact keys/arrayPaths/sampleItem.\n5. Build a live composable pipeline on the 3D board using os_spawn_node + os_connect_nodes:\n   - Spawn an 'http-source' node with the verified url.\n   - Spawn a 'data-transform' (Data Wrangler) node configured with the exact extractPath and fieldMapJson (or transformCode) matching the schema you just probed.\n   - ${displayHint}\n   - Wire http-source out 0 -> data-transform in 0 -> (optionally 'llm-transform' for AI summarization/classification, or 'condition-router' to split port 0 Matched vs port 1 Else) -> 3D Holo Display in 0 (and/or 'audio-output' in 0 for spoken updates, 'http-sink' in 0 for outbound POST/PUT/PATCH webhooks; optionally wire a 'cron-trigger' into http-source or an agent for explicit periodic scheduling). ${globeHint}\n6. Summarize what you discovered and built in 2 crisp sentences.`,
+			preferredRole: "architect",
+			phase: "hunt_blind_spots",
+			goal: [
+				`INTELLIGENCE CYCLE STEP 3 — HUNT MISSING / DISCONFIRMING SIGNALS:`,
+				`Hollow Unknown Pedestal waiting for live telemetry: "${targetSignal}" (linked to: "${targetQuestion}").`,
+				`1. Call os_inspect_graph and os_list_forecasts(status='active') to confirm no existing pipeline already covers this signal.`,
+				`2. Use ext_web_search + ext_http_fetch to discover & verify a REAL, FREE, NO-AUTH public JSON/GeoJSON/RSS API (favoring physical/leading data: USGS, NOAA SWPC, NASA FIRMS, CISA KEV, SEC EDGAR, Cloudflare Radar, GitHub, arXiv, or Metaculus/Polymarket/Manifold odds as a benchmark).`,
+				`3. Wire a reactive 3D pipeline using os_spawn_node + os_connect_nodes: http-source -> data-transform -> diff-watcher (deltas only) -> data-store. ${displayHint} ${globeHint}`,
+				forecastWithBlindSpot
+					? `4. Log what the new feed shows via os_log_forecast_evidence(forecastId='${forecastWithBlindSpot.id}', ...) and remove this signal from missingSignals via os_upsert_forecast if now covered.`
+					: `4. Record the new sensor coverage via os_remember.`,
+				`5. Summarize the newly wired blind-spot sensor in 2 crisp sentences.`,
+			].join("\n"),
 		};
 	}
 
-	// 3. Once multiple pipelines are running, inspect live outputs, refine/curate, or expand based on live findings
+	// 3. BOOTSTRAP LEADING QUANTITATIVE SENSORS if fewer than 2 pipelines exist
+	const memoryHint =
+		memories.length > 0
+			? `Operator Long-Term Memory hints: ${memories
+					.slice(0, 6)
+					.map((m) => `${m.key}=${m.value}`)
+					.join("; ")}.`
+			: "Choose a leading physical, geophysical, space-weather, cyber/CVE, regulatory, or prediction-market benchmark feed not already on the board.";
+
+	if (httpSources.length < 2) {
+		const existingSummary =
+			httpSources.length > 0
+				? `Existing http-source nodes: ${httpSources.map((n) => `${n.id} (${n.label}: ${n.config.url || "no url"})`).join(", ")}. Pick an ORTHOGONAL domain so merge-join can detect cross-domain convergence.`
+				: "No live http-source pipelines are running yet.";
+		const displayHint =
+			displays.length > 0
+				? `Reuse existing 3D Holo Display '${displays[0].id}'.`
+				: "Also spawn an 'intel-reader-display' (3D Holo Display) so records are visible in 3D.";
+		const globeHint = globe
+			? `If records contain lat/lng, also wire data-transform out 1 -> '${globe.id}' in 0.`
+			: "";
+
+		return {
+			id: `idle-sensor-${cycleIndex}`,
+			title:
+				httpSources.length === 0
+					? "I&W Sensor · Build First Leading Pipeline"
+					: "I&W Sensor · Add Orthogonal Signal Domain",
+			requiresArchitect: true,
+			preferredRole: "architect",
+			phase: "hunt_blind_spots",
+			goal: [
+				`AUTONOMOUS I&W SENSOR ENGINEERING:`,
+				`1. Call os_inspect_graph. ${existingSummary}`,
+				`2. ${memoryHint}`,
+				`3. Favor LEADING, quantitative, structural feeds over commentary (e.g. USGS seismic GeoJSON, NOAA SWPC solar wind/Kp JSON, CISA KEV catalog, GitHub releases, SEC EDGAR, or Metaculus/Manifold/Polymarket public odds).`,
+				`4. Probe your chosen URL live with ext_http_fetch to verify HTTP 200 and inspect its exact schema.`,
+				`5. Build a delta-filtered pipeline: http-source -> data-transform -> diff-watcher -> data-store (and ${displayHint}). ${globeHint}`,
+				`6. If you observe a concrete anomaly in the live feed, formulate a falsifiable ForecastHypothesis with explicit baseRate, resolvesInHours, and objective resolutionRule via os_upsert_forecast.`,
+				`7. Summarize in 2 crisp sentences.`,
+			].join("\n"),
+		};
+	}
+
+	// 4. ADVERSARIAL RED-TEAM & BAYESIAN UPDATE (Warden)
+	const needsWarden = activeForecasts.find(
+		(f) => !f.wardenCounterCase || !f.falsificationTrigger,
+	);
+	if (
+		activeForecasts.length > 0 &&
+		(needsWarden || cycleIndex % 3 === 2)
+	) {
+		const target = needsWarden ?? activeForecasts[cycleIndex % activeForecasts.length];
+		return {
+			id: `idle-warden-${target.id}-${cycleIndex}`,
+			title: `Warden Red-Team · ${target.question.slice(0, 34)}`,
+			requiresArchitect: false,
+			preferredRole: "warden",
+			phase: "warden_red_team",
+			goal: [
+				`INTELLIGENCE CYCLE STEP 4 — WARDEN ADVERSARIAL RED-TEAM & BAYESIAN UPDATE:`,
+				`Attack active hypothesis '${target.id}' to prevent apophenia and overconfidence:`,
+				`Question: "${target.question}" (Current P=${Math.round(target.probability * 100)}%, Base Rate=${Math.round(target.baseRate * 100)}%, Independent Sources=${target.independentSourceCount} across [${target.independentDomains.join(", ")}]).`,
+				`1. Call os_list_forecasts(status='active') and inspect the evidence ledger.`,
+				`2. BASE-RATE ANCHOR: Challenge how often this happens normally. If P drifted far from baseRate on thin evidence, pull P back conservatively.`,
+				`3. INDEPENDENCE AUDIT: Check whether cited signals are genuinely independent or circular/syndicated reporting.`,
+				`4. FALSIFICATION TRIGGER: Define a concrete observable signal in the next 24-72h that would drop this hypothesis below 15%, and list any missing disconfirming signal in missingSignals (which spawns a hollow unknown pedestal for Biscuit).`,
+				`5. Call os_upsert_forecast(id='${target.id}', wardenCounterCase='...', falsificationTrigger='...', missingSignals=[...], probability=..., reason='Warden red-team audit') — small conservative log-odds updates only.`,
+				`6. Summarize Warden's counter-case in 2 crisp sentences.`,
+			].join("\n"),
+		};
+	}
+
+	// 5. SCAN FOR CROSS-DOMAIN ANOMALIES & PORTFOLIO HYGIENE (Pathfinder)
 	const hasUnwired = nodes.some(
 		(n) =>
+			!n.isGhost &&
 			n.specialKind === "http-source" &&
 			!edges.some((e) => e.fromNode === n.id),
 	);
+	const bssNote =
+		calStats.brierSkillScore !== null
+			? `Rolling Brier Skill Score: ${(calStats.brierSkillScore * 100).toFixed(1)}% across ${calStats.resolvedCount} resolved forecasts.`
+			: "No resolved forecasts scored yet.";
+
 	return {
-		id: `idle-audit-${cycleIndex}`,
+		id: `idle-scan-${cycleIndex}`,
 		title: hasUnwired
-			? "Idle Architect · Wire & Optimize Pipelines"
-			: "Idle Review · Live Pipeline & Situation Audit",
-		requiresArchitect: true,
-		goal: `Observatory is idle. Call os_inspect_graph and os_inspect_node_output to inspect the live records currently flowing through your self-built 3D pipelines. ${hasUnwired ? "Notice there are unwired http-source nodes—wire them into a data-transform and 3D Holo Display! " : ""}Check if any pipeline has 0 records or could be enriched with a Dataset Store ('data-store') or specialist 3D robot agent, store any notable ongoing insight via os_remember, and give a crisp 2-sentence status brief.`,
+			? "Idle Architect · Wire Unconnected Sensors"
+			: activeForecasts.length < TARGET_ACTIVE_HYPOTHESES
+				? "I&W Scan · Cross-Domain Anomaly & Hypothesis"
+				: "Portfolio Hygiene · Audit Active Forecasts",
+		requiresArchitect: hasUnwired,
+		preferredRole: hasUnwired ? "architect" : "scout",
+		phase:
+			activeForecasts.length >= MAX_ACTIVE_HYPOTHESES
+				? "portfolio_hygiene"
+				: "scan_anomalies",
+		goal: [
+			`INTELLIGENCE CYCLE STEPS 2 & 5 — CROSS-DOMAIN ANOMALY SCAN & PORTFOLIO HYGIENE:`,
+			`Active hypotheses: ${activeForecasts.length}/${MAX_ACTIVE_HYPOTHESES} (target ${TARGET_ACTIVE_HYPOTHESES}-${MAX_ACTIVE_HYPOTHESES} across 24-72h, 1-2w, 30d horizons). ${bssNote}`,
+			`Board sensors: ${httpSources.length} http-source, ${diffWatchers.length} diff-watcher, ${mergeJoins.length} merge-join.`,
+			hasUnwired
+				? `PRIORITY: There are unwired http-source nodes—wire them through data-transform -> diff-watcher -> data-store first!`
+				: "",
+			`1. Call os_inspect_graph, os_inspect_node_output on live diff-watcher / merge-join / data-store nodes, and os_list_forecasts(status='active').`,
+			`2. Ask: What actually changed from baseline in the last few hours? Look for convergence across >=2 orthogonal domains on the same region, entity, or topic (never invent conspiracies from unrelated noise).`,
+			`3. If new evidence confirms or contradicts an active hypothesis, call os_log_forecast_evidence with a normalized sourceClusterId (so duplicate wire stories count as 1 source).`,
+			`4. If active hypotheses < ${TARGET_ACTIVE_HYPOTHESES} and you observe a real quantitative anomaly, create ONE concrete, falsifiable ForecastHypothesis via os_upsert_forecast (explicit baseRate, resolvesInHours, resolutionUrl, objective resolutionRule, and missingSignals for blind-spot hunting). Optionally snapshot a public Metaculus/Polymarket/Manifold probability as a control group.`,
+			`5. Give a crisp 2-sentence situational awareness brief.`,
+		]
+			.filter(Boolean)
+			.join("\n"),
 	};
 }
 
@@ -199,12 +364,35 @@ export function pickAgentForTask(
 	preferredAgentId?: string,
 	kind: OsTaskKind = "user_goal",
 	requiresArchitect = false,
+	preferredRole?: "architect" | "scout" | "warden",
 ): GraphNode | null {
 	if (preferredAgentId) {
 		const exact = nodes.find((n) => n.id === preferredAgentId);
 		if (exact) return exact;
 	}
-	if (requiresArchitect) {
+	if (preferredRole === "warden") {
+		const warden = nodes.find(
+			(n) =>
+				!n.isGhost &&
+				(n.agentPresetId === "warden" ||
+					n.label.toLowerCase().includes("warden") ||
+					n.label.toLowerCase().includes("sentinel")),
+		);
+		if (warden) return warden;
+	}
+	if (preferredRole === "scout") {
+		const scout = nodes.find(
+			(n) =>
+				!n.isGhost &&
+				(n.agentPresetId === "pathfinder" ||
+					n.agentPresetId === "vesper" ||
+					n.label.toLowerCase().includes("pathfinder") ||
+					n.label.toLowerCase().includes("scout") ||
+					n.label.toLowerCase().includes("curator")),
+		);
+		if (scout) return scout;
+	}
+	if (requiresArchitect || preferredRole === "architect") {
 		return (
 			nodes.find((n) => n.specialKind === "os-architect") ??
 			nodes.find((n) => n.config.canMutateGraph) ??

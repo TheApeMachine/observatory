@@ -269,6 +269,15 @@ interface IsometricGridProps {
 		statement: string;
 		status: "verified" | "contested" | "unknown";
 		contradictsIds?: string[];
+		hypothesisId?: string;
+	}>;
+	forecasts?: Array<{
+		id: string;
+		question: string;
+		status: "active" | "resolved" | "voided";
+		probability: number;
+		baseRate: number;
+		independentSourceCount?: number;
 	}>;
 	onSpatialAttention?: (attention: {
 		hoveredNodeId: string | null;
@@ -5135,6 +5144,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					threads: props.threads ?? [],
 					holodeck: props.holodeck ?? undefined,
 					epistemicClaims: props.epistemicClaims ?? [],
+					forecasts: props.forecasts ?? [],
 					patinaNodes: [...rigs.values()]
 						.filter((r) => !r.isGhost)
 						.map((r) => ({

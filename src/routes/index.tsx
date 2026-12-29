@@ -56,6 +56,13 @@ import type {
 	McpToolDescriptor,
 } from "../lib/graph-ir";
 import {
+	buildForecastHolodeck,
+	computeCalibrationStats,
+	deriveForecastEpistemicClaims,
+	detectSignificantShift,
+	renderForecastLedgerHtml,
+} from "../lib/forecast-engine";
+import {
 	type AgentChatMessage,
 	type AgentSpeechBubble,
 	type CognitiveLens,
@@ -65,6 +72,7 @@ import {
 	type DirectorBeat,
 	type EpistemicClaim,
 	type ExecutionLatencySpan,
+	type ForecastHypothesis,
 	type GeoAlert,
 	type GeoEntity,
 	type GhostProposal,
@@ -143,6 +151,7 @@ import {
 	createInitialSalience,
 	formatSalienceForBrain,
 	noteTransitionMoment,
+	shouldNudgeForForecastShift,
 	shouldTakeInitiative,
 	stepSalience,
 } from "../lib/salience-engine";
@@ -632,6 +641,7 @@ function ObservatoryHome() {
 	const [epistemicClaims, setEpistemicClaims] = createSignal<EpistemicClaim[]>(
 		[],
 	);
+	const [forecasts, setForecasts] = createSignal<ForecastHypothesis[]>([]);
 	const [cognitiveLens, setCognitiveLens] =
 		createSignal<CognitiveLens>("default");
 	const [ergonomics, setErgonomics] = createSignal<PilotErgonomicsProfile>(
@@ -2085,6 +2095,126 @@ function ObservatoryHome() {
 
 	const logWhisper = (text: string) => setWhisper(text);
 
+	const openOrUpdateForecastLedgerPortal = (
+		list = forecasts(),
+		openModal = true,
+	): string => {
+		const html = renderForecastLedgerHtml(list);
+		const existing = nodes().find(
+			(n) =>
+				!n.isGhost &&
+				n.specialKind === "app-portal" &&
+				(n.config.portalTitle === "Forecast Ledger" ||
+					n.label === "Forecast Ledger"),
+		);
+		if (existing) {
+			commitMutation(
+				[],
+				[],
+				[
+					{
+						nodeId: existing.id,
+						patch: {
+							portalTitle: "Forecast Ledger",
+							portalHtml: html,
+							portalMode: "dashboard",
+						},
+					},
+				],
+				[],
+				[],
+				"forecast-ledger",
+			);
+			if (openModal) setOpenPortalNodeId(existing.id);
+			return existing.id;
+		}
+		if (!openModal) return "";
+		const cell = findSmartGridCell(nodes(), [2, 2]);
+		const portalId = `app-portal-forecast-${Date.now()}`;
+		const portalNode: GraphNode = {
+			id: portalId,
+			componentId: SPECIAL_NODES["app-portal"].fallbackComponentId,
+			specialKind: "app-portal",
+			category: "display",
+			stateIndex: 0,
+			region: { label: "Observatory", lng: 0, lat: 0 },
+			label: "Forecast Ledger",
+			grid: cell,
+			turn: 0,
+			typeIndex: 0,
+			config: {
+				portalTitle: "Forecast Ledger",
+				portalHtml: html,
+				portalMode: "dashboard",
+			},
+			runtimeState: {
+				status: "idle",
+				metrics: { entityCount: list.filter((f) => f.status === "active").length },
+				lastEvent: "Live Forecast Ledger",
+			},
+		};
+		commitMutation([portalNode], [], [], [], [], "forecast-ledger");
+		setOpenPortalNodeId(portalId);
+		return portalId;
+	};
+
+	const upsertForecasts = (incoming: ForecastHypothesis[]) => {
+		if (incoming.length === 0) return;
+		const prevById = new Map<string, ForecastHypothesis>();
+		for (const f of forecasts()) prevById.set(f.id, f);
+
+		let nextList: ForecastHypothesis[] = [];
+		setForecasts((prev) => {
+			const map = new Map<string, ForecastHypothesis>();
+			for (const f of prev) map.set(f.id, f);
+			for (const f of incoming) map.set(f.id, f);
+			nextList = [...map.values()]
+				.sort((a, b) => b.updatedAt - a.updatedAt)
+				.slice(0, 60);
+			return nextList;
+		});
+
+		// Sync derived epistemic claims (hollow unknown pedestals + amber friction arcs)
+		// while preserving any manually added non-forecast epistemic claims.
+		const derived = deriveForecastEpistemicClaims(nextList);
+		setEpistemicClaims((prev) => [
+			...prev.filter((c) => !c.hypothesisId).slice(-20),
+			...derived.slice(0, 28),
+		]);
+
+		// Keep Forecast Ledger App Portal live if already present on the board
+		openOrUpdateForecastLedgerPortal(nextList, false);
+
+		// Quiet-by-default I&W Salience + G2 HUD ARCH glint: only nudge when |Δp| >= 0.15
+		// backed by >= 2 independent domains!
+		for (const f of incoming) {
+			if (f.status !== "active") continue;
+			const prior = prevById.get(f.id);
+			const prevP = prior ? prior.probability : f.baseRate;
+			const shift = detectSignificantShift(prevP, f.probability, f.independentDomains);
+			if (shift.triggered) {
+				const gate = shouldNudgeForForecastShift(salience(), shift);
+				if (gate.allowed) {
+					const sign = shift.delta >= 0 ? "+" : "";
+					const pctDelta = Math.round(shift.delta * 100);
+					reflectG2Hud(
+						"ARCH",
+						`I&W ${sign}${pctDelta}pp · ${f.question.slice(0, 24)}`,
+						9000,
+					);
+					soundEngine.playDirectionalFoley("gate_pulse", 0.35);
+					logWhisper(
+						`High-salience forecast shift (${sign}${pctDelta}pp across ${shift.domainsCount} domains): ${f.question}`,
+					);
+					voiceBridge.sendOsEvent({
+						kind: "forecast_shift",
+						summary: `Forecast "${f.question}" shifted ${sign}${pctDelta}pp to ${Math.round(f.probability * 100)}% (${shift.domainsCount} independent domains).`,
+					});
+				}
+			}
+		}
+	};
+
 	const upsertMemories = (incoming: OsMemoryEntry[]) => {
 		if (incoming.length === 0) return;
 		const enriched = incoming.map((entry) => ({
@@ -2267,6 +2397,7 @@ function ObservatoryHome() {
 			plates: saveCurrentIntoPlates(plates()),
 			activePlateId: activePlateId(),
 			epistemicClaims: epistemicClaims(),
+			forecasts: forecasts(),
 			holodeck: holodeck(),
 			cognitiveLens: cognitiveLens(),
 			ergonomics: ergonomics(),
@@ -2332,6 +2463,7 @@ function ObservatoryHome() {
 		if (ws.plates && ws.plates.length > 0) setPlates(ws.plates);
 		if (ws.activePlateId) setActivePlateId(ws.activePlateId);
 		if (ws.epistemicClaims) setEpistemicClaims(ws.epistemicClaims);
+		if (ws.forecasts) setForecasts(ws.forecasts);
 		if (ws.holodeck !== undefined) setHolodeck(ws.holodeck ?? null);
 		if (ws.cognitiveLens) setCognitiveLens(ws.cognitiveLens);
 		if (ws.ergonomics) setErgonomics(ws.ergonomics);
@@ -3346,6 +3478,27 @@ function ObservatoryHome() {
 						status: c.status,
 						contradictsIds: c.contradictsIds,
 					})),
+				forecasts: forecasts()
+					.slice(0, 14)
+					.map((f) => ({
+						id: f.id,
+						question: f.question,
+						horizon: f.horizon,
+						status: f.status,
+						baseRate: f.baseRate,
+						probability: f.probability,
+						delta:
+							f.probabilityHistory[f.probabilityHistory.length - 1]?.delta ??
+							Number((f.probability - f.baseRate).toFixed(4)),
+						independentSourceCount: f.independentSourceCount,
+						independentDomains: f.independentDomains,
+						missingSignals: f.missingSignals,
+						wardenCounterCase: f.wardenCounterCase,
+						resolvesAt: f.resolvesAt,
+						outcome: f.outcome,
+						brierScore: f.brierScore,
+					})),
+				forecastStats: computeCalibrationStats(forecasts()),
 				pilotCadence: formatErgonomicsForBrain(ergonomics()),
 				salience: formatSalienceForBrain(salience()),
 			});
@@ -3458,6 +3611,7 @@ function ObservatoryHome() {
 		const curPlates = plates();
 		const curActivePlate = activePlateId();
 		const curClaims = epistemicClaims();
+		const curForecasts = forecasts();
 		const curHolodeck = holodeck();
 		const curLens = cognitiveLens();
 		const curErgo = ergonomics();
@@ -3470,7 +3624,7 @@ function ObservatoryHome() {
 			const n = curNodes[i];
 			nodePart += `${n.id}:${n.grid[0]},${n.grid[1]},${n.turn},${n.label},${n.config.moduleInternalNodes?.length ?? 0},${n.config.moduleInternalEdges?.length ?? 0}|`;
 		}
-		const quickSig = `${nodePart}#e${curEdges.length}#m${curMemories.length}#i${curIntel.length}:${curIntel[0]?.id ?? ""}#t${curTasks.length}:${curTasks[curTasks.length - 1]?.status ?? ""}#c${Object.keys(curChats).length}#s${curSelected ?? ""}#inc${curIncidents.length}#sk${Object.keys(curSinks).length}#cp${curCheckpoints.length}#sh${curShards.length}#th${curThreads.length}#pl${curPlates.length}:${curActivePlate}#cl${curClaims.length}#hd${curHolodeck ? curHolodeck.id : ""}#ln${curLens}#rb${curRoomUrl}#v${curVoiceReply ? 1 : 0}${curConvMode}${curMic}${curSfx ? 1 : 0}${curCinema ? 1 : 0}${curIdle ? 1 : 0}${curAutoHeal ? 1 : 0}${curIdleInt}${curAnnounce ? 1 : 0}${curRuntime ? 1 : 0}${curGov}${curDemo ? 1 : 0}`;
+		const quickSig = `${nodePart}#e${curEdges.length}#m${curMemories.length}#i${curIntel.length}:${curIntel[0]?.id ?? ""}#t${curTasks.length}:${curTasks[curTasks.length - 1]?.status ?? ""}#c${Object.keys(curChats).length}#s${curSelected ?? ""}#inc${curIncidents.length}#sk${Object.keys(curSinks).length}#cp${curCheckpoints.length}#sh${curShards.length}#th${curThreads.length}#pl${curPlates.length}:${curActivePlate}#cl${curClaims.length}#fc${curForecasts.length}:${curForecasts[0]?.updatedAt ?? 0}#hd${curHolodeck ? curHolodeck.id : ""}#ln${curLens}#rb${curRoomUrl}#v${curVoiceReply ? 1 : 0}${curConvMode}${curMic}${curSfx ? 1 : 0}${curCinema ? 1 : 0}${curIdle ? 1 : 0}${curAutoHeal ? 1 : 0}${curIdleInt}${curAnnounce ? 1 : 0}${curRuntime ? 1 : 0}${curGov}${curDemo ? 1 : 0}`;
 		if (quickSig === lastPersistedQuickSig && lastPersistedSig !== "") return;
 
 		window.clearTimeout(persistTimer);
@@ -3528,6 +3682,9 @@ function ObservatoryHome() {
 				plates: curPlates.map((p) => p.id),
 				activePlateId: curActivePlate,
 				epistemicClaims: curClaims.map((c) => `${c.id}:${c.status}`),
+				forecasts: curForecasts.map(
+					(f) => `${f.id}:${f.status}:${f.probability.toFixed(3)}:${f.updatedAt}`,
+				),
 				holodeckId: curHolodeck?.id ?? null,
 				cognitiveLens: curLens,
 				ergonomics: curErgo.cadence,
@@ -4144,6 +4301,56 @@ function ObservatoryHome() {
 					typeof args.variable === "string" ? args.variable : undefined,
 					typeof args.value === "string" ? args.value : undefined,
 				);
+			}
+			if (name === "os_forecast_ledger") {
+				const action = String(args.action ?? "list").toLowerCase();
+				const list = forecasts();
+				const active = list.filter((f) => f.status === "active");
+				const stats = computeCalibrationStats(list);
+				if (action === "open_portal") {
+					openOrUpdateForecastLedgerPortal(list, true);
+					return `Opened the Forecast Ledger App Portal (${active.length} active hypotheses, ${stats.resolvedCount} resolved${stats.brierSkillScore !== null ? `, Brier Skill Score ${(stats.brierSkillScore * 100).toFixed(1)}%` : ""}).`;
+				}
+				if (action === "holodeck") {
+					const q = String(args.query ?? "").trim().toLowerCase();
+					const target =
+						active.find(
+							(f) =>
+								f.id.toLowerCase() === q ||
+								(q && f.question.toLowerCase().includes(q)),
+						) ??
+						[...active].sort(
+							(a, b) =>
+								Math.abs(b.probability - b.baseRate) -
+								Math.abs(a.probability - a.baseRate),
+						)[0];
+					if (!target) {
+						return "No active forecast hypotheses yet to project into the Holodeck.";
+					}
+					const sim = buildForecastHolodeck(target);
+					setHolodeck(sim);
+					soundEngine.playDirectionalFoley("shard_chime", 0.45);
+					return `Projected "${target.question}" (P=${Math.round(target.probability * 100)}%) into 3 Holodeck branches: Baseline, Escalation, and Warden Tail Risk.`;
+				}
+				if (action === "run_cycle") {
+					void triggerIdleMissionNow();
+					return "Triggered an immediate I&W Idle Intelligence Cycle.";
+				}
+				if (active.length === 0 && stats.resolvedCount === 0) {
+					return "No active forecast hypotheses yet. Idle Mind will formulate falsifiable forecasts as multi-domain signals converge.";
+				}
+				const bss =
+					stats.brierSkillScore !== null
+						? `Rolling Brier Skill Score: ${(stats.brierSkillScore * 100).toFixed(1)}% across ${stats.resolvedCount} resolved.`
+						: `${stats.resolvedCount} resolved forecasts so far.`;
+				const top = active
+					.slice(0, 5)
+					.map(
+						(f) =>
+							`"${f.question}" P=${Math.round(f.probability * 100)}% (base ${Math.round(f.baseRate * 100)}%, ${f.independentSourceCount} indep. sources)`,
+					)
+					.join("; ");
+				return `${active.length} active hypotheses. ${bss}${top ? ` Top: ${top}.` : ""}`;
 			}
 			if (name === "os_epistemic_map") {
 				const action = String(args.action ?? "list").toLowerCase();
@@ -5162,6 +5369,7 @@ function ObservatoryHome() {
 			getEdges: edges,
 			getHistory: () => (opts?.isIdle ? [] : priorHistory),
 			getMemories: memories,
+			getForecasts: forecasts,
 			getPipelineOutputs: pipelineSnapshots,
 			getIncidents: incidents,
 			getRuntimeErrors: runtimeErrors,
@@ -5203,6 +5411,12 @@ function ObservatoryHome() {
 				if (entries[0]) triggerMemoryRecall(entries[0].id, entries[0].key);
 				logWhisper(
 					`Agent stored ${entries.length} persistent OS memor${entries.length === 1 ? "y" : "ies"}.`,
+				);
+			},
+			onUpdateForecasts: (updated) => {
+				upsertForecasts(updated);
+				logWhisper(
+					`Updated ${updated.length} falsifiable forecast hypothes${updated.length === 1 ? "is" : "es"}.`,
 				);
 			},
 			onConveneCouncil: (topic, roles) => handleConveneCouncil(topic, roles),
@@ -5726,6 +5940,7 @@ function ObservatoryHome() {
 		const nextSal = stepSalience(salience(), {
 			threads: threads(),
 			claims: epistemicClaims(),
+			forecasts: forecasts(),
 			inEclipse:
 				visualDensity() === "minimal" &&
 				cognitiveLens() === "socratic_rubber_duck",
@@ -5767,6 +5982,8 @@ function ObservatoryHome() {
 			edges(),
 			memories(),
 			idleMissionIdx,
+			forecasts(),
+			epistemicClaims(),
 		);
 		idleMissionIdx += 1;
 		const agent = pickAgentForTask(
@@ -5774,6 +5991,7 @@ function ObservatoryHome() {
 			undefined,
 			"idle_daemon",
 			directive.requiresArchitect,
+			directive.preferredRole,
 		);
 		if (!agent) return;
 		const task = createOsTask({
@@ -6924,6 +7142,7 @@ function ObservatoryHome() {
 					threads={threads()}
 					holodeck={holodeck()}
 					epistemicClaims={epistemicClaims()}
+					forecasts={forecasts()}
 					onSpatialAttention={setSpatialAttention}
 					onSpeakingNodePan={(pan) => audioMixer.setAlertPan(pan)}
 					getLipSyncMetrics={() => audioMixer.getLipSyncMetrics()}
@@ -7813,6 +8032,23 @@ function ObservatoryHome() {
 								gaps
 							</span>
 						</Show>
+						<button
+							type="button"
+							onClick={() => openOrUpdateForecastLedgerPortal(forecasts(), true)}
+							title="Open Forecast Ledger (I&W Superforecasting Calibration)"
+							style={{
+								background: "rgba(52,211,153,0.14)",
+								color: "#6ee7b7",
+								border: "1px solid rgba(52,211,153,0.35)",
+								"border-radius": "6px",
+								padding: "2px 8px",
+								"font-size": "11px",
+								cursor: "pointer",
+							}}
+						>
+							◎ Forecasts (
+							{forecasts().filter((f) => f.status === "active").length})
+						</button>
 					</div>
 					<Show when={plates().length > 1}>
 						<div

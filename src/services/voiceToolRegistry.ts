@@ -430,6 +430,28 @@ export const OBSERVATORY_VOICE_TOOLS: OpenAiToolSpec[] = [
 	{
 		type: "function",
 		function: {
+			name: "os_forecast_ledger",
+			description:
+				"Autonomous I&W / Superforecasting Ledger: list active falsifiable hypotheses and rolling Brier Skill Score, open the interactive Forecast Ledger App Portal, project a hypothesis into the 3D Holodeck (Baseline / Escalation / Tail Risk), or run an immediate intelligence cycle.",
+			parameters: {
+				type: "object",
+				properties: {
+					action: {
+						type: "string",
+						enum: ["list", "open_portal", "holodeck", "run_cycle"],
+					},
+					query: {
+						type: "string",
+						description: "Optional keyword or ID to pick a specific hypothesis for Holodeck projection.",
+					},
+				},
+				required: ["action"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
 			name: "os_cognitive_mirror",
 			description:
 				"Anti-Sycophantic Cognitive Mirror: switch mental-model lens (security_auditor, dieter_rams, skeptical_investor, systems_architect), enter Socratic Rubber-Duck mode, or trigger Warden steelmanning.",

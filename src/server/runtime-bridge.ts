@@ -1,6 +1,21 @@
 import { createServerFn } from "@tanstack/solid-start";
 import {
+	applyConservativeBayesianUpdate,
+	clampProbability,
+	computeCalibrationStats,
+	createForecastHypothesis,
+	findDueForecasts,
+	MAX_ACTIVE_HYPOTHESES,
+	normalizeClusterId,
+	normalizeDomain,
+	normalizeHorizon,
+	recomputeIndependenceMetrics,
+	resolveForecastHypothesis,
+} from "../lib/forecast-engine";
+import {
 	type ApiSchemaKind,
+	type ForecastEvidence,
+	type ForecastHypothesis,
 	type GeoAlert,
 	type GeoEntity,
 	type GraphEdge,
@@ -132,6 +147,7 @@ export interface AgentTurnRequest {
 	activeIncidents?: OsIncident[];
 	runtimeErrors?: OsRuntimeErrorRecord[];
 	osMemories?: OsMemoryEntry[];
+	osForecasts?: ForecastHypothesis[];
 	graphSnapshot: {
 		nodes: GraphNodeSnapshot[];
 		edges: GraphEdgeSnapshot[];
@@ -159,6 +175,7 @@ export interface AgentTurnResponse {
 	publishedIntel: WorldIntelItem[];
 	scheduledTasks: ScheduledTaskSpec[];
 	savedMemories: OsMemoryEntry[];
+	updatedForecasts: ForecastHypothesis[];
 	delegations: AgentDelegationSpec[];
 	trace: ToolTraceStep[];
 	turns: number;
@@ -761,6 +778,172 @@ function buildResponsesToolSet(
 				properties: {
 					query: { type: "string", description: "Optional search keyword" },
 				},
+			},
+		},
+		{
+			type: "function",
+			name: "os_list_forecasts",
+			description:
+				"Inspect all active and resolved falsifiable ForecastHypotheses, rolling Brier Score / Brier Skill Score vs base rates, due deadlines, and missing-signal blind spots.",
+			parameters: {
+				type: "object",
+				properties: {
+					status: {
+						type: "string",
+						enum: ["all", "active", "resolved", "due"],
+						description: "Filter hypotheses by status (default: all)",
+					},
+				},
+			},
+		},
+		{
+			type: "function",
+			name: "os_upsert_forecast",
+			description:
+				"Create a new falsifiable ForecastHypothesis or conservatively update an existing one's probability, Warden counter-case, falsification trigger, missing signals (hollow unknown pedestals), or prediction-market benchmark.",
+			parameters: {
+				type: "object",
+				properties: {
+					id: {
+						type: "string",
+						description: "Existing forecast ID to update, or omit to create new",
+					},
+					question: {
+						type: "string",
+						description:
+							"Concrete, falsifiable binary/threshold question with scope & timeframe",
+					},
+					horizon: {
+						type: "string",
+						enum: ["24-72h", "1-2w", "30d"],
+					},
+					baseRate: {
+						type: "number",
+						description: "Explicit prior base rate in [0.01, 0.99]",
+					},
+					probability: {
+						type: "number",
+						description:
+							"Proposed probability in [0.01, 0.99] (conservative log-odds step caps apply on updates)",
+					},
+					resolvesInHours: {
+						type: "number",
+						description: "Hours from now until resolution deadline (e.g. 48, 168, 720)",
+					},
+					resolvesAtIso: {
+						type: "string",
+						description: "Optional ISO-8601 resolution timestamp",
+					},
+					resolutionUrl: {
+						type: "string",
+						description: "Public URL/API used to objectively verify outcome (0 or 1)",
+					},
+					resolutionRule: {
+						type: "string",
+						description: "Objective rule determining outcome=1 vs outcome=0",
+					},
+					falsificationTrigger: {
+						type: "string",
+						description:
+							"Observable signal in next 24-72h that would drop probability below 15%",
+					},
+					wardenCounterCase: {
+						type: "string",
+						description:
+							"Warden's adversarial red-team critique (base-rate anchor + independence audit)",
+					},
+					missingSignals: {
+						type: "array",
+						items: { type: "string" },
+						description:
+							"Corroborating or disconfirming signals not yet wired (rendered as hollow unknown pedestals)",
+					},
+					reason: {
+						type: "string",
+						description: "Concise explanation for creating or shifting probability",
+					},
+					marketSource: {
+						type: "string",
+						enum: ["polymarket", "metaculus", "manifold", "other"],
+					},
+					marketId: { type: "string" },
+					marketUrl: { type: "string" },
+					marketP: {
+						type: "number",
+						description: "Public prediction-market probability snapshot (0.01..0.99)",
+					},
+					regionLabel: { type: "string" },
+					regionLat: { type: "number" },
+					regionLng: { type: "number" },
+				},
+			},
+		},
+		{
+			type: "function",
+			name: "os_log_forecast_evidence",
+			description:
+				"Attach a supporting or contradicting signal to an active ForecastHypothesis. Syndicated copies sharing the same sourceClusterId count as 1 independent source.",
+			parameters: {
+				type: "object",
+				properties: {
+					forecastId: { type: "string" },
+					summary: { type: "string" },
+					direction: { type: "string", enum: ["supporting", "contradicting"] },
+					domain: {
+						type: "string",
+						enum: [
+							"geophysical",
+							"space",
+							"weather",
+							"logistics",
+							"cyber",
+							"science",
+							"economic",
+							"regulatory",
+							"geopolitical",
+							"market",
+							"osint",
+						],
+					},
+					sourceName: { type: "string" },
+					sourceUrl: { type: "string" },
+					sourceClusterId: {
+						type: "string",
+						description:
+							"Normalized cluster key so syndicated copies of the same wire report count once",
+					},
+					sourceNodeId: { type: "string" },
+					proposedProbability: {
+						type: "number",
+						description:
+							"Optional updated probability after logging this evidence (conservative log-odds cap applied)",
+					},
+					reason: { type: "string" },
+				},
+				required: ["forecastId", "summary", "direction", "domain", "sourceName"],
+			},
+		},
+		{
+			type: "function",
+			name: "os_resolve_forecast",
+			description:
+				"Resolve a ForecastHypothesis once its deadline passes or outcome is objectively verified. Computes Brier Score = (p - outcome)^2 and promotes a Calibration Star post-mortem into Memory Sky.",
+			parameters: {
+				type: "object",
+				properties: {
+					forecastId: { type: "string" },
+					outcome: {
+						type: "number",
+						enum: [0, 1],
+						description: "Objective binary outcome: 1 if event occurred, 0 otherwise",
+					},
+					postMortem: {
+						type: "string",
+						description:
+							"Brief calibration lesson (e.g., over-weighted single-source rumor; base rate held)",
+					},
+				},
+				required: ["forecastId", "outcome", "postMortem"],
 			},
 		},
 	];
@@ -3145,8 +3328,27 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 		const publishedIntel: WorldIntelItem[] = [];
 		const scheduledTasks: ScheduledTaskSpec[] = [];
 		const savedMemories: OsMemoryEntry[] = [];
+		const updatedForecasts: ForecastHypothesis[] = [];
 		const delegations: AgentDelegationSpec[] = [];
 		const memoryStore: OsMemoryEntry[] = [...(data.osMemories ?? [])];
+		const forecastStore: ForecastHypothesis[] = [
+			...(data.osForecasts ?? []).map((f) => ({
+				...f,
+				evidence: [...f.evidence],
+				probabilityHistory: [...f.probabilityHistory],
+				independentDomains: [...f.independentDomains],
+				missingSignals: f.missingSignals ? [...f.missingSignals] : undefined,
+				marketBenchmarks: f.marketBenchmarks ? [...f.marketBenchmarks] : undefined,
+			})),
+		];
+		const recordForecastChange = (fc: ForecastHypothesis) => {
+			const idxF = forecastStore.findIndex((x) => x.id === fc.id);
+			if (idxF >= 0) forecastStore[idxF] = fc;
+			else forecastStore.unshift(fc);
+			const idxU = updatedForecasts.findIndex((x) => x.id === fc.id);
+			if (idxU >= 0) updatedForecasts[idxU] = fc;
+			else updatedForecasts.push(fc);
+		};
 		const trace: ToolTraceStep[] = [];
 		const mcpLookup = new Map<
 			string,
@@ -3877,6 +4079,455 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 					category: "os_graph",
 					ok: true,
 					result: { count: hits.length, memories: hits },
+				};
+			}
+
+			if (name === "os_list_forecasts") {
+				const statusFilter = String(argsObj.status ?? "all").toLowerCase();
+				const now = Date.now();
+				const stats = computeCalibrationStats(forecastStore);
+				const dueIds = new Set(findDueForecasts(forecastStore, now).map((f) => f.id));
+				const list = forecastStore.filter((f) => {
+					if (statusFilter === "active") return f.status === "active";
+					if (statusFilter === "resolved") return f.status === "resolved";
+					if (statusFilter === "due") return dueIds.has(f.id);
+					return true;
+				});
+				return {
+					category: "os_graph",
+					ok: true,
+					result: {
+						ok: true,
+						stats,
+						dueCount: dueIds.size,
+						forecasts: list.slice(0, 20).map((f) => ({
+							id: f.id,
+							question: f.question,
+							horizon: f.horizon,
+							status: f.status,
+							baseRate: f.baseRate,
+							probability: f.probability,
+							resolvesAt: new Date(f.resolvesAt).toISOString(),
+							isDue: dueIds.has(f.id),
+							independentSourceCount: f.independentSourceCount,
+							independentDomains: f.independentDomains,
+							missingSignals: f.missingSignals ?? [],
+							wardenCounterCase: f.wardenCounterCase,
+							falsificationTrigger: f.falsificationTrigger,
+							resolutionUrl: f.resolutionUrl,
+							resolutionRule: f.resolutionRule,
+							brierScore: f.brierScore,
+							outcome: f.outcome,
+						})),
+					},
+				};
+			}
+
+			if (name === "os_upsert_forecast") {
+				const now = Date.now();
+				const existingId = String(argsObj.id ?? "").trim();
+				const existing = existingId
+					? forecastStore.find((f) => f.id === existingId)
+					: undefined;
+
+				const marketSnap =
+					typeof argsObj.marketP === "number" && Number.isFinite(argsObj.marketP)
+						? {
+								source: (["polymarket", "metaculus", "manifold", "other"].includes(
+									String(argsObj.marketSource ?? ""),
+								)
+									? String(argsObj.marketSource)
+									: "other") as "polymarket" | "metaculus" | "manifold" | "other",
+								marketId: String(argsObj.marketId ?? "unknown").trim(),
+								marketUrl:
+									typeof argsObj.marketUrl === "string"
+										? argsObj.marketUrl.trim()
+										: undefined,
+								p: clampProbability(argsObj.marketP),
+								observatoryP: clampProbability(
+									typeof argsObj.probability === "number"
+										? argsObj.probability
+										: (existing?.probability ?? Number(argsObj.baseRate ?? 0.5)),
+								),
+								capturedAt: now,
+							}
+						: undefined;
+
+				if (existing) {
+					const hasWarden = Boolean(
+						argsObj.wardenCounterCase || existing.wardenCounterCase,
+					);
+					let nextP = existing.probability;
+					let delta = 0;
+					let capped = false;
+					if (
+						typeof argsObj.probability === "number" &&
+						Number.isFinite(argsObj.probability)
+					) {
+						const upd = applyConservativeBayesianUpdate(
+							existing.probability,
+							argsObj.probability,
+							{
+								independentDomainsCount: existing.independentDomains.length,
+								hasWardenReview: hasWarden,
+							},
+						);
+						nextP = upd.nextP;
+						delta = upd.delta;
+						capped = upd.capped;
+					}
+					const nextMissing = Array.isArray(argsObj.missingSignals)
+						? argsObj.missingSignals.map(String).filter(Boolean).slice(0, 6)
+						: existing.missingSignals;
+					const nextHistory =
+						delta !== 0 || argsObj.reason
+							? [
+									...existing.probabilityHistory.slice(-29),
+									{
+										p: nextP,
+										delta,
+										at: now,
+										reason:
+											String(argsObj.reason ?? "").trim() ||
+											"Bayesian probability update",
+										agentLabel: data.agentLabel,
+										wardenCritique:
+											typeof argsObj.wardenCounterCase === "string"
+												? argsObj.wardenCounterCase.trim()
+												: undefined,
+										marketBenchmarkP: marketSnap?.p,
+									},
+								]
+							: existing.probabilityHistory;
+					const updated: ForecastHypothesis = {
+						...existing,
+						question:
+							typeof argsObj.question === "string" && argsObj.question.trim()
+								? argsObj.question.trim()
+								: existing.question,
+						horizon:
+							typeof argsObj.horizon === "string"
+								? normalizeHorizon(argsObj.horizon)
+								: existing.horizon,
+						probability: nextP,
+						probabilityHistory: nextHistory,
+						resolutionUrl:
+							typeof argsObj.resolutionUrl === "string" && argsObj.resolutionUrl.trim()
+								? argsObj.resolutionUrl.trim()
+								: existing.resolutionUrl,
+						resolutionRule:
+							typeof argsObj.resolutionRule === "string" && argsObj.resolutionRule.trim()
+								? argsObj.resolutionRule.trim()
+								: existing.resolutionRule,
+						falsificationTrigger:
+							typeof argsObj.falsificationTrigger === "string" &&
+							argsObj.falsificationTrigger.trim()
+								? argsObj.falsificationTrigger.trim()
+								: existing.falsificationTrigger,
+						wardenCounterCase:
+							typeof argsObj.wardenCounterCase === "string" &&
+							argsObj.wardenCounterCase.trim()
+								? argsObj.wardenCounterCase.trim()
+								: existing.wardenCounterCase,
+						missingSignals: nextMissing,
+						marketBenchmarks: marketSnap
+							? [...(existing.marketBenchmarks ?? []).slice(-11), marketSnap]
+							: existing.marketBenchmarks,
+						updatedAt: now,
+					};
+					recordForecastChange(updated);
+					return {
+						category: "os_graph",
+						ok: true,
+						result: {
+							ok: true,
+							action: "updated",
+							id: updated.id,
+							probability: updated.probability,
+							delta,
+							logOddsStepCapped: capped,
+							independentSourceCount: updated.independentSourceCount,
+							independentDomains: updated.independentDomains,
+						},
+					};
+				}
+
+				const activeCount = forecastStore.filter((f) => f.status === "active").length;
+				if (activeCount >= MAX_ACTIVE_HYPOTHESES) {
+					return {
+						category: "os_graph",
+						ok: false,
+						result: {
+							ok: false,
+							error: `Active hypothesis cap (${MAX_ACTIVE_HYPOTHESES}) reached. Resolve or update an existing hypothesis first.`,
+						},
+					};
+				}
+
+				const question = String(argsObj.question ?? "").trim();
+				const resolutionRule = String(argsObj.resolutionRule ?? "").trim();
+				if (!question || !resolutionRule) {
+					return {
+						category: "os_graph",
+						ok: false,
+						result: {
+							ok: false,
+							error:
+								"Creating a forecast requires both a concrete 'question' and an objective 'resolutionRule'.",
+						},
+					};
+				}
+				const baseRate =
+					typeof argsObj.baseRate === "number" && Number.isFinite(argsObj.baseRate)
+						? clampProbability(argsObj.baseRate)
+						: 0.25;
+				const initialP =
+					typeof argsObj.probability === "number" && Number.isFinite(argsObj.probability)
+						? applyConservativeBayesianUpdate(baseRate, argsObj.probability, {
+								independentDomainsCount: 1,
+								hasWardenReview: Boolean(argsObj.wardenCounterCase),
+							}).nextP
+						: baseRate;
+				const resolvesAt =
+					typeof argsObj.resolvesAtIso === "string" &&
+					Number.isFinite(Date.parse(argsObj.resolvesAtIso))
+						? Date.parse(argsObj.resolvesAtIso)
+						: now + Math.max(6, Number(argsObj.resolvesInHours ?? 168)) * 3_600_000;
+				const region =
+					typeof argsObj.regionLat === "number" &&
+					typeof argsObj.regionLng === "number"
+						? {
+								label: String(argsObj.regionLabel ?? "Region"),
+								lat: argsObj.regionLat,
+								lng: argsObj.regionLng,
+							}
+						: undefined;
+
+				const created = createForecastHypothesis({
+					question,
+					horizon: normalizeHorizon(
+						typeof argsObj.horizon === "string" ? argsObj.horizon : undefined,
+					),
+					baseRate,
+					probability: initialP,
+					resolvesAt,
+					resolutionUrl:
+						typeof argsObj.resolutionUrl === "string"
+							? argsObj.resolutionUrl
+							: undefined,
+					resolutionRule,
+					falsificationTrigger:
+						typeof argsObj.falsificationTrigger === "string"
+							? argsObj.falsificationTrigger
+							: undefined,
+					wardenCounterCase:
+						typeof argsObj.wardenCounterCase === "string"
+							? argsObj.wardenCounterCase
+							: undefined,
+					missingSignals: Array.isArray(argsObj.missingSignals)
+						? argsObj.missingSignals.map(String)
+						: undefined,
+					marketBenchmarks: marketSnap ? [marketSnap] : undefined,
+					region,
+					agentLabel: data.agentLabel,
+					reason:
+						typeof argsObj.reason === "string" ? argsObj.reason : undefined,
+				});
+				recordForecastChange(created);
+				return {
+					category: "os_graph",
+					ok: true,
+					result: {
+						ok: true,
+						action: "created",
+						id: created.id,
+						question: created.question,
+						baseRate: created.baseRate,
+						probability: created.probability,
+						resolvesAt: new Date(created.resolvesAt).toISOString(),
+					},
+				};
+			}
+
+			if (name === "os_log_forecast_evidence") {
+				const forecastId = String(argsObj.forecastId ?? "").trim();
+				const target = forecastStore.find((f) => f.id === forecastId);
+				if (!target) {
+					return {
+						category: "os_graph",
+						ok: false,
+						result: { ok: false, error: `Forecast '${forecastId}' not found.` },
+					};
+				}
+				const summary = String(argsObj.summary ?? "").trim();
+				const sourceName = String(argsObj.sourceName ?? "").trim();
+				if (!summary || !sourceName) {
+					return {
+						category: "os_graph",
+						ok: false,
+						result: { ok: false, error: "summary and sourceName are required." },
+					};
+				}
+				const now = Date.now();
+				const direction =
+					String(argsObj.direction) === "contradicting"
+						? "contradicting"
+						: "supporting";
+				const domain = normalizeDomain(
+					typeof argsObj.domain === "string" ? argsObj.domain : undefined,
+				);
+				const sourceUrl =
+					typeof argsObj.sourceUrl === "string"
+						? argsObj.sourceUrl.trim() || undefined
+						: undefined;
+				const clusterId = normalizeClusterId(
+					typeof argsObj.sourceClusterId === "string"
+						? argsObj.sourceClusterId
+						: undefined,
+					sourceUrl,
+					summary,
+				);
+				const alreadySeenCluster = target.evidence.some(
+					(e) => e.sourceClusterId === clusterId,
+				);
+				const ev: ForecastEvidence = {
+					id: `ev-${now}-${target.evidence.length}`,
+					summary,
+					direction,
+					domain,
+					sourceName,
+					sourceUrl,
+					sourceClusterId: clusterId,
+					sourceNodeId:
+						typeof argsObj.sourceNodeId === "string"
+							? argsObj.sourceNodeId.trim() || undefined
+							: undefined,
+					observedAt: now,
+				};
+				const nextEvidence = [...target.evidence.slice(-29), ev];
+				const metrics = recomputeIndependenceMetrics(nextEvidence);
+
+				let nextP = target.probability;
+				let delta = 0;
+				if (
+					typeof argsObj.proposedProbability === "number" &&
+					Number.isFinite(argsObj.proposedProbability)
+				) {
+					const upd = applyConservativeBayesianUpdate(
+						target.probability,
+						argsObj.proposedProbability,
+						{
+							independentDomainsCount: metrics.independentDomains.length,
+							hasWardenReview: Boolean(target.wardenCounterCase),
+							maxStepLogOdds: alreadySeenCluster ? 0.12 : undefined,
+						},
+					);
+					nextP = upd.nextP;
+					delta = upd.delta;
+				}
+
+				const updated: ForecastHypothesis = {
+					...target,
+					evidence: nextEvidence,
+					independentSourceCount: metrics.independentSourceCount,
+					independentDomains: metrics.independentDomains,
+					probability: nextP,
+					probabilityHistory:
+						delta !== 0
+							? [
+									...target.probabilityHistory.slice(-29),
+									{
+										p: nextP,
+										delta,
+										at: now,
+										reason:
+											String(argsObj.reason ?? "").trim() ||
+											`${direction} [${domain}] ${sourceName}`,
+										agentLabel: data.agentLabel,
+									},
+								]
+							: target.probabilityHistory,
+					updatedAt: now,
+				};
+				recordForecastChange(updated);
+				return {
+					category: "os_graph",
+					ok: true,
+					result: {
+						ok: true,
+						forecastId: updated.id,
+						clusterId,
+						duplicateSyndicatedCluster: alreadySeenCluster,
+						independentSourceCount: updated.independentSourceCount,
+						independentDomains: updated.independentDomains,
+						probability: updated.probability,
+						delta,
+					},
+				};
+			}
+
+			if (name === "os_resolve_forecast") {
+				const forecastId = String(argsObj.forecastId ?? "").trim();
+				const target = forecastStore.find((f) => f.id === forecastId);
+				if (!target) {
+					return {
+						category: "os_graph",
+						ok: false,
+						result: { ok: false, error: `Forecast '${forecastId}' not found.` },
+					};
+				}
+				const outcomeNum = Number(argsObj.outcome);
+				if (outcomeNum !== 0 && outcomeNum !== 1) {
+					return {
+						category: "os_graph",
+						ok: false,
+						result: { ok: false, error: "outcome must be 0 or 1." },
+					};
+				}
+				const postMortem = String(argsObj.postMortem ?? "").trim() || "Resolved.";
+				const resolved = resolveForecastHypothesis(
+					target,
+					outcomeNum as 0 | 1,
+					postMortem,
+				);
+				recordForecastChange(resolved);
+
+				// Automatically promote a Calibration Star into Memory Sky!
+				const brier = resolved.brierScore ?? 0;
+				const qualityTag =
+					brier < 0.15
+						? "calibration-emerald"
+						: brier >= 0.25
+							? "calibration-amber"
+							: "calibration-neutral";
+				const calMem: OsMemoryEntry = {
+					id: `mem-cal-${resolved.id}`,
+					key: `Calibration · ${resolved.question.slice(0, 40)}`,
+					value: `Outcome=${outcomeNum}, P=${Math.round(resolved.probability * 100)}% (base ${Math.round(resolved.baseRate * 100)}%), Brier=${brier.toFixed(3)}. ${postMortem}`,
+					category: "finding",
+					sourceAgent: data.agentLabel,
+					updatedAt: Date.now(),
+					tags: ["calibration", qualityTag, ...resolved.independentDomains],
+					importance: brier >= 0.25 ? 0.92 : 0.78,
+				};
+				savedMemories.push(calMem);
+				memoryStore.unshift(calMem);
+
+				const stats = computeCalibrationStats(forecastStore);
+				return {
+					category: "os_graph",
+					ok: true,
+					result: {
+						ok: true,
+						forecastId: resolved.id,
+						outcome: outcomeNum,
+						brierScore: resolved.brierScore,
+						baseRateBrier: resolved.baseRateBrier,
+						beatBaseRate:
+							(resolved.brierScore ?? 1) < (resolved.baseRateBrier ?? 1),
+						rollingBrierSkillScore: stats.brierSkillScore,
+						calibrationStarMemoryId: calMem.id,
+					},
 				};
 			}
 
@@ -4665,6 +5316,7 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 				publishedIntel,
 				scheduledTasks,
 				savedMemories,
+				updatedForecasts,
 				delegations,
 				trace,
 				turns,
@@ -4702,6 +5354,7 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 					publishedIntel: [],
 					scheduledTasks: [],
 					savedMemories: [],
+					updatedForecasts: [],
 					delegations: [],
 					trace: demoTrace,
 					turns: 1,
@@ -4722,6 +5375,7 @@ export const runLlmAgentTurn = createServerFn({ method: "POST" })
 				publishedIntel: [],
 				scheduledTasks: [],
 				savedMemories: [],
+				updatedForecasts: [],
 				delegations: [],
 				trace: [],
 				turns: 0,
