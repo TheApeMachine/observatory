@@ -299,7 +299,12 @@ export class DreamEngine {
 		if (existsSync(pluginsDir)) {
 			try {
 				repoPlugins = readdirSync(pluginsDir)
-					.filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts"))
+					.filter(
+						(f) =>
+							f.endsWith(".ts") &&
+							!f.endsWith(".d.ts") &&
+							!f.endsWith(".example.ts"),
+					)
 					.sort()
 					.map((f) => `src/lib/extensions/plugins/${f}`);
 			} catch {

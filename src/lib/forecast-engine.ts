@@ -630,7 +630,7 @@ export function renderForecastLedgerHtml(
 						${renderSparklineSvg(f.probabilityHistory, f.baseRate)}
 					</div>
 				</div>
-				<div class="pills">${domainsHtml}</div>
+				<div class="pills">${domainsHtml}<button type="button" class="holo-btn" data-fc-id="${escapeHtml(f.id)}">◰ Project in Holodeck</button></div>
 				${evidenceHtml ? `<ul class="ev-list">${evidenceHtml}</ul>` : ""}
 				${wardenHtml}
 				${missingHtml}
@@ -682,6 +682,8 @@ export function renderForecastLedgerHtml(
   .pill { font-size:10px; text-transform:uppercase; letter-spacing:0.06em; padding:2px 7px; border-radius:999px; background:rgba(56,189,248,0.14); color:#7dd3fc; border:1px solid rgba(56,189,248,0.3); }
   .pill-h { background:rgba(167,139,250,0.16); color:#c4b5fd; border-color:rgba(167,139,250,0.35); }
   .pill-mkt { background:rgba(251,191,36,0.16); color:#fcd34d; border-color:rgba(251,191,36,0.35); }
+  .holo-btn { margin-left:auto; font-size:10px; font-weight:600; letter-spacing:0.05em; text-transform:uppercase; padding:3px 9px; border-radius:999px; background:rgba(56,189,248,0.18); color:#7dd3fc; border:1px solid rgba(56,189,248,0.45); cursor:pointer; }
+  .holo-btn:hover { background:rgba(56,189,248,0.32); color:#f0f9ff; }
   .ev-list { margin:10px 0 0; padding-left:16px; font-size:12px; line-height:1.45; }
   .ev-list li.supp { color:#cbd5e1; }
   .ev-list li.contra { color:#fcd34d; }
@@ -717,6 +719,16 @@ export function renderForecastLedgerHtml(
 			? `<table><thead><tr><th>Question</th><th>Final P</th><th>Outcome</th><th>Brier</th><th>Post-Mortem</th></tr></thead><tbody>${resolvedRows}</tbody></table>`
 			: '<div class="empty">No resolved forecasts yet. Hypotheses past their deadline are graded automatically and promoted into Memory Sky.</div>'
 	}
+<script>
+  document.addEventListener("click", function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest(".holo-btn") : null;
+    if (!btn) return;
+    var fid = btn.getAttribute("data-fc-id");
+    if (fid && window.parent) {
+      window.parent.postMessage({ type: "observatory:portal-event", action: "project_holodeck", forecastId: fid }, "*");
+    }
+  });
+</script>
 </body>
 </html>`;
 }

@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { existsSync, readFileSync, symlinkSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import {
@@ -105,6 +106,27 @@ export async function probeMcpTools(mcpUrl, smokeToolName, smokeToolArgs) {
 	return { ok: true, tools };
 }
 
+function runGitArgs(gitArgs, { cwd, timeoutMs = 15_000 } = {}) {
+	return new Promise((resolve) => {
+		execFile(
+			"git",
+			gitArgs,
+			{ cwd, timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 },
+			(err, stdout, stderr) => {
+				resolve({
+					exitCode: err
+						? typeof err.code === "number"
+							? err.code
+							: 1
+						: 0,
+					stdout: String(stdout ?? ""),
+					stderr: String(stderr ?? ""),
+				});
+			},
+		);
+	});
+}
+
 export async function verifyTier1Artifact({
 	rootDir,
 	args,
@@ -117,6 +139,7 @@ export async function verifyTier1Artifact({
 		const t = await runCommandBounded(args.testCommand, {
 			cwd: rootDir,
 			timeoutMs: 60_000,
+			sandbox: true,
 			signal,
 		});
 		if (t.exitCode !== 0) {
@@ -166,6 +189,7 @@ export async function verifyTier2McpTool({
 		const t = await runCommandBounded(args.testCommand, {
 			cwd: rootDir,
 			timeoutMs: 60_000,
+			sandbox: true,
 			signal,
 		});
 		if (t.exitCode !== 0) {
@@ -599,8 +623,9 @@ export async function verifyAndPromoteTier3({
 			};
 		}
 	}
-	const commitRes = await runCommandBounded(
-		`git commit -m "[forge-evo] ${mission.title.replace(/"/g, "'")}"`,
+	const safeTitle = String(mission.title ?? "evolution").replace(/[\r\n]+/g, " ").trim();
+	const commitRes = await runGitArgs(
+		["commit", "-m", `[forge-evo] ${safeTitle}`],
 		{ cwd: wtDir, timeoutMs: 15_000 },
 	);
 	if (commitRes.exitCode !== 0) {
@@ -647,8 +672,8 @@ export async function verifyAndPromoteTier3({
 		{ cwd: repoRoot, timeoutMs: 8000 },
 	);
 
-	const mergeRes = await runCommandBounded(
-		`git merge --no-ff "${branch}" -m "[forge-evo] ${mission.title.replace(/"/g, "'")}"`,
+	const mergeRes = await runGitArgs(
+		["merge", "--no-ff", branch, "-m", `[forge-evo] ${safeTitle}`],
 		{ cwd: repoRoot, timeoutMs: 20_000 },
 	);
 	if (mergeRes.exitCode !== 0) {

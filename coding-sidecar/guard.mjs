@@ -123,9 +123,6 @@ export function buildSeatbeltProfile(rootDir) {
 		"(deny file-read-data",
 		'  (regex #"/.observatory/\\.vault\\.key$")',
 		'  (regex #"/\\.env(\\..+)?$"))',
-		"(allow file-read*",
-		`  (subpath "${esc(absRoot)}")`,
-		`  (subpath "${esc(realRoot)}"))`,
 	].join("\n");
 }
 

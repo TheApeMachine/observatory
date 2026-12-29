@@ -2147,6 +2147,8 @@ function ObservatoryHome() {
 		return portalId;
 	};
 
+	const lastForecastNudgedP = new Map<string, number>();
+
 	const upsertForecasts = (incoming: ForecastHypothesis[]) => {
 		if (incoming.length === 0) return;
 		const prevById = new Map<string, ForecastHypothesis>();
@@ -2174,16 +2176,30 @@ function ObservatoryHome() {
 		// Keep Forecast Ledger App Portal live if already present on the board
 		openOrUpdateForecastLedgerPortal(nextList, false);
 
-		// Quiet-by-default I&W Salience + G2 HUD ARCH glint: only nudge when |Δp| >= 0.15
+		// Quiet-by-default I&W Salience + G2 HUD ARCH glint: only nudge when either a
+		// single step OR cumulative 24h shift since the last nudge reaches |Δp| >= 0.15
 		// backed by >= 2 independent domains!
+		const cutoff24h = Date.now() - 86_400_000;
 		for (const f of incoming) {
 			if (f.status !== "active") continue;
 			const prior = prevById.get(f.id);
-			const prevP = prior ? prior.probability : f.baseRate;
-			const shift = detectSignificantShift(prevP, f.probability, f.independentDomains);
+			const priorP = prior ? prior.probability : f.baseRate;
+			const hist24h = f.probabilityHistory.find((pt) => pt.at >= cutoff24h);
+			const p24hAgo = hist24h ? hist24h.p - hist24h.delta : f.baseRate;
+			const anchorP = lastForecastNudgedP.has(f.id)
+				? (lastForecastNudgedP.get(f.id) as number)
+				: Math.abs(f.probability - p24hAgo) >= Math.abs(f.probability - priorP)
+					? p24hAgo
+					: priorP;
+			const shift = detectSignificantShift(
+				anchorP,
+				f.probability,
+				f.independentDomains,
+			);
 			if (shift.triggered) {
 				const gate = shouldNudgeForForecastShift(salience(), shift);
 				if (gate.allowed) {
+					lastForecastNudgedP.set(f.id, f.probability);
 					const sign = shift.delta >= 0 ? "+" : "";
 					const pctDelta = Math.round(shift.delta * 100);
 					reflectG2Hud(
@@ -7330,8 +7346,8 @@ function ObservatoryHome() {
 							node={d().node}
 							mode={d().mode}
 							anchor={d().anchor}
-							edges={edges()}
-							allNodes={nodes()}
+							edges={visibleBoardEdges()}
+							allNodes={visibleBoardNodes()}
 							chatHistory={chatByNode()[d().node.id] ?? []}
 							discoveredProviders={discoveredProviders()}
 							allowDemoFallback={allowDemoFallback()}
@@ -7363,7 +7379,26 @@ function ObservatoryHome() {
 								logWhisper(`Triggered 3D action: ${name}`);
 							}}
 							onDisconnect={(edgeId) => {
-								setEdges((prev) => prev.filter((e) => e.id !== edgeId));
+								const modId = activeModuleId();
+								if (modId) {
+									setNodes((prev) =>
+										prev.map((m) =>
+											m.id === modId
+												? {
+														...m,
+														config: {
+															...m.config,
+															moduleInternalEdges: (
+																m.config.moduleInternalEdges ?? []
+															).filter((e) => e.id !== edgeId),
+														},
+													}
+												: m,
+										),
+									);
+								} else {
+									setEdges((prev) => prev.filter((e) => e.id !== edgeId));
+								}
 								logWhisper("Disconnected cable.");
 							}}
 							onExpandGlobe={(nodeId) => {
@@ -8203,6 +8238,23 @@ function ObservatoryHome() {
 										}}
 										onClose={() => setOpenPortalNodeId(null)}
 										onPortalEvent={(ev) => {
+											if (
+												ev.action === "project_holodeck" &&
+												typeof ev.forecastId === "string"
+											) {
+												const target = forecasts().find(
+													(f) => f.id === ev.forecastId,
+												);
+												if (target) {
+													setHolodeck(buildForecastHolodeck(target));
+													setOpenPortalNodeId(null);
+													soundEngine.playDirectionalFoley("shard_chime", 0.45);
+													logWhisper(
+														`Projected "${target.question}" into 3D Holodeck timelines.`,
+													);
+													return;
+												}
+											}
 											logWhisper(
 												`Portal event: ${String(ev.title ?? ev.action ?? "interaction")}`,
 											);

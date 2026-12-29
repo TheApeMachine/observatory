@@ -512,6 +512,18 @@ export function createCodingSidecar(opts = {}) {
 							onLog: (l) => pushLog(mission, l),
 						});
 						if (v.ok) {
+							// Kill and release any previously running Tier 2 MCP server with the same slug
+							const priorTools = state.tools.filter((t) => t.slug === mission.slug);
+							for (const old of priorTools) {
+								const running = managedProcs.get(old.id);
+								if (running) {
+									await killProcessGroup(running.proc, 1000);
+									portAllocator.release(running.port);
+									managedProcs.delete(old.id);
+								} else if (typeof old.port === "number") {
+									portAllocator.release(old.port);
+								}
+							}
 							const toolId = `mcp-${mission.slug}-${mission.id}`;
 							const toolEntry = {
 								id: toolId,

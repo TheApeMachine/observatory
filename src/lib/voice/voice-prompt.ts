@@ -21,6 +21,7 @@ const VOICE_TOOLS_GUIDE = [
 	"- `os_room_lighting`: shift 3D dome & optional Matter/Hue physical room lights (e.g. 'start a 45-minute eclipse').",
 	"- `os_holodeck_simulate`: run 3 parallel Ghost Timelines (Baseline, Optimistic, Warden Adversarial) and poke variables live.",
 	"- `os_epistemic_map`: track structured claims, glowing amber contradictions, and hollow unknown pedestals.",
+	"- `os_forecast_ledger`: inspect active falsifiable forecasts & rolling Brier Skill Score, open the interactive Forecast Ledger portal, project any hypothesis into the 3D Holodeck, or run an immediate I&W intelligence cycle.",
 	"- `os_cognitive_mirror`: switch cognitive lenses, enter Socratic Rubber-Duck mode, or trigger Warden steelmanning.",
 	"- `os_hand_gestures`: toggle zero-hardware webcam Minority Report gestures.",
 	"- `os_pilot_ergonomics`: inspect recurring friction patterns, synthesize bespoke micro-tools, or tune cadence.",
