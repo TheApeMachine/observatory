@@ -63,7 +63,8 @@ test("Voice Sidecar: start_briefing never passes string to ASR and uses top-leve
 	assert.ok(pipe.includes('"type": "turn_metrics"'), "voice cascade turn_metrics emitted");
 
 	const br = fs.readFileSync("voice-sidecar/brain.py", "utf8");
-	assert.ok(br.includes("grounding = self.query_os_context(user_text)"), "stream_reply injects live grounding");
+	assert.ok(pipe.includes("self._brain.query_os_context("), "pipeline injects live query grounding");
+	assert.ok(pipe.includes("self._brain.format_briefing()"), "pipeline injects live workspace briefing");
 	assert.ok(br.includes('self.os_context.get("headlines")'), "query_os_context reads both intel & headlines");
 });
 

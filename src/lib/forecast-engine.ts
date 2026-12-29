@@ -188,6 +188,25 @@ export function computeCalibrationStats(
 		(f) => f.status === "resolved" && (f.outcome === 0 || f.outcome === 1),
 	);
 
+	// Prediction-market lead/lag control group check across ALL hypotheses (active + resolved)
+	// with >=2 snapshots so signal lead/lag is measured within 24-72h before expiry.
+	let marketLeadWins = 0;
+	let marketLeadTotal = 0;
+	for (const f of forecasts) {
+		const snaps = f.marketBenchmarks ?? [];
+		if (snaps.length < 2) continue;
+		const first = snaps[0];
+		const last = snaps[snaps.length - 1];
+		const initialGap = first.observatoryP - first.p;
+		const marketMove = last.p - first.p;
+		if (Math.abs(initialGap) >= 0.05 && Math.abs(marketMove) >= 0.02) {
+			marketLeadTotal += 1;
+			if (Math.sign(marketMove) === Math.sign(initialGap)) {
+				marketLeadWins += 1;
+			}
+		}
+	}
+
 	if (resolved.length === 0) {
 		return {
 			resolvedCount: 0,
@@ -197,8 +216,8 @@ export function computeCalibrationStats(
 			brierSkillScore: null,
 			wellCalibratedCount: 0,
 			overconfidentCount: 0,
-			marketLeadWins: 0,
-			marketLeadTotal: 0,
+			marketLeadWins,
+			marketLeadTotal,
 		};
 	}
 
@@ -223,24 +242,6 @@ export function computeCalibrationStats(
 		meanBaseRateBrier > 0.0001
 			? Number((1 - meanBrier / meanBaseRateBrier).toFixed(4))
 			: null;
-
-	// Prediction-market lead/lag control group check across all hypotheses with >=2 snapshots
-	let marketLeadWins = 0;
-	let marketLeadTotal = 0;
-	for (const f of forecasts) {
-		const snaps = f.marketBenchmarks ?? [];
-		if (snaps.length < 2) continue;
-		const first = snaps[0];
-		const last = snaps[snaps.length - 1];
-		const initialGap = first.observatoryP - first.p;
-		const marketMove = last.p - first.p;
-		if (Math.abs(initialGap) >= 0.05 && Math.abs(marketMove) >= 0.02) {
-			marketLeadTotal += 1;
-			if (Math.sign(marketMove) === Math.sign(initialGap)) {
-				marketLeadWins += 1;
-			}
-		}
-	}
 
 	return {
 		resolvedCount: resolved.length,

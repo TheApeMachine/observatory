@@ -60,6 +60,7 @@ import {
 	computeCalibrationStats,
 	deriveForecastEpistemicClaims,
 	detectSignificantShift,
+	findDueForecasts,
 	renderForecastLedgerHtml,
 } from "../lib/forecast-engine";
 import {
@@ -2108,23 +2109,11 @@ function ObservatoryHome() {
 					n.label === "Forecast Ledger"),
 		);
 		if (existing) {
-			commitMutation(
-				[],
-				[],
-				[
-					{
-						nodeId: existing.id,
-						patch: {
-							portalTitle: "Forecast Ledger",
-							portalHtml: html,
-							portalMode: "dashboard",
-						},
-					},
-				],
-				[],
-				[],
-				"forecast-ledger",
-			);
+			updateNodeConfig(existing.id, {
+				portalTitle: "Forecast Ledger",
+				portalHtml: html,
+				portalMode: "dashboard",
+			});
 			if (openModal) setOpenPortalNodeId(existing.id);
 			return existing.id;
 		}
@@ -3687,7 +3676,7 @@ function ObservatoryHome() {
 				),
 				holodeckId: curHolodeck?.id ?? null,
 				cognitiveLens: curLens,
-				ergonomics: curErgo.cadence,
+				ergonomicsUpdatedAt: curErgo.updatedAt,
 				roomBridgeUrl: curRoomUrl,
 			});
 			lastPersistedQuickSig = quickSig;
@@ -4333,7 +4322,7 @@ function ObservatoryHome() {
 					return `Projected "${target.question}" (P=${Math.round(target.probability * 100)}%) into 3 Holodeck branches: Baseline, Escalation, and Warden Tail Risk.`;
 				}
 				if (action === "run_cycle") {
-					void triggerIdleMissionNow();
+					void triggerIdleMissionNow(true);
 					return "Triggered an immediate I&W Idle Intelligence Cycle.";
 				}
 				if (active.length === 0 && stats.resolvedCount === 0) {
@@ -4728,6 +4717,12 @@ function ObservatoryHome() {
 				}
 				const pending = pendingApprovals().find((p) => p.id === id);
 				if (pending) {
+					const [gateId, itemId] = pending.id.split("::");
+					if (gateId && itemId) {
+						if (answer === "yes") pipelineEngine.approveGate(gateId, itemId);
+						else pipelineEngine.rejectGate(gateId, itemId);
+						void runPipelinePass();
+					}
 					setPendingApprovals((prev) => prev.filter((p) => p.id !== id));
 					logWhisper(
 						answer === "yes"
@@ -4744,7 +4739,7 @@ function ObservatoryHome() {
 			onBriefingItem: ({ index, total, item }) => {
 				const title = String(item.title ?? "Briefing");
 				logWhisper(`📋 Briefing ${index + 1}/${total}: ${title}`);
-				reflectG2Hud("BRIEF", `${index + 1}/${total} ${title.slice(0, 28)}`, 6000);
+				reflectG2Hud("VOX", `${index + 1}/${total} ${title.slice(0, 28)}`, 6000);
 			},
 			onWarm: ({ ok, secs }) => {
 				if (ok) {
@@ -5934,7 +5929,7 @@ function ObservatoryHome() {
 		);
 	};
 
-	const triggerIdleMissionNow = async () => {
+	const triggerIdleMissionNow = async (manual = false) => {
 		if (schedulerBusy() || hasOpenUserGoals(tasks())) return;
 		// Behavioral Soul: Salience & Energy gate ("The Quiet Workshop")
 		const nextSal = stepSalience(salience(), {
@@ -5942,15 +5937,39 @@ function ObservatoryHome() {
 			claims: epistemicClaims(),
 			forecasts: forecasts(),
 			inEclipse:
-				visualDensity() === "minimal" &&
-				cognitiveLens() === "socratic_rubber_duck",
+				Boolean(eclipseSession()) ||
+				(visualDensity() === "minimal" &&
+					cognitiveLens() === "socratic_rubber_duck"),
 		});
 		setSalience(nextSal);
-		if (!shouldTakeInitiative(nextSal).allowed) return;
+		if (!manual && !shouldTakeInitiative(nextSal).allowed) return;
 		setSalience((p) => ({ ...p, lastInitiativeAt: Date.now() }));
-		// Pillar 3: Steer Idle Mind toward real open Curiosity Threads before generic exploration!
-		const openThread = pickPriorityThreadForIdle(threads());
+
+		// Always prioritize broken pipeline self-healing & due forecast Brier grading
+		// before interleaving open Curiosity Threads (every 3rd idle tick) so a
+		// standing Curiosity Thread can never starve the 5-step I&W Intelligence Cycle.
+		const hasBrokenPipeline = nodes().some(
+			(n) =>
+				!n.isGhost &&
+				(n.specialKind === "http-source" ||
+					n.specialKind === "stream-source" ||
+					n.specialKind === "data-transform" ||
+					n.specialKind === "diff-watcher" ||
+					n.specialKind === "merge-join" ||
+					n.specialKind === "llm-transform" ||
+					n.specialKind === "condition-router" ||
+					n.specialKind === "data-store" ||
+					n.specialKind === "http-sink" ||
+					n.specialKind === "cron-trigger") &&
+				n.runtimeState.status === "error",
+		);
+		const hasDueForecast = findDueForecasts(forecasts()).length > 0;
+		const openThread =
+			!hasBrokenPipeline && !hasDueForecast && idleMissionIdx % 3 === 2
+				? pickPriorityThreadForIdle(threads())
+				: null;
 		if (openThread) {
+			idleMissionIdx += 1;
 			const agent = pickAgentForTask(nodes(), undefined, "idle_daemon", false);
 			if (agent) {
 				setThreads((prev) =>
@@ -7627,7 +7646,7 @@ function ObservatoryHome() {
 							setIdleCountdown(sec);
 						}}
 						onToggleAnnounceIdle={() => setAnnounceIdle((v) => !v)}
-						onRunIdleNow={() => void triggerIdleMissionNow()}
+						onRunIdleNow={() => void triggerIdleMissionNow(true)}
 						onAddGoal={(goal, recurring) =>
 							enqueueUserGoal(goal, { recurring })
 						}

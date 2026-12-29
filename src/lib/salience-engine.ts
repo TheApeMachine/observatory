@@ -10,6 +10,7 @@
 import {
 	SIGNIFICANT_MIN_DOMAINS,
 	SIGNIFICANT_SHIFT_THRESHOLD,
+	TARGET_ACTIVE_HYPOTHESES,
 } from "./forecast-engine";
 import type {
 	CuriosityThread,
@@ -71,9 +72,37 @@ export function stepSalience(
 		(t) => t.lifecycle === "spark" || t.lifecycle === "exploring" || t.lifecycle === "active",
 	).length;
 
-	const tensionPull = Math.min(
+	const activeForecasts = (input.forecasts ?? []).filter(
+		(f) => f.status === "active",
+	);
+	const dueForecastCount = activeForecasts.filter(
+		(f) => Number.isFinite(f.resolvesAt) && f.resolvesAt <= now,
+	).length;
+	const missingSignalsCount = activeForecasts.reduce(
+		(acc, f) => acc + (f.missingSignals?.length ?? 0),
+		0,
+	);
+	const avgUncertainty =
+		activeForecasts.length > 0
+			? activeForecasts.reduce(
+					(acc, f) => acc + 4 * f.probability * (1 - f.probability),
+					0,
+				) / activeForecasts.length
+			: 0;
+	const forecastPull = Math.min(
 		0.45,
-		contestedCount * 0.14 + unknownCount * 0.08 + activeThreads * 0.06,
+		dueForecastCount * 0.28 +
+			missingSignalsCount * 0.06 +
+			avgUncertainty * 0.14 +
+			(activeForecasts.length < TARGET_ACTIVE_HYPOTHESES ? 0.14 : 0),
+	);
+
+	const tensionPull = Math.min(
+		0.55,
+		contestedCount * 0.14 +
+			unknownCount * 0.08 +
+			activeThreads * 0.06 +
+			forecastPull,
 	);
 	const ignorePenalty = Math.min(0.65, prev.ignoredSuggestions * 0.28);
 	const recentTransitionBoost =

@@ -249,8 +249,15 @@ class ObservatoryChatLLMService(OpenAILLMService):
         # Keep messages[0] (the system prompt) static across turns so local LLM
         # servers (Ollama, llama.cpp, LM Studio, MLX/MTPLX) reuse their prewarmed
         # prompt KV cache. Inject live workspace briefing + query grounding
-        # ephemerally onto the final user turn instead.
-        if self._brain is not None:
+        # ephemerally onto the final user turn instead — and skip re-injection
+        # during tool-call follow-up turns (messages[-1]["role"] == "tool") so
+        # the prompt prefix stays byte-identical across multi-tool turns.
+        last_role = (
+            messages[-1].get("role")
+            if messages and isinstance(messages[-1], dict)
+            else None
+        )
+        if self._brain is not None and last_role != "tool":
             q = self._latest_user_text(params)
             grounding = self._brain.query_os_context(q) if q else ""
             briefing = self._brain.format_briefing()

@@ -446,6 +446,7 @@ const plugin: ObservatoryPlugin = {
 				mesh: InstanceType<typeof THREE.Mesh>;
 				mat: InstanceType<typeof THREE.MeshBasicMaterial>;
 				phase: number;
+				baseScale: number;
 			}> = [];
 
 			const clear = () => {
@@ -541,6 +542,7 @@ const plugin: ObservatoryPlugin = {
 								mesh,
 								mat,
 								phase: i * 1.1,
+								baseScale: isCalStar ? 1.38 : 1.0,
 							});
 						}
 
@@ -575,6 +577,7 @@ const plugin: ObservatoryPlugin = {
 								mesh: tMesh,
 								mat: tMat,
 								phase: i * 1.7 + 0.5,
+								baseScale: 1.0,
 							});
 
 							if (
@@ -730,7 +733,7 @@ const plugin: ObservatoryPlugin = {
 								? 1.7
 								: (skyViewActive ? 1.25 : 0.95) +
 									0.2 * Math.sin(t * 1.2 + s.phase);
-						s.mesh.scale.setScalar(sc);
+						s.mesh.scale.setScalar(sc * s.baseScale);
 						s.mesh.rotation.y = t * 0.6 + s.phase;
 					}
 					group.rotation.y = t * (skyViewActive ? 0.004 : 0.008);
