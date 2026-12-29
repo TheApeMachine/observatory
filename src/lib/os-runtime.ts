@@ -1112,7 +1112,10 @@ export async function executeAgentDirective(
 	}
 
 	const allowGraphTools = Boolean(
-		agent.config.canMutateGraph || agent.specialKind === "os-architect",
+		agent.config.canMutateGraph === true ||
+			agent.specialKind === "os-architect" ||
+			(agent.agentPresetId === "biscuit" &&
+				agent.config.canMutateGraph !== false),
 	);
 	const allowExternalTools = agent.config.allowExternalTools !== false;
 	const allowLocalShell = Boolean(agent.config.allowLocalShell);

@@ -371,18 +371,32 @@ export function pickAgentForTask(
 	requiresArchitect = false,
 	preferredRole?: "architect" | "scout" | "warden",
 ): GraphNode | null {
+	const isWardenNode = (n: GraphNode) =>
+		n.agentPresetId === "warden" ||
+		n.id === "warden-guard" ||
+		n.label.toLowerCase().includes("warden") ||
+		n.label.toLowerCase().includes("sentinel");
+	const pickBuilder = () =>
+		nodes.find((n) => !n.isGhost && n.specialKind === "os-architect") ??
+		nodes.find((n) => !n.isGhost && n.config.canMutateGraph === true) ??
+		nodes.find(
+			(n) =>
+				!n.isGhost &&
+				n.agentPresetId === "biscuit" &&
+				n.config.canMutateGraph !== false,
+		) ??
+		nodes.find(
+			(n) => !n.isGhost && Boolean(n.agentPresetId) && !isWardenNode(n),
+		) ??
+		nodes.find((n) => !n.isGhost && Boolean(n.agentPresetId)) ??
+		null;
+
 	if (preferredAgentId) {
-		const exact = nodes.find((n) => n.id === preferredAgentId);
+		const exact = nodes.find((n) => !n.isGhost && n.id === preferredAgentId);
 		if (exact) return exact;
 	}
 	if (preferredRole === "warden") {
-		const warden = nodes.find(
-			(n) =>
-				!n.isGhost &&
-				(n.agentPresetId === "warden" ||
-					n.label.toLowerCase().includes("warden") ||
-					n.label.toLowerCase().includes("sentinel")),
-		);
+		const warden = nodes.find((n) => !n.isGhost && isWardenNode(n));
 		if (warden) return warden;
 	}
 	if (preferredRole === "scout") {
@@ -398,29 +412,20 @@ export function pickAgentForTask(
 		if (scout) return scout;
 	}
 	if (requiresArchitect || preferredRole === "architect") {
-		return (
-			nodes.find((n) => n.specialKind === "os-architect") ??
-			nodes.find((n) => n.config.canMutateGraph) ??
-			nodes.find((n) => Boolean(n.agentPresetId)) ??
-			null
-		);
+		return pickBuilder();
 	}
 	if (kind === "idle_daemon") {
 		const scout = nodes.find(
 			(n) =>
-				n.agentPresetId === "vesper" ||
-				n.agentPresetId === "pathfinder" ||
-				n.label.toLowerCase().includes("curator") ||
-				n.label.toLowerCase().includes("scout"),
+				!n.isGhost &&
+				(n.agentPresetId === "vesper" ||
+					n.agentPresetId === "pathfinder" ||
+					n.label.toLowerCase().includes("curator") ||
+					n.label.toLowerCase().includes("scout")),
 		);
 		if (scout) return scout;
 	}
-	return (
-		nodes.find((n) => n.specialKind === "os-architect") ??
-		nodes.find((n) => n.config.canMutateGraph) ??
-		nodes.find((n) => Boolean(n.agentPresetId)) ??
-		null
-	);
+	return pickBuilder();
 }
 
 export function createOsTask(params: {

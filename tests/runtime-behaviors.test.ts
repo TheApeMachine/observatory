@@ -12,6 +12,7 @@ import {
 	computeTimeMachineDiff,
 	createCheckpoint,
 } from "../src/lib/time-machine";
+import { pickAgentForTask } from "../src/lib/task-scheduler";
 import {
 	deleteVaultSecret,
 	listVaultSecretNames,
@@ -460,4 +461,49 @@ test("patina: never ages or archives Warden even when specialKind is undefined",
 	};
 	assert.equal(computeNodePatina(wardenNode, now), 0);
 	assert.deepEqual(findArchiveEligibleNodes([wardenNode], 168, now), []);
+});
+
+test("task-scheduler: pickAgentForTask selects Biscuit over Warden even when os-architect was replaced", () => {
+	const wardenNode: GraphNode = {
+		id: "warden-guard",
+		componentId: "guardrails",
+		agentPresetId: "warden",
+		label: "Warden · Policy Guard",
+		category: "3D Robot Agents",
+		grid: [0, -1],
+		turn: 0,
+		typeIndex: 0,
+		stateIndex: 0,
+		region: { label: "EU", lng: 0, lat: 0 },
+		config: {},
+		runtimeState: { status: "idle", metrics: {} },
+	};
+	const biscuitMk2: GraphNode = {
+		id: "node-30",
+		componentId: "agent-orchestrator",
+		agentPresetId: "biscuit",
+		label: "Biscuit Mk II · Ops Agent",
+		category: "3D Robot Agents",
+		grid: [0, 1],
+		turn: 0,
+		typeIndex: 0,
+		stateIndex: 0,
+		region: { label: "EU", lng: 0, lat: 0 },
+		config: {},
+		runtimeState: { status: "idle", metrics: {} },
+	};
+	const picked = pickAgentForTask(
+		[wardenNode, biscuitMk2],
+		undefined,
+		"user_goal",
+		true,
+		"architect",
+	);
+	assert.equal(picked?.id, "node-30");
+	const defaultPicked = pickAgentForTask(
+		[wardenNode, biscuitMk2],
+		undefined,
+		"user_goal",
+	);
+	assert.equal(defaultPicked?.id, "node-30");
 });

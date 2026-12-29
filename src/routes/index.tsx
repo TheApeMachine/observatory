@@ -4286,10 +4286,18 @@ function ObservatoryHome() {
 					setDelegationBeams((prev) => [...prev.slice(-10), ...beams]);
 					soundEngine.playDelegate();
 				}
+				const existingActive = new Set(
+					tasks()
+						.filter((t) => t.status === "queued" || t.status === "running")
+						.map((t) => `${t.assignedAgentId}::${t.title.toLowerCase().trim()}`),
+				);
 				const created: OsTask[] = [];
 				for (const d of delegations) {
 					const target = nodes().find((n) => n.id === d.toNodeId);
 					if (!target) continue;
+					const sig = `${target.id}::${d.title.toLowerCase().trim()}`;
+					if (existingActive.has(sig)) continue;
+					existingActive.add(sig);
 					created.push(
 						createOsTask({
 							title: d.title,
@@ -4302,23 +4310,34 @@ function ObservatoryHome() {
 					);
 				}
 				if (created.length > 0) {
-					setTasks((prev) => [...prev, ...created]);
+					setTasks((prev) => [...prev.slice(-29), ...created]);
 					logWhisper(
 						`Delegated ${created.length} peer robot mission${created.length === 1 ? "" : "s"} across the 3D board!`,
 					);
+					window.setTimeout(() => void pumpTaskQueue(), 120);
 				}
 			},
 			onScheduleTasks: (specs) => {
+				const existingActive = new Set(
+					tasks()
+						.filter((t) => t.status === "queued" || t.status === "running")
+						.map((t) => `${t.assignedAgentId}::${t.title.toLowerCase().trim()}`),
+				);
 				const created: OsTask[] = [];
 				for (const s of specs) {
 					const t = createTaskFromSpec(s, nodes());
-					if (t) created.push(t);
+					if (!t) continue;
+					const sig = `${t.assignedAgentId}::${t.title.toLowerCase().trim()}`;
+					if (existingActive.has(sig)) continue;
+					existingActive.add(sig);
+					created.push(t);
 				}
 				if (created.length > 0) {
-					setTasks((prev) => [...prev, ...created]);
+					setTasks((prev) => [...prev.slice(-29), ...created]);
 					logWhisper(
 						`Agent self-scheduled ${created.length} follow-up OS task${created.length === 1 ? "" : "s"}.`,
 					);
+					window.setTimeout(() => void pumpTaskQueue(), 120);
 				}
 			},
 			onPulseEdge: (eid) => {
