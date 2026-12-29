@@ -11,9 +11,15 @@ import path from "node:path";
  * secret names and `vault://NAME` references.
  */
 
-const VAULT_DIR = path.resolve(process.cwd(), ".observatory");
-const KEY_PATH = path.join(VAULT_DIR, ".vault.key");
-const STORE_PATH = path.join(VAULT_DIR, "vault.enc");
+function getVaultDir(): string {
+	return path.resolve(process.cwd(), ".observatory");
+}
+function getKeyPath(): string {
+	return path.join(getVaultDir(), ".vault.key");
+}
+function getStorePath(): string {
+	return path.join(getVaultDir(), "vault.enc");
+}
 
 interface EncryptedBlob {
 	iv: string;
@@ -24,28 +30,31 @@ interface EncryptedBlob {
 const VAULT_REF_RE = /vault:\/\/([A-Za-z0-9_.-]+)/g;
 
 function ensureDir() {
-	if (!fs.existsSync(VAULT_DIR)) {
-		fs.mkdirSync(VAULT_DIR, { recursive: true, mode: 0o700 });
+	const dir = getVaultDir();
+	if (!fs.existsSync(dir)) {
+		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	}
 }
 
 function getOrCreateKey(): Buffer {
 	ensureDir();
-	if (fs.existsSync(KEY_PATH)) {
-		const hex = fs.readFileSync(KEY_PATH, "utf8").trim();
+	const keyPath = getKeyPath();
+	if (fs.existsSync(keyPath)) {
+		const hex = fs.readFileSync(keyPath, "utf8").trim();
 		if (hex.length === 64) {
 			return Buffer.from(hex, "hex");
 		}
 	}
 	const key = crypto.randomBytes(32);
-	fs.writeFileSync(KEY_PATH, key.toString("hex"), { mode: 0o600 });
+	fs.writeFileSync(keyPath, key.toString("hex"), { mode: 0o600 });
 	return key;
 }
 
 function readVaultMap(): Record<string, string> {
 	try {
-		if (!fs.existsSync(STORE_PATH)) return {};
-		const raw = JSON.parse(fs.readFileSync(STORE_PATH, "utf8")) as EncryptedBlob;
+		const storePath = getStorePath();
+		if (!fs.existsSync(storePath)) return {};
+		const raw = JSON.parse(fs.readFileSync(storePath, "utf8")) as EncryptedBlob;
 		const key = getOrCreateKey();
 		const decipher = crypto.createDecipheriv(
 			"aes-256-gcm",
@@ -77,7 +86,7 @@ function writeVaultMap(map: Record<string, string>): void {
 		tag: cipher.getAuthTag().toString("base64"),
 		data: enc.toString("base64"),
 	};
-	fs.writeFileSync(STORE_PATH, JSON.stringify(blob, null, 2), { mode: 0o600 });
+	fs.writeFileSync(getStorePath(), JSON.stringify(blob, null, 2), { mode: 0o600 });
 }
 
 export function normalizeSecretName(name: string): string {

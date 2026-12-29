@@ -10,10 +10,20 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { createServerFn } from "@tanstack/solid-start";
 
-const execFileAsync = promisify(execFile);
+function execFileAsync(
+	file: string,
+	args: string[],
+	opts?: { timeout?: number },
+): Promise<{ stdout: string; stderr: string }> {
+	return new Promise((resolve, reject) => {
+		execFile(file, args, opts ?? {}, (err, stdout, stderr) => {
+			if (err) reject(err);
+			else resolve({ stdout: String(stdout), stderr: String(stderr) });
+		});
+	});
+}
 
 function getAllowedGravityRoots(): string[] {
 	const raw = (process.env.OBSERVATORY_GRAVITY_ROOTS ?? "").trim();

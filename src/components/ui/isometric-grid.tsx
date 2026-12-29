@@ -26,6 +26,7 @@ import type { LipSyncMetrics } from "../../lib/audio-mixer";
 import { ChannelRouter } from "../../lib/edge-router";
 import { createExtensionRuntime } from "../../lib/extensions/registry";
 import { buildGlobeNodeModel } from "../../lib/globe-node-builder";
+import { computeOffAxisFrustum } from "../../lib/head-tracker";
 import {
 	type ConstructionBeamEvent,
 	type DelegationBeamEvent,
@@ -2572,6 +2573,13 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			count: number;
 		}> = [];
 
+		// Scratch vectors for non-destructive Head-Coupled Off-Axis Perspective (Fish-Tank VR)
+		const offAxisBasePos = new THREE.Vector3();
+		const offAxisBaseQuat = new THREE.Quaternion();
+		const offAxisRight = new THREE.Vector3();
+		const offAxisUp = new THREE.Vector3();
+		const offAxisBack = new THREE.Vector3();
+
 		const tick = (now: number) => {
 			rafId = requestAnimationFrame(tick);
 			const dt = Math.min((now - lastTime) / 1000, 0.05);
@@ -2582,6 +2590,46 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				controls.enabled = true;
 			}
 			controls.update();
+
+			// Apply non-destructive Off-Axis Head-Coupled Perspective before raycast & render
+			let offAxisApplied = false;
+			if (props.headTrackEnabled && props.getHeadPose) {
+				const headPose = props.getHeadPose();
+				if (headPose?.tracking) {
+					offAxisBasePos.copy(camera.position);
+					offAxisBaseQuat.copy(camera.quaternion);
+					const frustum = computeOffAxisFrustum({
+						targetDist: offAxisBasePos.distanceTo(controls.target),
+						fovDeg: camera.fov,
+						aspect: camera.aspect,
+						near: camera.near,
+						far: camera.far,
+						pose: headPose,
+						strength: props.headTrackStrength ?? 1.0,
+						glassPlaneRatio: 0.82,
+					});
+					offAxisRight.set(1, 0, 0).applyQuaternion(offAxisBaseQuat);
+					offAxisUp.set(0, 1, 0).applyQuaternion(offAxisBaseQuat);
+					offAxisBack.set(0, 0, 1).applyQuaternion(offAxisBaseQuat);
+					camera.position
+						.copy(offAxisBasePos)
+						.addScaledVector(offAxisRight, frustum.ex)
+						.addScaledVector(offAxisUp, frustum.ey)
+						.addScaledVector(offAxisBack, frustum.ez - frustum.glassDist);
+					camera.projectionMatrix.makePerspective(
+						frustum.left,
+						frustum.right,
+						frustum.top,
+						frustum.bottom,
+						camera.near,
+						camera.far,
+					);
+					camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+					camera.updateMatrixWorld(true);
+					offAxisApplied = true;
+				}
+			}
+
 			if (pointerHoverDirty) {
 				pointerHoverDirty = false;
 				runCanvasPointerHover(pendingHoverX, pendingHoverY);
@@ -4049,6 +4097,12 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			} catch (err) {
 				console.error("[IsometricGrid] tick frame error:", err);
 				renderer.render(scene, camera);
+			} finally {
+				if (offAxisApplied) {
+					camera.position.copy(offAxisBasePos);
+					camera.quaternion.copy(offAxisBaseQuat);
+					camera.updateProjectionMatrix();
+				}
 			}
 		};
 

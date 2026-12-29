@@ -122,6 +122,7 @@ import {
 	type WorldIntelItem,
 } from "../lib/graph-ir";
 import { TabletopGestureController } from "../lib/hand-gestures";
+import { HeadTrackerController } from "../lib/head-tracker";
 import { classifyUtteranceIntent } from "../lib/intent-classifier";
 import {
 	createCuriosityThread,
@@ -649,6 +650,8 @@ function ObservatoryHome() {
 	);
 	const [roomBridgeUrl, setRoomBridgeUrl] = createSignal<string>("");
 	const [handGesturesActive, setHandGesturesActive] = createSignal(false);
+	const [headTrackActive, setHeadTrackActive] = createSignal(false);
+	const [headTrackLocked, setHeadTrackLocked] = createSignal(false);
 	const [zeroChromeMode, setZeroChromeMode] = createSignal(false);
 	const [salience, setSalience] = createSignal(createInitialSalience());
 	const [portalRecordsById, setPortalRecordsById] = createSignal<
@@ -1058,6 +1061,46 @@ function ObservatoryHome() {
 			}
 		}
 	});
+
+	const headTracker = new HeadTrackerController((st) => {
+		setHeadTrackActive(st.active);
+		setHeadTrackLocked(st.tracking);
+	});
+	onCleanup(() => headTracker.stop());
+
+	const controlHeadTracking = async (
+		action: "enable" | "disable" | "toggle" | "recenter",
+	): Promise<string> => {
+		if (action === "recenter") {
+			if (!headTracker.isActive()) {
+				return "3D Window head tracking is not active yet.";
+			}
+			const ok = headTracker.recenter();
+			flashCamSlate("3D WINDOW · EYE ORIGIN ZEROED");
+			return ok
+				? "Recentered 3D Window neutral eye position."
+				: "Waiting for a face lock before recentering.";
+		}
+		const wantOn =
+			action === "enable"
+				? true
+				: action === "disable"
+					? false
+					: !headTrackActive();
+		if (!wantOn) {
+			headTracker.stop();
+			setHeadTrackActive(false);
+			setHeadTrackLocked(false);
+			flashCamSlate("3D WINDOW · OFF");
+			return "3D Window head tracking disabled.";
+		}
+		const res = await headTracker.start();
+		if (res.ok) {
+			setHeadTrackActive(true);
+			flashCamSlate("3D WINDOW · OFF-AXIS TRACKING");
+		}
+		return res.detail;
+	};
 
 	const toggleHandGestures = async (enable?: boolean): Promise<string> => {
 		const target = enable !== undefined ? enable : !handGesturesActive();
@@ -3374,6 +3417,7 @@ function ObservatoryHome() {
 				setEpistemicClaims,
 				applyCognitiveLens,
 				toggleHandGestures,
+				controlHeadTracking,
 				synthesizeMicroTool,
 				setZeroChromeMode,
 				getPlates: plates,
@@ -5458,6 +5502,9 @@ function ObservatoryHome() {
 					visualDensity={visualDensity()}
 					skyViewActive={skyViewActive()}
 					onToggleSkyView={() => setSkyViewActive((v) => !v)}
+					headTrackEnabled={headTrackActive()}
+					headTrackStrength={1.0}
+					getHeadPose={() => (headTrackActive() ? headTracker.getPose() : null)}
 					memoryRecall={memoryRecall()}
 					eurekaCueSeq={eurekaCueSeq()}
 					errorAlertActive={errorAlertActive()}
@@ -6209,6 +6256,8 @@ function ObservatoryHome() {
 							openPortalNodeId(),
 					)}
 					handGesturesActive={handGesturesActive()}
+					headTrackActive={headTrackActive()}
+					headTrackLocked={headTrackLocked()}
 					cognitiveLens={cognitiveLens()}
 					holodeck={holodeck()}
 					epistemicClaims={epistemicClaims()}
@@ -6232,6 +6281,12 @@ function ObservatoryHome() {
 					}
 					onToggleHandGestures={() =>
 						void toggleHandGestures().then((m) => logWhisper(m))
+					}
+					onToggleHeadTrack={() =>
+						void controlHeadTracking("toggle").then((m) => logWhisper(m))
+					}
+					onRecenterHeadTrack={() =>
+						void controlHeadTracking("recenter").then((m) => logWhisper(m))
 					}
 					onResetCognitiveLens={() => logWhisper(applyCognitiveLens("reset"))}
 					onClearHolodeck={() =>

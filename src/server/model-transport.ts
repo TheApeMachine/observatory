@@ -9,7 +9,6 @@ import type {
 	ResponsesInputItem,
 } from "./runtime-bridge";
 import { truncateText } from "./server-utils";
-import { fetchWithRedirectGuard } from "./warden-policy";
 
 export async function invokeMcpServerTool(
 	url: string,
@@ -85,6 +84,7 @@ export async function callModelTurn(params: {
 	input: ResponsesInputItem[];
 	tools: ResponsesFunctionTool[];
 }): Promise<ParsedModelTurn> {
+	const { fetchWithRedirectGuard } = await import("./warden-policy");
 	const headers: Record<string, string> = {
 		"Content-Type": "application/json",
 	};

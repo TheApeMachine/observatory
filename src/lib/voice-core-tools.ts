@@ -141,6 +141,9 @@ export interface VoiceCoreToolDeps {
 		assumption?: string,
 	) => string;
 	toggleHandGestures: (enabled: boolean) => Promise<string>;
+	controlHeadTracking: (
+		action: "enable" | "disable" | "toggle" | "recenter",
+	) => Promise<string>;
 	synthesizeMicroTool: (topic: string) => Promise<string>;
 	setZeroChromeMode: (on: boolean) => void;
 	getPlates: () => HolographicPlate[];
@@ -577,6 +580,18 @@ export async function executeVoiceCoreTool(
 	}
 	if (name === "os_hand_gestures") {
 		return await deps.toggleHandGestures(Boolean(args.enabled));
+	}
+	if (name === "os_head_tracking") {
+		const raw = String(args.action ?? "toggle").toLowerCase();
+		const action = (
+			raw === "enable" ||
+			raw === "disable" ||
+			raw === "recenter" ||
+			raw === "toggle"
+				? raw
+				: "toggle"
+		) as "enable" | "disable" | "toggle" | "recenter";
+		return await deps.controlHeadTracking(action);
 	}
 	if (name === "os_pilot_ergonomics") {
 		const action = String(args.action ?? "inspect").toLowerCase();

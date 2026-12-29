@@ -24,6 +24,7 @@ const VOICE_TOOLS_GUIDE = [
 	"- `os_forecast_ledger`: inspect active falsifiable forecasts & rolling Brier Skill Score, open the interactive Forecast Ledger portal, project any hypothesis into the 3D Holodeck, or run an immediate I&W intelligence cycle.",
 	"- `os_cognitive_mirror`: switch cognitive lenses, enter Socratic Rubber-Duck mode, or trigger Warden steelmanning.",
 	"- `os_hand_gestures`: toggle zero-hardware webcam Minority Report gestures.",
+	"- `os_head_tracking`: enable, disable, toggle, or recenter Head-Coupled 3D Window Mode (off-axis Fish-Tank VR parallax).",
 	"- `os_pilot_ergonomics`: inspect recurring friction patterns, synthesize bespoke micro-tools, or tune cadence.",
 	"- `os_crystallize_shard`, `os_manage_thread`, `os_sculpt_portal`, `os_switch_plate`, `os_forge_connector`, `os_delegate_goal`, `os_remember`, `os_recall`, `os_focus_camera`, `os_web_search`.",
 	"Before calling a tool that builds, simulates, or captures, say one short natural sentence about what you're doing, then call the tool. Summarize the result in one or two spoken sentences.",

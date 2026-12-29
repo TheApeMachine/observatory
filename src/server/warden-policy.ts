@@ -27,8 +27,12 @@ export interface PolicyCheckResult {
 	reason?: string;
 }
 
-const POLICY_DIR = path.resolve(process.cwd(), ".observatory");
-const POLICY_PATH = path.join(POLICY_DIR, "warden-policy.json");
+function getPolicyDir(): string {
+	return path.resolve(process.cwd(), ".observatory");
+}
+function getPolicyPath(): string {
+	return path.join(getPolicyDir(), "warden-policy.json");
+}
 
 export const BLOCKED_LOCAL_SIDECAR_PORTS = new Set([3000, 3010, 8765, 8766]);
 
@@ -60,9 +64,10 @@ let sessionTokensUsed = 0;
 
 export function getWardenPolicy(): WardenPolicy {
 	try {
-		if (!fs.existsSync(POLICY_PATH)) return { ...DEFAULT_WARDEN_POLICY };
+		const policyPath = getPolicyPath();
+		if (!fs.existsSync(policyPath)) return { ...DEFAULT_WARDEN_POLICY };
 		const raw = JSON.parse(
-			fs.readFileSync(POLICY_PATH, "utf8"),
+			fs.readFileSync(policyPath, "utf8"),
 		) as Partial<WardenPolicy>;
 		return {
 			allowPrivateIps: Boolean(raw.allowPrivateIps),
@@ -102,10 +107,11 @@ export function saveWardenPolicy(patch: Partial<WardenPolicy>): WardenPolicy {
 			patch.requireWebhookApproval ?? cur.requireWebhookApproval,
 		updatedAt: Date.now(),
 	};
-	if (!fs.existsSync(POLICY_DIR)) {
-		fs.mkdirSync(POLICY_DIR, { recursive: true });
+	const policyDir = getPolicyDir();
+	if (!fs.existsSync(policyDir)) {
+		fs.mkdirSync(policyDir, { recursive: true });
 	}
-	fs.writeFileSync(POLICY_PATH, JSON.stringify(next, null, 2));
+	fs.writeFileSync(getPolicyPath(), JSON.stringify(next, null, 2));
 	return next;
 }
 

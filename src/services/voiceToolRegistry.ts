@@ -516,6 +516,24 @@ export const OBSERVATORY_VOICE_TOOLS: OpenAiToolSpec[] = [
 	{
 		type: "function",
 		function: {
+			name: "os_head_tracking",
+			description:
+				"Control Head-Coupled Off-Axis 3D Window Mode (Fish-Tank VR parallax using local webcam MediaPipe FaceLandmarker). Actions: enable, disable, toggle, or recenter.",
+			parameters: {
+				type: "object",
+				properties: {
+					action: {
+						type: "string",
+						enum: ["enable", "disable", "toggle", "recenter"],
+					},
+				},
+				required: ["action"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
 			name: "os_pilot_ergonomics",
 			description:
 				"Self-Evolving Ergonomics: inspect learned recurring friction patterns, synthesize a bespoke Tier-1 AppPortal micro-tool, or tune verbosity/humor cadence.",

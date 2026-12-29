@@ -7,6 +7,7 @@ import * as THREE from "three";
 import type { StatusLevel } from "../components/ui/status";
 import type { LipSyncMetrics } from "./audio-mixer";
 import { buildFilletedCurvePath } from "./edge-router";
+import type { HeadPose } from "./head-tracker";
 import type {
 	AgentSpeechBubble,
 	ConstructionBeamEvent,
@@ -144,6 +145,9 @@ export interface IsometricGridProps {
 	visualDensity?: "minimal" | "balanced" | "cinema";
 	skyViewActive?: boolean;
 	onToggleSkyView?: () => void;
+	headTrackEnabled?: boolean;
+	headTrackStrength?: number;
+	getHeadPose?: () => HeadPose | null;
 	memoryRecall?: { seq: number; memoryId?: string; key?: string } | null;
 	eurekaCueSeq?: number;
 	errorAlertActive?: boolean;

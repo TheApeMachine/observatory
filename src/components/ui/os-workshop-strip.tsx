@@ -17,6 +17,8 @@ import { GlyphEye, GlyphHand, GlyphScreen } from "./fui-glyphs";
 export interface OsWorkshopStripProps {
 	dimmed: boolean;
 	handGesturesActive: boolean;
+	headTrackActive: boolean;
+	headTrackLocked: boolean;
 	cognitiveLens: CognitiveLens;
 	holodeck: HolodeckSimulation | null;
 	epistemicClaims: EpistemicClaim[];
@@ -27,6 +29,8 @@ export interface OsWorkshopStripProps {
 	onGlanceCamera: () => void;
 	onGlanceScreen: () => void;
 	onToggleHandGestures: () => void;
+	onToggleHeadTrack: () => void;
+	onRecenterHeadTrack: () => void;
 	onResetCognitiveLens: () => void;
 	onClearHolodeck: () => void;
 	onOpenForecastLedger: () => void;
@@ -105,6 +109,31 @@ export const OsWorkshopStrip = (props: OsWorkshopStripProps) => (
 				<GlyphHand size={13} />{" "}
 				{props.handGesturesActive ? "Gestures: ON" : "Gestures"}
 			</button>
+			<button
+				type="button"
+				class="iso-speech-bubble__btn"
+				style={{
+					display: "inline-flex",
+					"align-items": "center",
+					gap: "5px",
+					opacity: props.headTrackActive ? "1" : "0.72",
+					color: props.headTrackLocked ? "#38bdf8" : undefined,
+				}}
+				onClick={props.onToggleHeadTrack}
+				title="Head-Coupled Off-Axis 3D Window Mode (local MediaPipe GPU FaceLandmarker)"
+			>
+				◈ {props.headTrackActive ? (props.headTrackLocked ? "3D Window ●" : "3D Window…") : "3D Window"}
+			</button>
+			<Show when={props.headTrackActive}>
+				<button
+					type="button"
+					class="iso-speech-bubble__btn"
+					onClick={props.onRecenterHeadTrack}
+					title="Recenter neutral sitting eye position for 3D Window Mode"
+				>
+					⌖ Zero
+				</button>
+			</Show>
 			<Show when={props.cognitiveLens !== "default"}>
 				<button
 					type="button"

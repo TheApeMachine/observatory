@@ -17,7 +17,6 @@ import {
 	normalizeV1BaseUrl,
 	resolveBearerKey,
 } from "./server-utils";
-import { fetchWithRedirectGuard } from "./warden-policy";
 
 export const discoverLocalProviders = createServerFn({ method: "GET" }).handler(
 	async (): Promise<DiscoveredProvider[]> => {
@@ -206,6 +205,7 @@ export const testLlmProviderConnection = createServerFn({ method: "POST" })
 		// 1. Discover available models from /models if exposed
 		let models: string[] = [];
 		try {
+			const { fetchWithRedirectGuard } = await import("./warden-policy");
 			const mRes = await fetchWithRedirectGuard(
 				`${v1Base}/models`,
 				{ method: "GET", headers },
