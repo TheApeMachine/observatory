@@ -151,6 +151,8 @@ declare module "*catalog/components.js" {
 		bodyBox: THREE.Box3;
 		ctx: { revert: () => void; add: (fn: () => void) => void };
 		stateTween: { kill: () => void } | null;
+		/** Optional cleanup hook for custom builders with uncached geometries/textures/BVH */
+		disposeCustom?: () => void;
 	}
 
 	export function setRenderHook(fn: () => void): void;

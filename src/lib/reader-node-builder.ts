@@ -599,6 +599,16 @@ export function buildReaderNodeModel(): SpatialNodeBuiltModel {
 		bodyBox,
 		ctx: gsap.context(() => {}),
 		stateTween: null,
+		disposeCustom: () => {
+			screenTex.dispose();
+			const geos = new Set<THREE.BufferGeometry>();
+			root.traverse((o) => {
+				if ((o as THREE.Mesh).geometry) {
+					geos.add((o as THREE.Mesh).geometry);
+				}
+			});
+			geos.forEach((g) => g.dispose());
+		},
 		updateReaderData,
 		tickReader,
 	};

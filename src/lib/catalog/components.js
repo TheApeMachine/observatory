@@ -1436,6 +1436,13 @@ export const buildModel = (component, typeIndex, palette) => {
 export const disposeModel = (model) => {
   model.ctx.revert();
   model.stateTween?.kill();
+  if (typeof model.disposeCustom === "function") {
+    try {
+      model.disposeCustom();
+    } catch {
+      // ignore custom disposal error
+    }
+  }
   const materials = new Set();
   model.root.traverse((o) => {
     if (o.material) materials.add(o.material);

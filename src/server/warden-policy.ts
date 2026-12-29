@@ -144,7 +144,7 @@ export function isPrivateOrMetadataHost(hostname: string): boolean {
 		h.endsWith(".local") ||
 		h === "::1" ||
 		h === "0.0.0.0" ||
-		(h.includes(":") && (h.startsWith("fe80:") || /^f[cd][0-9a-f]{2}:/i.test(h)))
+		(h.includes(":") && (/^fe[89ab][0-9a-f]:/i.test(h) || /^f[cd][0-9a-f]{2}:/i.test(h)))
 	) {
 		return true;
 	}

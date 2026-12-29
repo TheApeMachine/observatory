@@ -64,6 +64,18 @@ const DEFAULT_DASHBOARD_HTML = `<!doctype html>
 </body>
 </html>`;
 
+const PORTAL_CSP_META =
+	`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:;">`;
+
+function injectPortalCsp(rawHtml: string): string {
+	const html = rawHtml.trim() || DEFAULT_DASHBOARD_HTML;
+	if (/http-equiv=["']Content-Security-Policy["']/i.test(html)) return html;
+	if (/<head[^>]*>/i.test(html)) {
+		return html.replace(/<head([^>]*)>/i, `<head$1>\n${PORTAL_CSP_META}`);
+	}
+	return `${PORTAL_CSP_META}\n${html}`;
+}
+
 export const AppPortalModal = (props: AppPortalModalProps) => {
 	let iframeRef: HTMLIFrameElement | undefined;
 	const [sculptInput, setSculptInput] = createSignal("");
@@ -179,7 +191,7 @@ export const AppPortalModal = (props: AppPortalModalProps) => {
 				}}
 				title={props.node.label}
 				sandbox="allow-scripts"
-				srcdoc={props.node.config.portalHtml?.trim() || DEFAULT_DASHBOARD_HTML}
+				srcdoc={injectPortalCsp(props.node.config.portalHtml ?? "")}
 				style={{
 					flex: "1",
 					width: "100%",

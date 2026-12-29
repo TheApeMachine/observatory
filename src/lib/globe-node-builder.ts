@@ -477,5 +477,13 @@ export function buildGlobeNodeModel(): GlobeBuiltModel {
 		stateTween: null,
 		tickAgent,
 		updateGlobeData,
+		disposeCustom: () => {
+			const geos = new Set<THREE.BufferGeometry>();
+			root.traverse((o) => {
+				const geo = (o as THREE.Mesh).geometry;
+				if (geo) geos.add(geo);
+			});
+			geos.forEach((g) => g.dispose());
+		},
 	};
 }

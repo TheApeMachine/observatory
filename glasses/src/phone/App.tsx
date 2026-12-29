@@ -61,9 +61,16 @@ export function App() {
       return;
     }
     try {
+      const tok =
+        typeof localStorage !== "undefined"
+          ? (localStorage.getItem("ovg-relay-token") ?? "").trim()
+          : "";
       const res = await fetch(`${base}/api/glasses/command`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+        },
         body: JSON.stringify(cmd),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);

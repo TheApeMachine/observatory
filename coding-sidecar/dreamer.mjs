@@ -244,19 +244,28 @@ export class DreamEngine {
 	}
 
 	drainRoadmapForTitle(title) {
-		const norm = String(title ?? "").trim().toLowerCase();
+		const norm = String(title ?? "")
+			.trim()
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, " ")
+			.trim();
 		if (!norm || !existsSync(this.roadmapPath)) return false;
 		const items = this.readRoadmap();
 		if (items.length === 0) return false;
+		const normSlug = (s) =>
+			String(s ?? "")
+				.trim()
+				.toLowerCase()
+				.replace(/[^a-z0-9]+/g, " ")
+				.trim();
 		const next = items.filter((item) => {
 			if (typeof item === "string") {
-				const s = item.trim().toLowerCase();
-				return s !== norm && !norm.includes(s);
+				return normSlug(item) !== norm;
 			}
-			const t = String(item?.title ?? "").trim().toLowerCase();
-			const sig = String(item?.signal ?? "").trim().toLowerCase();
-			if (t && (t === norm || norm.includes(t) || t.includes(norm))) return false;
-			if (sig && norm.includes(sig)) return false;
+			const t = normSlug(item?.title);
+			const sig = normSlug(item?.signal);
+			if (t && t === norm) return false;
+			if (sig && sig === norm) return false;
 			return true;
 		});
 		if (next.length !== items.length) {
@@ -295,6 +304,9 @@ export class DreamEngine {
 			...(pending ? { ...pending, updatedAt: Date.now() } : {}),
 		};
 		appendFileSync(this.journalPath, `${JSON.stringify(full)}\n`, "utf8");
+		if (full.status === "promoted" && full.title) {
+			this.drainRoadmapForTitle(full.title);
+		}
 		return full;
 	}
 

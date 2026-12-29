@@ -187,7 +187,7 @@ function buildCorsHeaders(req) {
     "Access-Control-Allow-Origin": allowOrigin,
     Vary: "Origin",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Accept",
+    "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization",
     "Access-Control-Max-Age": "86400",
   };
 }
@@ -590,6 +590,14 @@ const MUTATING_PATHS = new Set([
   "/api/voice/audio",
 ]);
 
+function isGlassesTokenAuthorized(req) {
+  const requiredToken = (process.env.OBSERVATORY_GLASSES_TOKEN ?? "").trim();
+  if (!requiredToken) return true;
+  const auth = String(req.headers.authorization ?? "").trim();
+  const queryTok = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("token") ?? "";
+  return auth === `Bearer ${requiredToken}` || queryTok === requiredToken;
+}
+
 const server = createServer(async (req, res) => {
   res._req = req;
   const url = (req.url ?? "/").split("?")[0];
@@ -652,14 +660,9 @@ const server = createServer(async (req, res) => {
   // ---- glasses → Observatory OS command queue ----
 
   if (req.method === "POST" && url === "/api/glasses/command") {
-    const requiredToken = (process.env.OBSERVATORY_GLASSES_TOKEN ?? "").trim();
-    if (requiredToken) {
-      const auth = String(req.headers.authorization ?? "").trim();
-      const queryTok = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("token") ?? "";
-      if (auth !== `Bearer ${requiredToken}` && queryTok !== requiredToken) {
-        send(res, 401, { error: "Unauthorized: invalid OBSERVATORY_GLASSES_TOKEN" });
-        return;
-      }
+    if (!isGlassesTokenAuthorized(req)) {
+      send(res, 401, { error: "Unauthorized: invalid OBSERVATORY_GLASSES_TOKEN" });
+      return;
     }
     try {
       const body = await readBody(req, 32 * 1024);
@@ -740,6 +743,10 @@ const server = createServer(async (req, res) => {
   // ---- voice bridge ----
 
   if (req.method === "POST" && url === "/api/voice/command") {
+    if (!isGlassesTokenAuthorized(req)) {
+      send(res, 401, { error: "Unauthorized: invalid OBSERVATORY_GLASSES_TOKEN" });
+      return;
+    }
     try {
       const body = await readBody(req, 16 * 1024);
       const parsed = JSON.parse(body.toString("utf8") || "{}");
@@ -796,6 +803,10 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && url === "/api/voice/audio") {
+    if (!isGlassesTokenAuthorized(req)) {
+      send(res, 401, { error: "Unauthorized: invalid OBSERVATORY_GLASSES_TOKEN" });
+      return;
+    }
     let parsed;
     try {
       const body = await readBody(req, VOICE_MAX_BODY);

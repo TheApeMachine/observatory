@@ -2,7 +2,6 @@ import { gsap } from "gsap";
 import {
 	createEffect,
 	createSignal,
-	Index,
 	onCleanup,
 	onMount,
 	Show,
@@ -10,26 +9,27 @@ import {
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import { Reflector } from "three/examples/jsm/objects/Reflector.js";
-import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
-import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
-import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
-import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
-import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import {
+	type ActiveBeam,
+	buildRoutedConduitRigs,
+	type ConduitRig,
+	createShockwaveRing,
+	portInWorldGroup,
+	spawnConstructionBeamEffects,
+	spawnDelegationBeamEffects,
+	spawnUplinkEffects,
+} from "../../lib/scene/beam-effects";
+import { createPostProcessing } from "../../lib/scene/post-processing";
+import { createStageEnvironment } from "../../lib/scene/stage-environment";
 import { type AgentMotionMood, buildAgentModel } from "../../lib/agent-builder";
 import type { LipSyncMetrics } from "../../lib/audio-mixer";
-import { buildFilletedCurvePath, ChannelRouter } from "../../lib/edge-router";
+import { ChannelRouter } from "../../lib/edge-router";
 import { createExtensionRuntime } from "../../lib/extensions/registry";
 import { buildGlobeNodeModel } from "../../lib/globe-node-builder";
 import {
-	type AgentSpeechBubble,
 	type ConstructionBeamEvent,
 	type DelegationBeamEvent,
 	type DirectorBeat,
-	type GeoAlert,
-	type GeoEntity,
-	type GhostProposal,
-	type GraphEdge,
 	type GraphNode,
 	RUNTIME_STATUS_LABELS,
 	type RuntimeStatus,
@@ -37,7 +37,6 @@ import {
 	SPECIAL_NODES,
 	type SpecialNodeKind,
 	type UplinkBeamEvent,
-	type WorldIntelItem,
 } from "../../lib/graph-ir";
 import {
 	createNodeHoloScreen,
@@ -45,7 +44,6 @@ import {
 } from "../../lib/holo-screen-builder";
 import {
 	applyState,
-	type BuiltPort,
 	buildModel,
 	config,
 	disposeModel,
@@ -70,345 +68,40 @@ import {
 	buildReaderNodeModel,
 	type SpatialNodeBuiltModel,
 } from "../../lib/reader-node-builder";
-import { Control } from "./control";
-import { Status, type StatusLevel } from "./status";
+import { IsometricHudOverlay } from "./isometric-hud-overlay";
 import { useTheme } from "./theme";
 import { Typography } from "./typography";
 
-export interface PortRef {
-	nodeId: string;
-	dir: "in" | "out";
-	index: number;
-}
+import {
+	buildFreeDragCurve,
+	cellKey,
+	DIEGETIC_HALO_COLORS,
+	type DragWireHud,
+	type EdgePulseCommand,
+	type EffectCommand,
+	GRID_HALF,
+	GRID_STEP,
+	type IsometricGridProps,
+	PLINTH_HALF,
+	PORT_Y,
+	type PacketCommand,
+	type PlacementBlueprint,
+	type PortRef,
+	portKey,
+	type ProjectedConduitMid,
+	type ProjectedLabel,
+	safePointAt,
+	safeTangentAt,
+} from "../../lib/isometric-scene-utils";
 
-export interface PlacementBlueprint {
-	kind: "component" | "agent" | "special";
-	componentId: string;
-	specialKind?: SpecialNodeKind;
-	agentPresetId?: string;
-	label: string;
-}
-
-export interface EffectCommand {
-	seq: number;
-	nodeId: string;
-	fx: string;
-}
-
-export interface PacketCommand {
-	seq: number;
-	port: PortRef;
-}
-
-export interface EdgePulseCommand {
-	seq: number;
-	edgeId: string;
-}
-
-interface IsometricGridProps {
-	nodes: GraphNode[];
-	connections: GraphEdge[];
-	edgeCountsById?: Record<string, number>;
-	ghostProposal?: GhostProposal | null;
-	onApproveGhost?: () => void;
-	onRejectGhost?: () => void;
-	geoEntitiesByGlobe?: Record<string, GeoEntity[]>;
-	geoAlertsByGlobe?: Record<string, GeoAlert[]>;
-	intelByReader?: Record<string, WorldIntelItem[]>;
-	onStepReader?: (nodeId: string, delta: number) => void;
-	onReadReaderStory?: (nodeId: string) => void;
-	onFocusReaderGlobe?: (nodeId: string) => void;
-	constructionBeams?: ConstructionBeamEvent[];
-	uplinkBeams?: UplinkBeamEvent[];
-	delegationBeams?: DelegationBeamEvent[];
-	speechBubble?: AgentSpeechBubble | null;
-	onDismissSpeech?: () => void;
-	onInspectSpeech?: (nodeId: string, anchor: { x: number; y: number }) => void;
-	speakingNodeId?: string | null;
-	voiceListening?: boolean;
-	voiceSpeaking?: boolean;
-	autoOsActive?: boolean;
-	getLipSyncMetrics?: () => LipSyncMetrics;
-	onSpeakToggle?: (text: string) => void;
-	celebratingNodeId?: string | null;
-	directorBeat?: DirectorBeat | null;
-	cinemaCam?: boolean;
-	onToggleCinemaCam?: () => void;
-	selectedId: string | null;
-	onSelect: (id: string | null) => void;
-	onOpenPopover?: (
-		nodeId: string,
-		mode: "config" | "prompt",
-		anchor: { x: number; y: number },
-	) => void;
-	onExpandGlobe?: (nodeId: string) => void;
-	returnFromGlobeSeq?: number;
-	hoveredPort?: PortRef | null;
-	onHoverPort?: (port: PortRef | null) => void;
-	wiringFrom?: PortRef | null;
-	onWiringChange?: (port: PortRef | null) => void;
-	onConnectPorts?: (from: PortRef, to: PortRef) => void;
-	onDisconnect?: (connectionId: string) => void;
-	onPortPulse?: (port: PortRef) => void;
-	placement?: PlacementBlueprint | null;
-	placementTurn?: number;
-	onRotatePlacement?: () => void;
-	onPlaceAtCell?: (cell: [number, number]) => void;
-	onCancelPlacement?: () => void;
-	movingNodeId?: string | null;
-	onStartMove?: (nodeId: string | null) => void;
-	onMoveNodeToCell?: (nodeId: string, cell: [number, number]) => void;
-	onRotateNode?: (nodeId: string) => void;
-	onDeleteNode?: (nodeId: string) => void;
-	onEmptyCellPick?: (cell: [number, number]) => void;
-	effectCommand?: EffectCommand | null;
-	packetCommand?: PacketCommand | null;
-	edgePulseCommand?: EdgePulseCommand | null;
-	dreamActive?: boolean;
-	forgeMission?: { phase?: string; stages?: Record<string, string> } | null;
-	rewindSeq?: number;
-	xrayActive?: boolean;
-	galleryTriggerSeq?: number;
-	filmStock?: "observatory" | "andor" | "oblivion";
-	reelSnapshotUrl?: string | null;
-	reelNodeId?: string | null;
-	g2Active?: boolean;
-	eclipse?: { startedAt: number; durationMs: number } | null;
-	pinArcSeq?: number;
-	pinArcFromId?: string | null;
-	tourFlowSeq?: number;
-	letterboxActive?: boolean;
-	orbitalStandby?: boolean;
-	memories?: Array<{
-		id: string;
-		category: string;
-		key: string;
-		value?: string;
-		sourceAgent?: string;
-		hitCount?: number;
-		tags?: string[];
-		links?: string[];
-		embedding?: number[];
-	}>;
-	artifacts?: Array<{ id: string; title: string }>;
-	onSpeakingNodePan?: (pan: number) => void;
-	visualDensity?: "minimal" | "balanced" | "cinema";
-	skyViewActive?: boolean;
-	onToggleSkyView?: () => void;
-	memoryRecall?: { seq: number; memoryId?: string; key?: string } | null;
-	eurekaCueSeq?: number;
-	errorAlertActive?: boolean;
-	dawnActive?: boolean;
-	camCommand?: {
-		seq: number;
-		slot: 1 | 2 | 3 | 4;
-		hardCut: boolean;
-		save?: boolean;
-	} | null;
-	onCamSlate?: (label: string, hardCut: boolean) => void;
-	onMacroFoley?: (
-		active: boolean,
-		kind: string | null,
-		proximity: number,
-	) => void;
-	// Pillars 1-9 lean plugin state & interaction hooks
-	onInspectWire?: (edgeId: string) => void;
-	onSelectMemoryStar?: (memoryId: string) => void;
-	selectedMemoryId?: string | null;
-	onMemoryScreenAction?: (
-		action: "send" | "next" | "delete" | "close",
-		memoryId: string,
-	) => void;
-	onOpenAppPortal?: (nodeId: string) => void;
-	onOpenModule?: (nodeId: string) => void;
-	onDropPayload?: (payload: {
-		kind: "url" | "file";
-		url?: string;
-		file?: File;
-		cell: [number, number];
-	}) => void;
-	timeMachineDiff?: {
-		changed: Array<{ id: string; grid: [number, number]; label: string }>;
-		removed: Array<{ id: string; grid: [number, number]; label: string }>;
-		added: Array<{ id: string; grid: [number, number]; label: string }>;
-	} | null;
-	approvalGates?: Array<{ id: string; pendingCount: number }>;
-	councilState?: {
-		active: boolean;
-		speakerNodeId?: string;
-		participantIds?: string[];
-	} | null;
-	highlightedNodeId?: string | null;
-	selectedIds?: string[];
-	onToggleMultiSelect?: (nodeId: string) => void;
-	onPromoteArtifact?: (artifactId: string, title: string) => void;
-	ideaShards?: Array<{
-		id: string;
-		title: string;
-		stage: "vapor" | "liquid" | "solid";
-		confidence?: number;
-	}>;
-	threads?: Array<{
-		id: string;
-		title: string;
-		lifecycle: "spark" | "exploring" | "active" | "waiting_on_you" | "dormant";
-		memoryIds?: string[];
-	}>;
-	holodeck?: {
-		active: boolean;
-		timelines: Array<{
-			id: string;
-			name: string;
-			kind: "baseline" | "optimistic" | "adversarial";
-			stressScore: number;
-			nodes: Array<{ label: string; status: "ok" | "warn" | "crit" }>;
-		}>;
-	} | null;
-	epistemicClaims?: Array<{
-		id: string;
-		statement: string;
-		status: "verified" | "contested" | "unknown";
-		contradictsIds?: string[];
-		hypothesisId?: string;
-	}>;
-	forecasts?: Array<{
-		id: string;
-		question: string;
-		horizon?: "24-72h" | "1-2w" | "30d";
-		status: "active" | "resolved" | "voided";
-		probability: number;
-		baseRate: number;
-		resolvesAt?: number;
-		independentSourceCount?: number;
-		marketBenchmarks?: Array<{ p: number }>;
-		evidence?: Array<{ sourceNodeId?: string; direction?: string }>;
-		linkedForecasts?: Array<{
-			targetId: string;
-			direction: "amplifies" | "inhibits";
-			strength?: number;
-		}>;
-	}>;
-	onSpatialAttention?: (attention: {
-		hoveredNodeId: string | null;
-		hoveredNodeLabel: string | null;
-		cameraCenterNodes: Array<{
-			id: string;
-			label: string;
-			status: string;
-			kind: string;
-		}>;
-	}) => void;
-}
-
-interface ProjectedLabel {
-	id: string;
-	name: string;
-	status: StatusLevel;
-	runtimeStatus: RuntimeStatus;
-	subBadge?: string;
-	isGlobe: boolean;
-	isReader: boolean;
-	readerHasGeo: boolean;
-	readerCount: number;
-	isGhost: boolean;
-	x: number;
-	y: number;
-	visible: boolean;
-}
-
-interface ProjectedConduitMid {
-	id: string;
-	label: string;
-	x: number;
-	y: number;
-	visible: boolean;
-}
-
-interface DragWireHud {
-	x: number;
-	y: number;
-	label: string;
-	matched: boolean;
-	snapped: boolean;
-}
-
-export const GRID_HALF = 2; // 5x5 interactive grid
-const GRID_STEP = 4.65;
-const PLINTH_HALF = config.plinth.size / 2;
-const PORT_Y = config.plinth.height * 0.5;
-
-const DIEGETIC_HALO_COLORS: Record<RuntimeStatus, number | null> = {
-	idle: null,
-	thinking: 0x38bdf8,
-	retrieving: 0x22d3ee,
-	streaming: 0x2fd38a,
-	tool_calling: 0xffb21f,
-	mutating_graph: 0xff7a45,
-	awaiting_approval: 0xf59e0b,
-	error: 0xff4a5c,
+export {
+	GRID_HALF,
+	type EdgePulseCommand,
+	type EffectCommand,
+	type PacketCommand,
+	type PlacementBlueprint,
+	type PortRef,
 };
-
-function portKey(p: PortRef): string {
-	return `${p.nodeId}:${p.dir}:${p.index}`;
-}
-
-function cellKey(gx: number, gz: number): string {
-	return `${gx},${gz}`;
-}
-
-function safePointAt(
-	curve: THREE.Curve<THREE.Vector3>,
-	u: number,
-): THREE.Vector3 | null {
-	if (!Number.isFinite(u)) return null;
-	if (curve instanceof THREE.CurvePath && curve.curves.length === 0) {
-		return null;
-	}
-	const clamped = Math.max(0, Math.min(1, u));
-	try {
-		return curve.getPointAt(clamped) ?? curve.getPoint(clamped) ?? null;
-	} catch {
-		return null;
-	}
-}
-
-function safeTangentAt(
-	curve: THREE.Curve<THREE.Vector3>,
-	u: number,
-): THREE.Vector3 | null {
-	if (!Number.isFinite(u)) return null;
-	if (curve instanceof THREE.CurvePath && curve.curves.length === 0) {
-		return null;
-	}
-	const clamped = Math.max(0, Math.min(1, u));
-	const eps = 1e-3;
-	const p1 = safePointAt(curve, Math.max(0, clamped - eps));
-	const p2 = safePointAt(curve, Math.min(1, clamped + eps));
-	if (!p1 || !p2) return null;
-	const tan = p2.clone().sub(p1);
-	if (tan.lengthSq() <= 1e-8) return null;
-	return tan.normalize();
-}
-
-function buildFreeDragCurve(
-	startPos: THREE.Vector3,
-	startDir: THREE.Vector3,
-	endPos: THREE.Vector3,
-): THREE.CurvePath<THREE.Vector3> {
-	const stub = startPos.clone().addScaledVector(startDir, 0.6);
-	const y = startPos.y;
-	const target = new THREE.Vector3(endPos.x, y, endPos.z);
-	const mid =
-		Math.abs(startDir.x) > 0.5
-			? new THREE.Vector3(target.x, y, stub.z)
-			: new THREE.Vector3(stub.x, y, target.z);
-	const pts = [startPos.clone(), stub];
-	if (mid.distanceTo(stub) > 0.1 && mid.distanceTo(target) > 0.1) {
-		pts.push(mid);
-	}
-	pts.push(target);
-	return buildFilletedCurvePath(pts, 0.34);
-}
 
 export const IsometricGrid = (props: IsometricGridProps) => {
 	const { mode, contrast } = useTheme();
@@ -813,415 +506,34 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			z: number;
 		}> = [];
 
-		// Exponential depth fog + rich nocturnal obsidian-indigo skydome for strong figure-ground contrast
-		scene.fog = new THREE.FogExp2(0x040812, 0.0085);
-		const skyGeo = new THREE.SphereGeometry(95, 32, 20);
-		const skyMat = new THREE.ShaderMaterial({
-			side: THREE.BackSide,
-			depthWrite: false,
-			uniforms: {
-				uHorizonColor: { value: new THREE.Color(0x0c1c33) },
-				uZenithColor: { value: new THREE.Color(0x04070f) },
-			},
-			vertexShader: `
-				varying vec3 vWorldPos;
-				void main() {
-					vec4 wp = modelMatrix * vec4(position, 1.0);
-					vWorldPos = wp.xyz;
-					gl_Position = projectionMatrix * viewMatrix * wp;
-				}
-			`,
-			fragmentShader: `
-				uniform vec3 uHorizonColor;
-				uniform vec3 uZenithColor;
-				varying vec3 vWorldPos;
-				void main() {
-					float h = clamp(normalize(vWorldPos).y * 1.4 + 0.15, 0.0, 1.0);
-					vec3 col = mix(uHorizonColor, uZenithColor, pow(h, 0.72));
-					gl_FragColor = vec4(col, 0.92);
-				}
-			`,
-		});
-		const skyMesh = new THREE.Mesh(skyGeo, skyMat);
-		scene.add(skyMesh);
-		const baseHorizonColor = new THREE.Color(0x0b1220);
-		const targetHorizonColor = new THREE.Color(0x0b1220);
-
-		// Procedural PBR micro-anodized dark slate tabletop texture + roughness map
-		const buildDeckTextures = () => {
-			const sz = 512;
-			const colCanvas = document.createElement("canvas");
-			colCanvas.width = sz;
-			colCanvas.height = sz;
-			const cctx = colCanvas.getContext("2d");
-			const rghCanvas = document.createElement("canvas");
-			rghCanvas.width = sz;
-			rghCanvas.height = sz;
-			const rctx = rghCanvas.getContext("2d");
-			if (cctx && rctx) {
-				cctx.fillStyle = "#141a26";
-				cctx.fillRect(0, 0, sz, sz);
-				rctx.fillStyle = "#b8b8b8";
-				rctx.fillRect(0, 0, sz, sz);
-				// Subtle brushed slate grain
-				for (let i = 0; i < 4200; i++) {
-					const x = Math.random() * sz;
-					const y = Math.random() * sz;
-					const a = Math.random() * 0.04;
-					cctx.fillStyle =
-						Math.random() > 0.5
-							? `rgba(180,210,255,${a})`
-							: `rgba(0,0,0,${a * 1.4})`;
-					cctx.fillRect(x, y, 2 + Math.random() * 6, 1);
-					const rv = 155 + Math.floor(Math.random() * 55);
-					rctx.fillStyle = `rgb(${rv},${rv},${rv})`;
-					rctx.fillRect(x, y, 3, 2);
-				}
-				// Etched coordinate hairline grid + crosshair ticks
-				cctx.strokeStyle = "rgba(120, 165, 225, 0.08)";
-				cctx.lineWidth = 1;
-				for (let p = 0; p <= sz; p += 64) {
-					cctx.beginPath();
-					cctx.moveTo(p, 0);
-					cctx.lineTo(p, sz);
-					cctx.moveTo(0, p);
-					cctx.lineTo(sz, p);
-					cctx.stroke();
-				}
-				rctx.strokeStyle = "#707070";
-				rctx.lineWidth = 2;
-				for (let p = 0; p <= sz; p += 128) {
-					rctx.strokeRect(p - 6, p - 6, 12, 12);
-				}
-			}
-			const map = new THREE.CanvasTexture(colCanvas);
-			map.wrapS = map.wrapT = THREE.RepeatWrapping;
-			map.repeat.set(3, 3);
-			map.colorSpace = THREE.SRGBColorSpace;
-			const roughnessMap = new THREE.CanvasTexture(rghCanvas);
-			roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
-			roughnessMap.repeat.set(3, 3);
-			return { map, roughnessMap };
-		};
-		const deckTex = buildDeckTextures();
-
-		// Dynamically Expanding Architectural Control Plane + Sculpted Tabletop Pedestal
-		let currentGridHalf = GRID_HALF;
-		const computePlateSpan = (half: number) => (half * 2 + 1) * GRID_STEP + 1.4;
-		let PLATE_SPAN = computePlateSpan(currentGridHalf);
-		let floorGeo = new THREE.BoxGeometry(PLATE_SPAN, 0.28, PLATE_SPAN);
-		const floorMat = new THREE.MeshStandardMaterial({
-			color: 0xffffff,
-			map: deckTex.map,
-			roughnessMap: deckTex.roughnessMap,
-			roughness: 0.62,
-			metalness: 0.34,
-			transparent: true,
-			opacity: 0.78,
-			depthWrite: false,
-		});
-		const floorMesh = new THREE.Mesh(floorGeo, floorMat);
-		// Top face sits at y = -0.005 (above tableReflector at y = -0.014) for satin anodized-slate reflection!
-		floorMesh.position.y = -0.145;
-		floorMesh.renderOrder = -1;
-		floorMesh.receiveShadow = true;
-		world.add(floorMesh);
-
-		// Subtle low-res planar reflection gleaming softly through the brushed dark slate tabletop
-		let reflectorGeo = new THREE.PlaneGeometry(
-			PLATE_SPAN - 0.16,
-			PLATE_SPAN - 0.16,
-		);
-		const tableReflector = new Reflector(reflectorGeo, {
-			clipBias: 0.004,
-			textureWidth: 512,
-			textureHeight: 512,
-			color: 0x222d42,
-		});
-		tableReflector.rotation.x = -Math.PI / 2;
-		tableReflector.position.y = -0.014;
-		tableReflector.renderOrder = -2;
-		world.add(tableReflector);
-
-		// Reusable radial contact-AO shadow texture grounding plinths firmly onto the slate deck
-		const buildAoTexture = () => {
-			const c = document.createElement("canvas");
-			c.width = 128;
-			c.height = 128;
-			const g = c.getContext("2d");
-			if (g) {
-				const grad = g.createRadialGradient(64, 64, 18, 64, 64, 62);
-				grad.addColorStop(0, "rgba(0,0,0,0.62)");
-				grad.addColorStop(0.65, "rgba(0,0,0,0.28)");
-				grad.addColorStop(1, "rgba(0,0,0,0)");
-				g.fillStyle = grad;
-				g.fillRect(0, 0, 128, 128);
-			}
-			return new THREE.CanvasTexture(c);
-		};
-		const contactAoTex = buildAoTexture();
-		const contactAoGeo = new THREE.PlaneGeometry(
-			config.plinth.size * 1.48,
-			config.plinth.size * 1.48,
-		);
-		const contactAoMat = new THREE.MeshBasicMaterial({
-			map: contactAoTex,
-			transparent: true,
-			depthWrite: false,
-		});
-
-		let pedestalGeo = new THREE.BoxGeometry(
-			PLATE_SPAN + 1.5,
-			0.44,
-			PLATE_SPAN + 1.5,
-		);
-		const pedestalMat = new THREE.MeshStandardMaterial({
-			color: 0x0c1018,
-			roughness: 0.72,
-			metalness: 0.28,
-		});
-		const pedestalMesh = new THREE.Mesh(pedestalGeo, pedestalMat);
-		pedestalMesh.position.y = -0.52;
-		pedestalMesh.receiveShadow = true;
-		world.add(pedestalMesh);
-
-		// Multi-tiered machined aerospace chamfer skirt + recessed OS-health perimeter light trough
-		const buildTroughGeo = (span: number) => {
-			const box = new THREE.BoxGeometry(span + 0.34, 0.04, span + 0.34);
-			const edges = new THREE.EdgesGeometry(box);
-			box.dispose();
-			return edges;
-		};
-		let troughGeo = buildTroughGeo(PLATE_SPAN);
-		const troughMat = new THREE.LineBasicMaterial({
-			color: 0x38bdf8,
-			transparent: true,
-			opacity: 0.52,
-			blending: THREE.AdditiveBlending,
-			depthWrite: false,
-		});
-		const perimeterTroughLine = new THREE.LineSegments(troughGeo, troughMat);
-		perimeterTroughLine.position.y = -0.26;
-		world.add(perimeterTroughLine);
-
-		// Precision etched coordinate ruler ticks glowing faintly along the rim
-		const buildRulerGeo = (span: number, half: number) => {
-			const pts: number[] = [];
-			const rEdge = span * 0.5 + 0.08;
-			for (let i = -half; i <= half; i++) {
-				const pos = i * GRID_STEP;
-				const tickLen = i === 0 ? 0.42 : 0.24;
-				// North & South rim ticks
-				pts.push(pos, 0.012, -rEdge, pos, 0.012, -rEdge - tickLen);
-				pts.push(pos, 0.012, rEdge, pos, 0.012, rEdge + tickLen);
-				// East & West rim ticks
-				pts.push(-rEdge, 0.012, pos, -rEdge - tickLen, 0.012, pos);
-				pts.push(rEdge, 0.012, pos, rEdge + tickLen, 0.012, pos);
-			}
-			const geo = new THREE.BufferGeometry();
-			geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-			return geo;
-		};
-		let rulerGeo = buildRulerGeo(PLATE_SPAN, GRID_HALF);
-		const rulerMat = new THREE.LineBasicMaterial({
-			color: 0x7dd3fc,
-			transparent: true,
-			opacity: 0.34,
-			blending: THREE.AdditiveBlending,
-			depthWrite: false,
-		});
-		const rulerTicks = new THREE.LineSegments(rulerGeo, rulerMat);
-		world.add(rulerTicks);
-
-		// Recessed circular Master Core Emitter Well embedded in slate beneath Master Core (0, 0.018, -3.5)
-		const emitterWellGroup = new THREE.Group();
-		emitterWellGroup.position.set(0, 0.018, -3.5);
-		const wellHousingGeo = new THREE.RingGeometry(0.92, 1.38, 64);
-		const wellHousingMat = new THREE.MeshStandardMaterial({
-			color: 0x0b111c,
-			roughness: 0.32,
-			metalness: 0.85,
-			side: THREE.DoubleSide,
-		});
-		const wellHousing = new THREE.Mesh(wellHousingGeo, wellHousingMat);
-		wellHousing.rotation.x = -Math.PI / 2;
-		emitterWellGroup.add(wellHousing);
-
-		const irisOuterGeo = new THREE.RingGeometry(
-			1.18,
-			1.24,
-			48,
-			1,
-			0,
-			Math.PI * 1.65,
-		);
-		const irisOuterMat = new THREE.MeshBasicMaterial({
-			color: 0x38bdf8,
-			transparent: true,
-			opacity: 0.65,
-			blending: THREE.AdditiveBlending,
-			side: THREE.DoubleSide,
-			depthWrite: false,
-		});
-		const emitterWellOuter = new THREE.Mesh(irisOuterGeo, irisOuterMat);
-		emitterWellOuter.rotation.x = -Math.PI / 2;
-		emitterWellOuter.position.y = 0.006;
-		emitterWellGroup.add(emitterWellOuter);
-
-		const irisInnerGeo = new THREE.RingGeometry(
-			0.76,
-			0.82,
-			36,
-			1,
-			0,
-			Math.PI * 1.4,
-		);
-		const irisInnerMat = new THREE.MeshBasicMaterial({
-			color: 0xa78bfa,
-			transparent: true,
-			opacity: 0.58,
-			blending: THREE.AdditiveBlending,
-			side: THREE.DoubleSide,
-			depthWrite: false,
-		});
-		const emitterWellInner = new THREE.Mesh(irisInnerGeo, irisInnerMat);
-		emitterWellInner.rotation.x = -Math.PI / 2;
-		emitterWellInner.position.y = 0.008;
-		emitterWellGroup.add(emitterWellInner);
-		world.add(emitterWellGroup);
-
-		// Blueprint / Holodeck Laser Scan-Grid Overlay (activates during Ghost / TimeMachine / Holodeck)
-		const buildBlueprintGridGeo = (span: number) => {
-			const pts: number[] = [];
-			const half = span * 0.5;
-			const step = span / 16;
-			for (let i = 0; i <= 16; i++) {
-				const c = -half + i * step;
-				pts.push(c, 0.024, -half, c, 0.024, half);
-				pts.push(-half, 0.024, c, half, 0.024, c);
-			}
-			const geo = new THREE.BufferGeometry();
-			geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-			return geo;
-		};
-		let bpGridGeo = buildBlueprintGridGeo(PLATE_SPAN);
-		const bpGridMat = new THREE.LineBasicMaterial({
-			color: 0x38bdf8,
-			transparent: true,
-			opacity: 0,
-			blending: THREE.AdditiveBlending,
-			depthWrite: false,
-		});
-		const blueprintScanGrid = new THREE.LineSegments(bpGridGeo, bpGridMat);
-		blueprintScanGrid.visible = false;
-		world.add(blueprintScanGrid);
-
-		let rimGeo = new THREE.EdgesGeometry(
-			new THREE.BoxGeometry(PLATE_SPAN + 0.06, 0.29, PLATE_SPAN + 0.06),
-		);
-		const rimMat = new THREE.LineBasicMaterial({
-			color: 0x5c72a8,
-			transparent: true,
-			opacity: 0.42,
-		});
-		const rimLine = new THREE.LineSegments(rimGeo, rimMat);
-		rimLine.position.y = -0.145;
-		world.add(rimLine);
-
-		// Four crisp illuminated corner telemetry markers on the platform corners
-		const cornerBracketGeo = new THREE.BoxGeometry(0.95, 0.04, 0.09);
-		const cornerBracketMat = new THREE.MeshBasicMaterial({
-			color: 0x6384ff,
-			transparent: true,
-			opacity: 0.62,
-		});
-		const cornerSigns: Array<[number, number]> = [
-			[-1, -1],
-			[1, -1],
-			[1, 1],
-			[-1, 1],
-		];
-		const cornerBars: Array<{
-			sx: number;
-			sz: number;
-			barX: THREE.Mesh;
-			barZ: THREE.Mesh;
-		}> = [];
-		const positionCornerBrackets = (span: number) => {
-			const cHalf = span * 0.5 - 0.18;
-			for (const b of cornerBars) {
-				b.barX.position.set(b.sx * (cHalf - 0.42), 0.015, b.sz * cHalf);
-				b.barZ.position.set(b.sx * cHalf, 0.015, b.sz * (cHalf - 0.42));
-			}
-		};
-		for (const [sx, sz] of cornerSigns) {
-			const barX = new THREE.Mesh(cornerBracketGeo, cornerBracketMat);
-			const barZ = new THREE.Mesh(cornerBracketGeo, cornerBracketMat);
-			barZ.rotation.y = Math.PI / 2;
-			world.add(barX, barZ);
-			cornerBars.push({ sx, sz, barX, barZ });
-		}
-		positionCornerBrackets(PLATE_SPAN);
-
-		// Wide concentric orbital radar rings framing the floating diorama in spatial void
-		let radarRingAGeo = new THREE.RingGeometry(
-			PLATE_SPAN * 0.75,
-			PLATE_SPAN * 0.754,
-			96,
-		);
-		const radarRingAMat = new THREE.MeshBasicMaterial({
-			color: 0x5b76b8,
-			transparent: true,
-			opacity: 0.18,
-			side: THREE.DoubleSide,
-		});
-		const radarRingA = new THREE.Mesh(radarRingAGeo, radarRingAMat);
-		radarRingA.rotation.x = -Math.PI / 2;
-		radarRingA.position.y = -0.45;
-		world.add(radarRingA);
-
-		let radarRingBGeo = new THREE.RingGeometry(
-			PLATE_SPAN * 0.92,
-			PLATE_SPAN * 0.923,
-			128,
-		);
-		const radarRingBMat = new THREE.MeshBasicMaterial({
-			color: 0x38bdf8,
-			transparent: true,
-			opacity: 0.12,
-			side: THREE.DoubleSide,
-		});
-		const radarRingB = new THREE.Mesh(radarRingBGeo, radarRingBMat);
-		radarRingB.rotation.x = -Math.PI / 2;
-		radarRingB.position.y = -0.7;
-		world.add(radarRingB);
-
-		// Drifting atmospheric orbital motes for cinema depth & parallax
-		const MOTE_COUNT = 160;
-		const motePositions = new Float32Array(MOTE_COUNT * 3);
-		for (let i = 0; i < MOTE_COUNT; i++) {
-			const angle = (i / MOTE_COUNT) * Math.PI * 2 + ((i * 1.618033) % 1);
-			const radius = 10.5 + ((i * 7.31) % 21);
-			const y = -1.2 + ((i * 3.17) % 15.5);
-			motePositions[i * 3] = Math.cos(angle) * radius;
-			motePositions[i * 3 + 1] = y;
-			motePositions[i * 3 + 2] = Math.sin(angle) * radius;
-		}
-		const motesGeo = new THREE.BufferGeometry();
-		motesGeo.setAttribute(
-			"position",
-			new THREE.BufferAttribute(motePositions, 3),
-		);
-		const motesMat = new THREE.PointsMaterial({
-			color: 0x7dd3fc,
-			size: 0.16,
-			transparent: true,
-			opacity: 0.42,
-			sizeAttenuation: true,
-			depthWrite: false,
-		});
-		const motesPoints = new THREE.Points(motesGeo, motesMat);
-		world.add(motesPoints);
+		// Architectural 3D stage environment (skydome, brushed slate deck, reflector,
+		// AO, pedestal, perimeter trough, ruler ticks, emitter well, blueprint grid,
+		// corner brackets, radar rings, motes, slot grid, ghost reticle, hover outline)
+		const stage = createStageEnvironment(scene, world);
+		const {
+			skyMat,
+			baseHorizonColor,
+			targetHorizonColor,
+			floorMat,
+			tableReflector,
+			contactAoGeo,
+			contactAoMat,
+			troughMat,
+			emitterWellOuter,
+			emitterWellInner,
+			blueprintScanGrid,
+			bpGridMat,
+			cornerBracketMat,
+			radarRingA,
+			radarRingB,
+			motesPoints,
+			ghostGroup,
+			ghostPlinthMat,
+			ghostWireMat,
+			hoverCellMesh,
+		} = stage;
+		let currentGridHalf = stage.getGridHalf();
+		let PLATE_SPAN = stage.getPlateSpan();
 
 		// Floating Point-Cloud Master OS Head (ARKit-rigged facecap.glb, commanding scale,
 		// inner depth occlusion, volumetric projection cone & 3D Neural Thought Tree)
@@ -1253,196 +565,12 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		};
 
 		// Post-processing: Hardware MSAA (samples: 4) + AgX-tuned UnrealBloomPass + Cinema Finish ShaderPass
-		const composerTarget = new THREE.WebGLRenderTarget(1, 1, {
-			type: THREE.HalfFloatType,
-			samples: 4,
-		});
-		const composer = new EffectComposer(renderer, composerTarget);
-		const renderPass = new RenderPass(scene, camera);
-		renderPass.clearAlpha = 0;
-		const bloomPass = new UnrealBloomPass(
-			new THREE.Vector2(1, 1),
-			0.3, // surgical selective strength
-			0.42, // tighter radius so beveled edges stay crisp
-			0.58, // higher threshold so only HDR strips, cores, and stars bloom
-		);
-		const cinemaPass = new ShaderPass({
-			uniforms: {
-				tDiffuse: { value: null },
-				uTime: { value: 0 },
-				uGrain: { value: 0.014 },
-				uVignette: { value: 0.28 },
-				uChroma: { value: 0.0 },
-				uLetterbox: { value: 0.0 },
-				uFocusRack: { value: 0.0 },
-				uDofAmount: { value: 0.0 },
-				uShadowTint: { value: new THREE.Color(0x060d1c) },
-				uHighlightTint: { value: new THREE.Color(0xffffff) },
-				uGradeMix: { value: 0.16 },
-			},
-			vertexShader: `
-				varying vec2 vUv;
-				void main() {
-					vUv = uv;
-					gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-				}
-			`,
-			fragmentShader: `
-				uniform sampler2D tDiffuse;
-				uniform float uTime;
-				uniform float uGrain;
-				uniform float uVignette;
-				uniform float uChroma;
-				uniform float uLetterbox;
-				uniform float uFocusRack;
-				uniform float uDofAmount;
-				uniform vec3 uShadowTint;
-				uniform vec3 uHighlightTint;
-				uniform float uGradeMix;
-				varying vec2 vUv;
-				float rand(vec2 co) {
-					return fract(sin(dot(co, vec2(12.9898, 78.233))) * 43758.5453);
-				}
-				void main() {
-					if (vUv.y < uLetterbox || vUv.y > (1.0 - uLetterbox)) {
-						gl_FragColor = vec4(0.01, 0.015, 0.025, 1.0);
-						return;
-					}
-					vec2 centered = vUv - 0.5;
-					float dist = length(centered);
-					vec2 ca = centered * (uChroma + uFocusRack * 0.0025) * dist * 2.0;
-					float r = texture2D(tDiffuse, vUv + ca).r;
-					vec4 base = texture2D(tDiffuse, vUv);
-					float b = texture2D(tDiffuse, vUv - ca).b;
-					vec3 col = vec3(r, base.g, b);
-
-					// Subtle macro optical bokeh around outer frame during close-up hero shots
-					float bokehMask = smoothstep(0.24, 0.68, dist) * uDofAmount;
-					if (bokehMask > 0.005) {
-						float rad = bokehMask * 0.0055;
-						vec3 acc = col;
-						acc += texture2D(tDiffuse, vUv + vec2(rad, 0.0)).rgb;
-						acc += texture2D(tDiffuse, vUv + vec2(-rad, 0.0)).rgb;
-						acc += texture2D(tDiffuse, vUv + vec2(0.0, rad)).rgb;
-						acc += texture2D(tDiffuse, vUv + vec2(0.0, -rad)).rgb;
-						acc += texture2D(tDiffuse, vUv + vec2(rad * 0.707, rad * 0.707)).rgb;
-						acc += texture2D(tDiffuse, vUv + vec2(-rad * 0.707, rad * 0.707)).rgb;
-						acc += texture2D(tDiffuse, vUv + vec2(rad * 0.707, -rad * 0.707)).rgb;
-						acc += texture2D(tDiffuse, vUv + vec2(-rad * 0.707, -rad * 0.707)).rgb;
-						col = mix(col, acc / 9.0, clamp(bokehMask, 0.0, 0.75));
-					}
-
-					float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-					vec3 graded = mix(col + uShadowTint * (1.0 - luma) * 0.24, col * uHighlightTint, smoothstep(0.35, 1.0, luma));
-					col = mix(col, graded, uGradeMix);
-					float vig = 1.0 - smoothstep(0.42, 0.96, dist) * (uVignette + uFocusRack * 0.28);
-					col *= vig;
-					float grain = (rand(vUv * 400.0 + fract(uTime)) - 0.5) * uGrain;
-					col += grain;
-					gl_FragColor = vec4(col, base.a);
-				}
-			`,
-		});
+		const post = createPostProcessing(renderer, scene, camera);
+		const { composer, bloomPass, cinemaPass } = post;
 		let ewmaFrameMs = 16.6;
 		let perfDegraded = false;
 		let chromaPulse = 0;
 		let focusRackPulse = 0;
-		const outputPass = new OutputPass();
-		composer.addPass(renderPass);
-		composer.addPass(bloomPass);
-		composer.addPass(cinemaPass);
-		composer.addPass(outputPass);
-
-		const slotBorderMat = new THREE.LineBasicMaterial({
-			color: 0x4b5770,
-			transparent: true,
-			opacity: 0.32,
-		});
-		const slotGeo = new THREE.EdgesGeometry(
-			new THREE.BoxGeometry(
-				config.plinth.size + 0.16,
-				0.01,
-				config.plinth.size + 0.16,
-			),
-		);
-		const slotsGroup = new THREE.Group();
-		world.add(slotsGroup);
-		const rebuildSlotGrid = (half: number) => {
-			while (slotsGroup.children.length > 0) {
-				slotsGroup.remove(slotsGroup.children[0]);
-			}
-			for (let gx = -half; gx <= half; gx++) {
-				for (let gz = -half; gz <= half; gz++) {
-					const slotLine = new THREE.LineSegments(slotGeo, slotBorderMat);
-					slotLine.position.set(gx * GRID_STEP, 0.006, gz * GRID_STEP);
-					slotsGroup.add(slotLine);
-				}
-			}
-		};
-		rebuildSlotGrid(currentGridHalf);
-
-		// Live 3D Placement / Move Ghost Reticle
-		const ghostGroup = new THREE.Group();
-		ghostGroup.visible = false;
-		const ghostPlinthMat = new THREE.MeshStandardMaterial({
-			color: 0x2fd38a,
-			emissive: 0x2fd38a,
-			emissiveIntensity: 0.45,
-			transparent: true,
-			opacity: 0.3,
-			roughness: 0.3,
-		});
-		const ghostPlinth = new THREE.Mesh(
-			new THREE.BoxGeometry(
-				config.plinth.size,
-				config.plinth.height,
-				config.plinth.size,
-			),
-			ghostPlinthMat,
-		);
-		ghostPlinth.position.y = config.plinth.height / 2;
-		ghostGroup.add(ghostPlinth);
-
-		const ghostWireMat = new THREE.LineBasicMaterial({ color: 0x2fd38a });
-		const ghostWire = new THREE.LineSegments(
-			new THREE.EdgesGeometry(
-				new THREE.BoxGeometry(
-					config.plinth.size + 0.08,
-					1.5,
-					config.plinth.size + 0.08,
-				),
-			),
-			ghostWireMat,
-		);
-		ghostWire.position.y = 0.76;
-		ghostGroup.add(ghostWire);
-
-		const inArrow = new THREE.Mesh(
-			new THREE.ConeGeometry(0.18, 0.36, 4),
-			new THREE.MeshBasicMaterial({ color: 0xfbfaf7 }),
-		);
-		inArrow.position.set(0, PORT_Y, PLINTH_HALF + 0.34);
-		inArrow.rotation.x = -Math.PI / 2;
-		ghostGroup.add(inArrow);
-
-		const outArrow = new THREE.Mesh(
-			new THREE.ConeGeometry(0.18, 0.36, 4),
-			new THREE.MeshBasicMaterial({ color: 0xffb547 }),
-		);
-		outArrow.position.set(PLINTH_HALF + 0.34, PORT_Y, 0);
-		outArrow.rotation.z = -Math.PI / 2;
-		ghostGroup.add(outArrow);
-		world.add(ghostGroup);
-
-		const hoverCellMat = new THREE.LineBasicMaterial({
-			color: 0x7aa2ff,
-			transparent: true,
-			opacity: 0.75,
-		});
-		const hoverCellMesh = new THREE.LineSegments(slotGeo, hoverCellMat);
-		hoverCellMesh.visible = false;
-		hoverCellMesh.position.y = 0.014;
-		world.add(hoverCellMesh);
 
 		// Live Drag-to-Connect Preview Wire
 		const dragWireMat = new THREE.MeshStandardMaterial({
@@ -1490,19 +618,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		const beamsGroup = new THREE.Group();
 		world.add(conduitsGroup, beamsGroup);
 
-		interface ConduitRig {
-			conn: GraphEdge;
-			curve: THREE.CurvePath<THREE.Vector3>;
-			tube: THREE.Mesh;
-			tubeMat: THREE.ShaderMaterial;
-			emissiveColor: THREE.Color;
-			ambientPacket: THREE.Mesh;
-			ambientT: number;
-			speed: number;
-			outPort: BuiltPort;
-			inPort: BuiltPort;
-		}
-
 		interface BurstPacket {
 			mesh: THREE.Mesh;
 			mat: THREE.MeshStandardMaterial;
@@ -1511,119 +626,24 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			delay: number;
 		}
 
-		interface ActiveBeam {
-			id: string;
-			tube: THREE.Mesh;
-			orb: THREE.Mesh;
-			curve: THREE.QuadraticBezierCurve3;
-			mat: THREE.MeshBasicMaterial;
-			orbMat: THREE.MeshBasicMaterial;
-			age: number;
-			duration: number;
-		}
-
 		let channelRouter = new ChannelRouter(currentGridHalf, GRID_STEP);
 
 		const applyControlPlaneSize = (nextHalf: number, animate: boolean) => {
-			if (nextHalf === currentGridHalf) return;
-			const prevSpan = PLATE_SPAN;
+			const res = stage.resizeControlPlane(nextHalf, animate, reducedMotion);
+			if (!res) return;
 			currentGridHalf = nextHalf;
-			PLATE_SPAN = computePlateSpan(currentGridHalf);
+			PLATE_SPAN = res.plateSpan;
 			channelRouter = new ChannelRouter(currentGridHalf, GRID_STEP);
-
-			const oldFloor = floorGeo;
-			floorGeo = new THREE.BoxGeometry(PLATE_SPAN, 0.28, PLATE_SPAN);
-			floorMesh.geometry = floorGeo;
-			oldFloor.dispose();
-
-			const oldReflector = reflectorGeo;
-			reflectorGeo = new THREE.PlaneGeometry(
-				PLATE_SPAN - 0.16,
-				PLATE_SPAN - 0.16,
-			);
-			tableReflector.geometry = reflectorGeo;
-			oldReflector.dispose();
-
-			const oldPedestal = pedestalGeo;
-			pedestalGeo = new THREE.BoxGeometry(
-				PLATE_SPAN + 1.5,
-				0.44,
-				PLATE_SPAN + 1.5,
-			);
-			pedestalMesh.geometry = pedestalGeo;
-			oldPedestal.dispose();
-
-			const oldRim = rimGeo;
-			const tmpRimBox = new THREE.BoxGeometry(
-				PLATE_SPAN + 0.06,
-				0.29,
-				PLATE_SPAN + 0.06,
-			);
-			rimGeo = new THREE.EdgesGeometry(tmpRimBox);
-			tmpRimBox.dispose();
-			rimLine.geometry = rimGeo;
-			oldRim.dispose();
-
-			const oldTrough = troughGeo;
-			troughGeo = buildTroughGeo(PLATE_SPAN);
-			perimeterTroughLine.geometry = troughGeo;
-			oldTrough.dispose();
-
-			const oldRuler = rulerGeo;
-			rulerGeo = buildRulerGeo(PLATE_SPAN, currentGridHalf);
-			rulerTicks.geometry = rulerGeo;
-			oldRuler.dispose();
-
-			const oldBpGrid = bpGridGeo;
-			bpGridGeo = buildBlueprintGridGeo(PLATE_SPAN);
-			blueprintScanGrid.geometry = bpGridGeo;
-			oldBpGrid.dispose();
-
-			positionCornerBrackets(PLATE_SPAN);
-			rebuildSlotGrid(currentGridHalf);
-
-			const oldRingA = radarRingAGeo;
-			radarRingAGeo = new THREE.RingGeometry(
-				PLATE_SPAN * 0.75,
-				PLATE_SPAN * 0.754,
-				96,
-			);
-			radarRingA.geometry = radarRingAGeo;
-			oldRingA.dispose();
-
-			const oldRingB = radarRingBGeo;
-			radarRingBGeo = new THREE.RingGeometry(
-				PLATE_SPAN * 0.92,
-				PLATE_SPAN * 0.923,
-				128,
-			);
-			radarRingB.geometry = radarRingBGeo;
-			oldRingB.dispose();
-
 			controls.maxDistance = Math.max(48, PLATE_SPAN * 2.8);
-
-			const headTargetZ = -(currentGridHalf * GRID_STEP - 0.5);
-			const headTargetY = 5.1 + Math.max(0, currentGridHalf - 2) * 0.45;
 			if (animate && !reducedMotion) {
-				const startScale = prevSpan / PLATE_SPAN;
-				gsap.fromTo(
-					[floorMesh.scale, pedestalMesh.scale, rimLine.scale],
-					{ x: startScale, z: startScale },
-					{ x: 1, z: 1, duration: 0.65, ease: "power3.out" },
-				);
-				gsap.fromTo(
-					rimMat,
-					{ opacity: 0.95 },
-					{ opacity: 0.42, duration: 0.9, ease: "power2.out" },
-				);
 				gsap.to(masterHead.root.position, {
-					y: headTargetY,
-					z: headTargetZ,
+					y: res.headTargetY,
+					z: res.headTargetZ,
 					duration: 0.75,
 					ease: "power2.out",
 				});
 			} else {
-				masterHead.root.position.set(0, headTargetY, headTargetZ);
+				masterHead.root.position.set(0, res.headTargetY, res.headTargetZ);
 			}
 		};
 		let conduitRigs: ConduitRig[] = [];
@@ -2065,232 +1085,47 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		};
 
 		const spawnShockwaveAt = (gx: number, gz: number, color: string) => {
-			const mat = new THREE.MeshBasicMaterial({
-				color,
-				transparent: true,
-				opacity: 0.9,
-				side: THREE.DoubleSide,
-			});
-			const ring = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.62, 36), mat);
-			ring.rotation.x = -Math.PI / 2;
-			ring.position.set(gx * GRID_STEP, 0.06, gz * GRID_STEP);
-			beamsGroup.add(ring);
-			activeShockwaves.push({ ring, mat, age: 0, duration: 1.1 });
+			activeShockwaves.push(createShockwaveRing(gx, gz, color, beamsGroup));
 		};
 
 		const spawnUplinks = (uplinks: UplinkBeamEvent[]) => {
-			for (const u of uplinks) {
-				if (seenUplinkIds.has(u.id)) continue;
-				seenUplinkIds.add(u.id);
-				const rig = rigs.get(u.nodeId);
-				const origin = rig
-					? new THREE.Vector3(
-							rig.holder.position.x,
-							rig.model.extent.y1 + 0.15,
-							rig.holder.position.z,
-						)
-					: new THREE.Vector3(0, 2.2, 0);
-
-				const group = new THREE.Group();
-				group.position.copy(origin);
-				const spireMat = new THREE.MeshBasicMaterial({
-					color: u.color,
-					transparent: true,
-					opacity: 0.72,
-				});
-				const spire = new THREE.Mesh(
-					new THREE.CylinderGeometry(0.03, 0.14, 8.5, 14, 1, true),
-					spireMat,
-				);
-				spire.position.y = 4.25;
-				group.add(spire);
-
-				const rings: Array<{
-					mesh: THREE.Mesh;
-					mat: THREE.MeshBasicMaterial;
-					offset: number;
-				}> = [];
-				for (let r = 0; r < 3; r++) {
-					const rMat = new THREE.MeshBasicMaterial({
-						color: u.color,
-						transparent: true,
-						opacity: 0.85,
-					});
-					const rMesh = new THREE.Mesh(
-						new THREE.TorusGeometry(0.45, 0.032, 10, 32),
-						rMat,
-					);
-					rMesh.rotation.x = Math.PI / 2;
-					group.add(rMesh);
-					rings.push({ mesh: rMesh, mat: rMat, offset: r * 0.28 });
-				}
-
-				beamsGroup.add(group);
-				activeUplinks.push({
-					group,
-					spireMat,
-					rings,
-					age: 0,
-					duration: 2.3,
-				});
-			}
+			spawnUplinkEffects(uplinks, seenUplinkIds, rigs, beamsGroup, activeUplinks);
 		};
 
 		const spawnBeams = (beams: ConstructionBeamEvent[]) => {
-			for (const b of beams) {
-				if (seenBeamIds.has(b.id)) continue;
-				seenBeamIds.add(b.id);
-				spawnShockwaveAt(b.targetGrid[0], b.targetGrid[1], b.color);
-				spawnMatCageAt(b.targetGrid[0], b.targetGrid[1], b.color);
-				const fromRig = rigs.get(b.fromNodeId);
-				aimRobotToward(
-					fromRig,
-					b.targetGrid[0] * GRID_STEP,
-					b.targetGrid[1] * GRID_STEP,
-					3200,
-				);
-				const start = fromRig
-					? new THREE.Vector3(
-							fromRig.holder.position.x,
-							fromRig.model.extent.y1 + 0.3,
-							fromRig.holder.position.z,
-						)
-					: new THREE.Vector3(0, 2.2, 0);
-				const end = new THREE.Vector3(
-					b.targetGrid[0] * GRID_STEP,
-					0.4,
-					b.targetGrid[1] * GRID_STEP,
-				);
-				const mid = start
-					.clone()
-					.lerp(end, 0.5)
-					.add(new THREE.Vector3(0, 3.8, 0));
-				const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
-				const mat = new THREE.MeshBasicMaterial({
-					color: b.color,
-					transparent: true,
-					opacity: 0.9,
-				});
-				const tube = new THREE.Mesh(
-					new THREE.TubeGeometry(curve, 28, 0.055, 8, false),
-					mat,
-				);
-				const orbMat = new THREE.MeshBasicMaterial({
-					color: "#FFFFFF",
-					transparent: true,
-					opacity: 1,
-				});
-				const orb = new THREE.Mesh(
-					new THREE.SphereGeometry(0.18, 12, 10),
-					orbMat,
-				);
-				orb.position.copy(start);
-				beamsGroup.add(tube, orb);
-				activeBeams.push({
-					id: b.id,
-					tube,
-					orb,
-					curve,
-					mat,
-					orbMat,
-					age: 0,
-					duration: 1.15,
-				});
-			}
+			spawnConstructionBeamEffects(
+				beams,
+				seenBeamIds,
+				rigs,
+				beamsGroup,
+				activeBeams,
+				{
+					spawnShockwaveAt,
+					spawnMatCageAt,
+					aimRobotToward,
+				},
+			);
 		};
 
 		const spawnDelegations = (beams: DelegationBeamEvent[]) => {
-			for (const d of beams) {
-				if (seenDelegationIds.has(d.id)) continue;
-				seenDelegationIds.add(d.id);
-				const fromRig = rigs.get(d.fromNodeId);
-				const toRig = rigs.get(d.toNodeId);
-				if (!fromRig || !toRig) continue;
-
-				aimRobotToward(
-					fromRig,
-					toRig.holder.position.x,
-					toRig.holder.position.z,
-					3600,
-				);
-				aimRobotToward(
-					toRig,
-					fromRig.holder.position.x,
-					fromRig.holder.position.z,
-					3600,
-				);
-				spawnShockwaveAt(toRig.node.grid[0], toRig.node.grid[1], "#FBBF24");
-
-				const start = new THREE.Vector3(
-					fromRig.holder.position.x,
-					fromRig.model.extent.y1 + 0.32,
-					fromRig.holder.position.z,
-				);
-				const end = new THREE.Vector3(
-					toRig.holder.position.x,
-					toRig.model.extent.y1 + 0.32,
-					toRig.holder.position.z,
-				);
-				const mid = start
-					.clone()
-					.lerp(end, 0.5)
-					.add(new THREE.Vector3(0, 4.4, 0));
-				const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
-				const mat = new THREE.MeshBasicMaterial({
-					color: "#FBBF24",
-					transparent: true,
-					opacity: 0.92,
-				});
-				const tube = new THREE.Mesh(
-					new THREE.TubeGeometry(curve, 32, 0.06, 8, false),
-					mat,
-				);
-				const orbMat = new THREE.MeshBasicMaterial({
-					color: "#FEF3C7",
-					transparent: true,
-					opacity: 1,
-				});
-				const orbA = new THREE.Mesh(
-					new THREE.SphereGeometry(0.2, 12, 10),
-					orbMat,
-				);
-				const orbB = new THREE.Mesh(
-					new THREE.SphereGeometry(0.12, 10, 8),
-					orbMat,
-				);
-				orbA.position.copy(start);
-				orbB.position.copy(start);
-				beamsGroup.add(tube, orbA, orbB);
-				activeDelegations.push({
-					tube,
-					orbA,
-					orbB,
-					curve,
-					mat,
-					orbMat,
-					age: 0,
-					duration: 1.65,
-				});
-			}
-		};
-
-		const portInWorldGroup = (rig: NodeRig, port: BuiltPort) => {
-			const rotY = rig.model.root.rotation.y;
-			const quat = new THREE.Quaternion().setFromAxisAngle(
-				new THREE.Vector3(0, 1, 0),
-				rotY,
+			spawnDelegationBeamEffects(
+				beams,
+				seenDelegationIds,
+				rigs,
+				beamsGroup,
+				activeDelegations,
+				{
+					spawnShockwaveAt,
+					aimRobotToward,
+				},
 			);
-			const pos = port.pos
-				.clone()
-				.applyQuaternion(quat)
-				.add(
-					new THREE.Vector3(rig.holder.position.x, 0, rig.holder.position.z),
-				);
-			const normal = port.normal.clone().applyQuaternion(quat).normalize();
-			return { pos, normal };
 		};
 
 		const clearConduits = () => {
+			for (const p of burstPackets) {
+				p.mat.dispose();
+			}
+			burstPackets.length = 0;
 			for (const c of conduitRigs) {
 				c.tube.geometry.dispose();
 				c.tubeMat.dispose();
@@ -2304,181 +1139,14 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 
 		const syncConnections = () => {
 			clearConduits();
-			channelRouter.resetLanes();
-
-			allRenderEdges().forEach((conn, idx) => {
-				try {
-					const fromRig = rigs.get(conn.fromNode);
-					const toRig = rigs.get(conn.toNode);
-					if (!fromRig || !toRig) return;
-
-					const outPort =
-						fromRig.model.ports.find(
-							(p) => p.dir === "out" && p.index === conn.fromPort,
-						) ?? fromRig.model.ports.find((p) => p.dir === "out");
-					const inPort =
-						toRig.model.ports.find(
-							(p) => p.dir === "in" && p.index === conn.toPort,
-						) ?? toRig.model.ports.find((p) => p.dir === "in");
-					if (!outPort || !inPort) return;
-
-					const start = portInWorldGroup(fromRig, outPort);
-					const end = portInWorldGroup(toRig, inPort);
-					const routed = channelRouter.route(
-						{
-							gx: fromRig.node.grid[0],
-							gz: fromRig.node.grid[1],
-							pos: start.pos,
-							normal: start.normal,
-						},
-						{
-							gx: toRig.node.grid[0],
-							gz: toRig.node.grid[1],
-							pos: end.pos,
-							normal: end.normal,
-						},
-					);
-
-					const segs = Math.max(
-						32,
-						Math.min(180, Math.round(routed.length * 10)),
-					);
-					const tubeGeo = new THREE.TubeGeometry(
-						routed.curve,
-						segs,
-						conn.isGhost ? 0.052 : 0.064,
-						8,
-						false,
-					);
-
-					// Cable visual color reflects contract / live data type
-					const isGeo = conn.contract === "geo_stream";
-					const isControl = conn.contract === "os_graph_control";
-					const baseColor = conn.isGhost
-						? "#38BDF8"
-						: isGeo
-							? "#2DD4BF"
-							: isControl
-								? "#FF7A45"
-								: fromRig.model.palette.body;
-					const emissiveColor = conn.isGhost
-						? "#38BDF8"
-						: isGeo
-							? "#52F2E2"
-							: isControl
-								? "#FFC845"
-								: fromRig.model.palette.accent;
-
-					// Distinct optical pulse personality per port contract
-					const isLlm = conn.contract === "llm_provider";
-					const isMcp = conn.contract === "tool_mcp";
-					const opticalSpeed = isControl
-						? 1.9
-						: isLlm
-							? 1.65
-							: isGeo
-								? 1.4
-								: isMcp
-									? 1.15
-									: 0.85;
-					// Smoked-glass optical fiber ShaderMaterial with traveling light pulses
-					const emCol = new THREE.Color(emissiveColor);
-					const bCol = new THREE.Color(baseColor).multiplyScalar(0.32);
-					const tubeMat = new THREE.ShaderMaterial({
-						transparent: true,
-						depthWrite: !conn.isGhost,
-						uniforms: {
-							uTime: { value: 0 },
-							uSpeed: { value: opticalSpeed },
-							uPulseIntensity: {
-								value: conn.isGhost ? 0.85 : isGeo || isLlm ? 0.78 : 0.52,
-							},
-							uColor: { value: emCol },
-							uBaseColor: { value: bCol },
-							uAlpha: { value: conn.isGhost ? 0.58 : 0.95 },
-						},
-						vertexShader: `
-							varying vec2 vUv;
-							void main() {
-								vUv = uv;
-								gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-							}
-						`,
-						fragmentShader: `
-							uniform float uTime;
-							uniform float uSpeed;
-							uniform float uPulseIntensity;
-							uniform vec3 uColor;
-							uniform vec3 uBaseColor;
-							uniform float uAlpha;
-							varying vec2 vUv;
-							void main() {
-								float waveA = pow(0.5 + 0.5 * sin((vUv.x * 16.0 - uTime * uSpeed * 4.5)), 5.0);
-								float waveB = pow(0.5 + 0.5 * sin((vUv.x * 6.0 - uTime * uSpeed * 2.2) + 1.4), 3.0);
-								float rim = smoothstep(0.0, 0.25, sin(vUv.y * 3.14159));
-								vec3 col = uBaseColor + uColor * (0.28 * rim + (waveA * 0.95 + waveB * 0.45) * uPulseIntensity);
-								gl_FragColor = vec4(col, uAlpha);
-							}
-						`,
-					});
-					const tube = new THREE.Mesh(tubeGeo, tubeMat);
-					tube.castShadow = !conn.isGhost;
-					tube.receiveShadow = !conn.isGhost;
-					tube.userData.connectionId = conn.id;
-					conduitsGroup.add(tube);
-
-					// Progressive setDrawRange cable self-tracing on newly wired conduits
-					if (hasInitialSynced && !reducedMotion && tubeGeo.index) {
-						const totalIdx = tubeGeo.index.count;
-						const trace = { p: 0 };
-						tubeGeo.setDrawRange(0, 0);
-						gsap.to(trace, {
-							p: 1,
-							duration: 0.48,
-							ease: "power2.out",
-							onUpdate: () => {
-								const count = Math.floor((totalIdx * trace.p) / 3) * 3;
-								tubeGeo.setDrawRange(0, count);
-							},
-							onComplete: () => {
-								tubeGeo.setDrawRange(0, totalIdx);
-							},
-						});
-					}
-
-					const ambientMat = new THREE.MeshStandardMaterial({
-						color: emissiveColor,
-						emissive: emissiveColor,
-						emissiveIntensity: 1.5,
-						roughness: 0.2,
-					});
-					const ambientPacket = new THREE.Mesh(packetGeo, ambientMat);
-					if (conn.isGhost) ambientPacket.visible = false;
-					conduitsGroup.add(ambientPacket);
-
-					const baseSpeed = isGeo ? 3.5 : 2.3;
-					const speed = baseSpeed / Math.max(routed.length, 2);
-
-					conduitRigs.push({
-						conn,
-						curve: routed.curve,
-						tube,
-						tubeMat,
-						emissiveColor: emCol,
-						ambientPacket,
-						ambientT: (idx * 0.29) % 1,
-						speed,
-						outPort,
-						inPort,
-					});
-				} catch (err) {
-					console.error(
-						`[IsometricGrid] Failed routing conduit "${conn.id}":`,
-						err,
-					);
-				}
+			conduitRigs = buildRoutedConduitRigs({
+				edges: allRenderEdges(),
+				rigs,
+				channelRouter,
+				conduitsGroup,
+				packetGeo,
+				animateTrace: hasInitialSynced && !reducedMotion,
 			});
-
 			syncHighlights();
 		};
 
@@ -2560,77 +1228,16 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		};
 
 		const syncPalette = () => {
-			const m = mode();
-			const hc = contrast() === "high";
-			if (m === "light") {
-				floorMat.color.setHex(hc ? 0xe5e8ee : 0xd8dce5);
-				pedestalMat.color.setHex(hc ? 0xcbd2e0 : 0xbfc7d6);
-				rimMat.color.setHex(hc ? 0x2a3954 : 0x6c7c9c);
-				rimMat.opacity = hc ? 0.65 : 0.44;
-				cornerBracketMat.color.setHex(0x4f46e5);
-				cornerBracketMat.opacity = 0.58;
-				radarRingAMat.color.setHex(0x64748b);
-				radarRingAMat.opacity = 0.16;
-				radarRingBMat.color.setHex(0x0ea5e9);
-				radarRingBMat.opacity = 0.12;
-				motesMat.color.setHex(0x475569);
-				motesMat.opacity = 0.28;
-				slotBorderMat.color.setHex(hc ? 0x242b38 : 0x7b8496);
-				slotBorderMat.opacity = hc ? 0.55 : 0.35;
-				hemi.intensity = 1.45;
-				sun.intensity = 2.05;
-				for (const r of rigs.values()) {
-					if (!r.isGhost) {
-						r.model.mats.plinth.color.set(
-							hc ? "#FFFFFF" : config.palette.plinth,
-						);
-					}
-				}
-			} else if (m === "dim") {
-				floorMat.color.setHex(hc ? 0x202736 : 0x222938);
-				pedestalMat.color.setHex(hc ? 0x151b26 : 0x171d29);
-				rimMat.color.setHex(hc ? 0x8ea0c4 : 0x6277a3);
-				rimMat.opacity = hc ? 0.62 : 0.44;
-				cornerBracketMat.color.setHex(0x60a5fa);
-				cornerBracketMat.opacity = 0.62;
-				radarRingAMat.color.setHex(0x6379a8);
-				radarRingAMat.opacity = 0.18;
-				radarRingBMat.color.setHex(0x38bdf8);
-				radarRingBMat.opacity = 0.12;
-				motesMat.color.setHex(0x93c5fd);
-				motesMat.opacity = 0.38;
-				slotBorderMat.color.setHex(hc ? 0x8ea0c4 : 0x5c6a85);
-				slotBorderMat.opacity = hc ? 0.52 : 0.32;
-				hemi.intensity = 1.25;
-				sun.intensity = 1.95;
-				for (const r of rigs.values()) {
-					if (!r.isGhost) {
-						r.model.mats.plinth.color.set(hc ? "#384359" : "#2D3546");
-					}
-				}
-			} else {
-				floorMat.color.setHex(hc ? 0x0d1017 : 0x131720);
-				pedestalMat.color.setHex(hc ? 0x07090e : 0x0b0f17);
-				rimMat.color.setHex(hc ? 0x8aa2d6 : 0x4f6491);
-				rimMat.opacity = hc ? 0.64 : 0.42;
-				cornerBracketMat.color.setHex(0x38bdf8);
-				cornerBracketMat.opacity = 0.65;
-				radarRingAMat.color.setHex(0x526b9e);
-				radarRingAMat.opacity = 0.2;
-				radarRingBMat.color.setHex(0x38bdf8);
-				radarRingBMat.opacity = 0.13;
-				motesMat.color.setHex(0x7dd3fc);
-				motesMat.opacity = 0.45;
-				slotBorderMat.color.setHex(hc ? 0x8a99b8 : 0x455069);
-				slotBorderMat.opacity = hc ? 0.55 : 0.34;
-				hemi.intensity = 1.15;
-				sun.intensity = 1.95;
-				for (const r of rigs.values()) {
-					if (!r.isGhost) {
-						r.model.mats.plinth.color.set(hc ? "#242C3D" : "#1E2431");
-					}
-				}
-			}
+			stage.applyThemePalette(
+				mode(),
+				contrast() === "high",
+				hemi,
+				sun,
+				[...rigs.values()].map((r) => ({
+					isGhost: r.isGhost,
+					color: r.model.mats.plinth.color,
+				})),
+			);
 		};
 
 		runEffectFn = (cmd) => {
@@ -3565,12 +2172,16 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			return { nodeId: nid, action: "globe" };
 		};
 
-		const onCanvasPointerMove = (e: PointerEvent) => {
+		let pendingHoverX = 0;
+		let pendingHoverY = 0;
+		let pointerHoverDirty = false;
+
+		const runCanvasPointerHover = (clientX: number, clientY: number) => {
 			if (canvasEl) {
 				const rect = canvasEl.getBoundingClientRect();
 				pointer.set(
-					((e.clientX - rect.left) / rect.width) * 2 - 1,
-					-((e.clientY - rect.top) / rect.height) * 2 + 1,
+					((clientX - rect.left) / rect.width) * 2 - 1,
+					-((clientY - rect.top) / rect.height) * 2 + 1,
 				);
 				raycaster.setFromCamera(pointer, camera);
 				if (raycaster.ray.intersectPlane(cursorPlane, cursorWorld)) {
@@ -3579,7 +2190,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				}
 			}
 			if (activeDrag) return;
-			const cell = cellFromClient(e.clientX, e.clientY);
+			const cell = cellFromClient(clientX, clientY);
 			const prevCell = hoveredCell();
 			if (
 				(cell === null) !== (prevCell === null) ||
@@ -3591,7 +2202,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			}
 
 			if (!props.placement && !props.movingNodeId) {
-				const hitPort = pickPortAt(e.clientX, e.clientY);
+				const hitPort = pickPortAt(clientX, clientY);
 				const prevPort = props.hoveredPort;
 				const portChanged =
 					hitPort?.nodeId !== prevPort?.nodeId ||
@@ -3601,15 +2212,15 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 
 				const hitReader = hitPort
 					? null
-					: pickReaderActionAt(e.clientX, e.clientY);
+					: pickReaderActionAt(clientX, clientY);
 
 				let hitMemScreen = false;
 				let hitMemStarId: string | null = null;
 				if (!hitPort && !hitReader && canvasEl) {
 					const rect = canvasEl.getBoundingClientRect();
 					pointer.set(
-						((e.clientX - rect.left) / rect.width) * 2 - 1,
-						-((e.clientY - rect.top) / rect.height) * 2 + 1,
+						((clientX - rect.left) / rect.width) * 2 - 1,
+						-((clientY - rect.top) / rect.height) * 2 + 1,
 					);
 					raycaster.setFromCamera(pointer, camera);
 
@@ -3647,7 +2258,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				const cid =
 					hitPort || hitReader || hitMemScreen || hitMemStarId
 						? null
-						: pickConduitAt(e.clientX, e.clientY);
+						: pickConduitAt(clientX, clientY);
 				if (cid !== hoveredConduitId) {
 					hoveredConduitId = cid;
 					syncHighlights();
@@ -3655,6 +2266,12 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			} else {
 				hoveredConduitId = null;
 			}
+		};
+
+		const onCanvasPointerMove = (e: PointerEvent) => {
+			pendingHoverX = e.clientX;
+			pendingHoverY = e.clientY;
+			pointerHoverDirty = true;
 		};
 
 		const onCanvasPointerDown = (e: PointerEvent) => {
@@ -3955,6 +2572,10 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				controls.enabled = true;
 			}
 			controls.update();
+			if (pointerHoverDirty) {
+				pointerHoverDirty = false;
+				runCanvasPointerHover(pendingHoverX, pendingHoverY);
+			}
 			try {
 				world.updateMatrixWorld(true);
 				camera.getWorldDirection(toCamera).negate();
@@ -5477,38 +4098,14 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				r.haloMat.dispose();
 				r.ringMat.dispose();
 			}
-			floorGeo.dispose();
-			floorMat.dispose();
-			pedestalGeo.dispose();
-			pedestalMat.dispose();
-			rimGeo.dispose();
-			rimMat.dispose();
-			cornerBracketGeo.dispose();
-			cornerBracketMat.dispose();
-			radarRingAGeo.dispose();
-			radarRingAMat.dispose();
-			radarRingBGeo.dispose();
-			radarRingBMat.dispose();
-			motesGeo.dispose();
-			motesMat.dispose();
+			stage.dispose();
 			masterHead.dispose();
 			extensionRuntime.disposeAll();
-			skyGeo.dispose();
-			skyMat.dispose();
-			deckTex.map.dispose();
-			deckTex.roughnessMap.dispose();
-			contactAoTex.dispose();
-			contactAoGeo.dispose();
-			contactAoMat.dispose();
-			reflectorGeo.dispose();
-			tableReflector.dispose();
-			composer.dispose();
-			composerTarget.dispose();
+			post.dispose();
 			matCageGeo.dispose();
 			arrivalSparkGeo.dispose();
 			haloGeo.dispose();
 			packetGeo.dispose();
-			slotGeo.dispose();
 			envTex.dispose();
 			pmrem.dispose();
 			renderer.dispose();
@@ -5519,9 +4116,6 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		labels().find(
 			(l) => l.id === props.selectedId && l.visible && !l.isGhost,
 		) ?? null;
-
-	const activeNodeDock = () =>
-		!props.placement && !dragWireHud() ? selectedLabel() : null;
 
 	return (
 		<div
@@ -5570,407 +4164,18 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 				/>
 			</Show>
 
-			{/* Diegetic 3D Projected Overlays */}
-			<div class="iso-node-labels">
-				{/* Floating 2D node pills hidden for real nodes (replaced by transparent 3D holo screens!).
-				    Shown only for ghost blueprint previews. */}
-				<Index each={labels()}>
-					{(lbl) => (
-						<Show when={lbl().visible && lbl().isGhost}>
-							<button
-								type="button"
-								class="iso-node-pill"
-								data-selected={props.selectedId === lbl().id}
-								data-ghost={lbl().isGhost}
-								style={{
-									transform: `translate(${Math.round(lbl().x)}px, ${Math.round(lbl().y)}px) translate(-50%, -100%)`,
-								}}
-								onClick={() => {
-									if (!lbl().isGhost) props.onSelect(lbl().id);
-								}}
-							>
-								<Status.Dot level={lbl().status} />
-								<span>{lbl().name}</span>
-								<Show when={lbl().subBadge}>
-									<span class="iso-node-pill__sub">{lbl().subBadge}</span>
-								</Show>
-							</button>
-						</Show>
-					)}
-				</Index>
-
-				{/* Floating Holographic HUD Tag for Master OS Core */}
-				<Show when={masterHud()?.visible}>
-					{(() => {
-						const h = () => masterHud();
-						return (
-							<div
-								class="master-os-hud"
-								data-mood={h()?.mood}
-								style={{
-									transform: `translate(${h()?.x ?? 0}px, ${h()?.y ?? 0}px) translate(-50%, -100%)`,
-								}}
-							>
-								<span class="master-os-hud__dot" aria-hidden="true" />
-								<span class="master-os-hud__name">
-									OBSERVATORY OS · MASTER CORE
-								</span>
-								<span class="master-os-hud__state">{h()?.state}</span>
-							</div>
-						);
-					})()}
-				</Show>
-
-				{/* Speech bubble overlay removed — live step/thought text now renders directly inside
-				    the acting node's translucent 3D holographic glass screen! */}
-
-				{/* Contextual Selected Node Action Dock (anchored bottom-center so it never floats over the 3D head) */}
-				<Show when={activeNodeDock()}>
-					{(lbl) => (
-						<div
-							class="iso-node-dock"
-							role="toolbar"
-							aria-label="Selected 3D node controls"
-						>
-							<Show when={lbl().isGlobe}>
-								<Control.Button
-									variant="primary"
-									onClick={() => diveIntoGlobeFn?.(lbl().id)}
-									title="Dive seamlessly into full-screen Mapbox GL 3D Globe"
-								>
-									🌍 Expand
-								</Control.Button>
-							</Show>
-							<Show
-								when={
-									props.nodes.find((n) => n.id === lbl().id)?.specialKind ===
-									"app-portal"
-								}
-							>
-								<Control.Button
-									variant="primary"
-									onClick={() => props.onOpenAppPortal?.(lbl().id)}
-									title="Open interactive sandboxed App Portal"
-								>
-									⤢ Open Portal
-								</Control.Button>
-							</Show>
-							<Show
-								when={
-									props.nodes.find((n) => n.id === lbl().id)?.specialKind ===
-									"module-group"
-								}
-							>
-								<Control.Button
-									variant="primary"
-									onClick={() => props.onOpenModule?.(lbl().id)}
-									title="Dive into collapsed 3D module sub-graph"
-								>
-									⊞ Dive In
-								</Control.Button>
-							</Show>
-							<Show when={lbl().isReader && lbl().readerCount > 0}>
-								<Control.Button
-									variant="ghost"
-									onClick={() => props.onStepReader?.(lbl().id, -1)}
-									title="Previous story on 3D Holo Reader"
-									aria-label="Previous story"
-								>
-									◀
-								</Control.Button>
-								<Control.Button
-									variant="ghost"
-									onClick={() => props.onStepReader?.(lbl().id, 1)}
-									title="Next story on 3D Holo Reader"
-									aria-label="Next story"
-								>
-									▶
-								</Control.Button>
-								<Control.Button
-									variant="ghost"
-									onClick={() => props.onReadReaderStory?.(lbl().id)}
-									title="Read current 3D Holo Reader story aloud"
-								>
-									🔊 Read
-								</Control.Button>
-								<Show when={lbl().readerHasGeo}>
-									<Control.Button
-										variant="primary"
-										onClick={() => props.onFocusReaderGlobe?.(lbl().id)}
-										title="Jump to this world event on the 3D World Globe"
-									>
-										🌍 Pin
-									</Control.Button>
-								</Show>
-							</Show>
-							<Control.Button
-								variant="ghost"
-								onClick={() =>
-									props.onOpenPopover?.(lbl().id, "prompt", {
-										x: lbl().x,
-										y: lbl().y,
-									})
-								}
-								title="Prompt / Interact with this node"
-							>
-								💬 Prompt
-							</Control.Button>
-							<Control.Button
-								variant="ghost"
-								onClick={() =>
-									props.onOpenPopover?.(lbl().id, "config", {
-										x: lbl().x,
-										y: lbl().y,
-									})
-								}
-								title="Configure node, model, ports, or chassis"
-							>
-								⚙ Config
-							</Control.Button>
-							<Control.Button
-								variant="ghost"
-								onClick={() => props.onRotateNode?.(lbl().id)}
-								title="Rotate plinth 90° (R)"
-								aria-label="Rotate node"
-							>
-								↻
-							</Control.Button>
-							<Control.Button
-								variant="ghost"
-								pressed={props.movingNodeId === lbl().id}
-								onClick={() =>
-									props.onStartMove?.(
-										props.movingNodeId === lbl().id ? null : lbl().id,
-									)
-								}
-								title="Move node to another slot (M)"
-								aria-label="Move node"
-							>
-								✥
-							</Control.Button>
-							<Control.Button
-								variant="ghost"
-								onClick={() => goToPreset("focus", lbl().id)}
-								title="Focus camera (F)"
-								aria-label="Focus camera"
-							>
-								◎
-							</Control.Button>
-							<Control.Button
-								variant="ghost"
-								onClick={() => props.onDeleteNode?.(lbl().id)}
-								title="Remove node (Delete)"
-								aria-label="Remove node"
-							>
-								✕
-							</Control.Button>
-						</div>
-					)}
-				</Show>
-
-				{/* 2D port circle overlays removed — physical 3D port collars are raycast directly! */}
-
-				{/* Hovered / Selected 3D Conduit Pill */}
-				<Show when={hoveredConduit()}>
-					{(c) => (
-						<Show when={c().visible}>
-							<div
-								class="iso-conduit-pill"
-								style={{
-									transform: `translate(${Math.round(c().x)}px, ${Math.round(c().y)}px) translate(-50%, -100%)`,
-								}}
-							>
-								<Typography.Mono>
-									{c().label}
-									{(props.edgeCountsById?.[c().id] ?? 0) > 0
-										? ` · ${props.edgeCountsById?.[c().id]} recs`
-										: ""}
-								</Typography.Mono>
-								<Show when={props.onInspectWire}>
-									<button
-										type="button"
-										class="iso-conduit-pill__cut"
-										title="Inspect live cable wiretap"
-										aria-label="Inspect Wire"
-										onClick={() => props.onInspectWire?.(c().id)}
-									>
-										◎
-									</button>
-								</Show>
-								<button
-									type="button"
-									class="iso-conduit-pill__cut"
-									title="Disconnect conduit"
-									aria-label="Disconnect conduit"
-									onClick={() => {
-										props.onDisconnect?.(c().id);
-										setSelectedConduitId(null);
-									}}
-								>
-									✕
-								</button>
-							</div>
-						</Show>
-					)}
-				</Show>
-
-				{/* Live Cursor Badge While Dragging a 3D Wire */}
-				<Show when={dragWireHud()}>
-					{(hud) => (
-						<div
-							class="iso-drag-badge"
-							data-snapped={hud().snapped}
-							data-matched={hud().matched}
-							style={{
-								transform: `translate(${Math.round(hud().x + 14)}px, ${Math.round(hud().y - 14)}px)`,
-							}}
-						>
-							<Typography.Mono>{hud().label}</Typography.Mono>
-						</div>
-					)}
-				</Show>
-			</div>
-
-			{/* Warden Ghost Blueprint In-World Approval Bar */}
-			<Show when={props.ghostProposal}>
-				{(proposal) => (
-					<div class="iso-ghost-approval">
-						<div class="iso-ghost-approval__info">
-							<Status.Badge level="warn">
-								Warden Ghost Blueprint · {proposal().nodes.length} Nodes ·{" "}
-								{proposal().edges.length} Links
-							</Status.Badge>
-							<Typography.Paragraph>{proposal().summary}</Typography.Paragraph>
-						</div>
-						<div class="os-header-group">
-							<Control.Button
-								variant="primary"
-								onClick={() => props.onApproveGhost?.()}
-							>
-								✓ Approve & Materialize
-							</Control.Button>
-							<Control.Button
-								variant="ghost"
-								onClick={() => props.onRejectGhost?.()}
-							>
-								✕ Reject
-							</Control.Button>
-						</div>
-					</div>
-				)}
-			</Show>
-
-			{/* Top Center Mode Banner */}
-			<Show
-				when={
-					!props.ghostProposal &&
-					(props.placement || props.movingNodeId || props.wiringFrom)
-				}
-			>
-				<div class="iso-mode-banner">
-					<Show when={props.placement}>
-						{(bp) => (
-							<>
-								<Status.Badge level="ok">Placing: {bp().label}</Status.Badge>
-								<Typography.Mono>
-									Click an empty 3D slot · R to rotate (
-									{(props.placementTurn ?? 0) * 90}°) · Esc to finish
-								</Typography.Mono>
-								<Control.Button
-									variant="ghost"
-									onClick={() => props.onRotatePlacement?.()}
-								>
-									↻ Rotate
-								</Control.Button>
-								<Control.Button
-									variant="ghost"
-									onClick={() => props.onCancelPlacement?.()}
-								>
-									Done
-								</Control.Button>
-							</>
-						)}
-					</Show>
-					<Show when={!props.placement && props.movingNodeId}>
-						<Status.Badge level="busy">Moving Node</Status.Badge>
-						<Typography.Mono>
-							Click any empty 3D grid slot · Esc to cancel
-						</Typography.Mono>
-						<Control.Button
-							variant="ghost"
-							onClick={() => props.onStartMove?.(null)}
-						>
-							Cancel
-						</Control.Button>
-					</Show>
-					<Show
-						when={!props.placement && !props.movingNodeId && props.wiringFrom}
-					>
-						<Status.Badge level="warn">Click-to-Wire Active</Status.Badge>
-						<Typography.Mono>
-							Click a target port · Esc to cancel
-						</Typography.Mono>
-						<Control.Button
-							variant="ghost"
-							onClick={() => props.onWiringChange?.(null)}
-						>
-							Cancel
-						</Control.Button>
-					</Show>
-				</div>
-			</Show>
-
-			{/* Minimal Bottom-Right Camera Controls */}
-			<div class="iso-hud-bottom">
-				<fieldset class="ui-segmented" aria-label="3D camera views">
-					<Show when={props.onToggleCinemaCam}>
-						<Control.Button
-							variant="ghost"
-							pressed={props.cinemaCam !== false}
-							onClick={() => props.onToggleCinemaCam?.()}
-							title="Auto-frame acting robots and newly constructed 3D nodes cinematically"
-						>
-							🎬 Cinema
-						</Control.Button>
-					</Show>
-					<Control.Button
-						variant="ghost"
-						pressed={cameraMode() === "overview"}
-						onClick={() => goToPreset("overview")}
-					>
-						Overview
-					</Control.Button>
-					<Control.Button
-						variant="ghost"
-						pressed={cameraMode() === "focus"}
-						onClick={() => goToPreset("focus")}
-					>
-						Focus
-					</Control.Button>
-					<Control.Button
-						variant="ghost"
-						pressed={cameraMode() === "top"}
-						onClick={() => goToPreset("top")}
-					>
-						Top
-					</Control.Button>
-					<Control.Button
-						variant="ghost"
-						pressed={cameraMode() === "low"}
-						onClick={() => goToPreset("low")}
-					>
-						Low
-					</Control.Button>
-					<Control.Button
-						variant="ghost"
-						pressed={Boolean(props.skyViewActive) || cameraMode() === "sky"}
-						onClick={() => goToPreset(props.skyViewActive ? "overview" : "sky")}
-						title="Tilt upward +24° into the Glass Cathedral Dome to browse Memory Constellations"
-					>
-						✦ Sky View
-					</Control.Button>
-				</fieldset>
-			</div>
+			<IsometricHudOverlay
+				gridProps={props}
+				labels={labels}
+				selectedLabel={selectedLabel}
+				hoveredConduit={hoveredConduit}
+				dragWireHud={dragWireHud}
+				masterHud={masterHud}
+				cameraMode={cameraMode}
+				goToPreset={goToPreset}
+				onDiveIntoGlobe={(id) => diveIntoGlobeFn?.(id)}
+				onClearSelectedConduit={() => setSelectedConduitId(null)}
+			/>
 		</div>
 	);
 };

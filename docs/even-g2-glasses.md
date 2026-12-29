@@ -27,8 +27,8 @@ When G2 sync is active, Observatory projects a phosphor-green **G2 Operator Lock
 | ![Even Realities G2 SCOPE view displaying the monochrome green isometric 3D board and Biscuit inspection card](screenshots/Screenshot%202026-12-21%20at%2008.14.43.png) | ![Even Realities G2 VITALS view displaying a sweeping radar scope, tokens/s, latency, alerts, and task feed](screenshots/Screenshot%202026-12-21%20at%2008.15.54.png) |
 
 - **`SCOPE` View:** Live monochrome green isometric projection of the 3D node graph (`LLM`, `TASK`, `VOX`, `BLD`, `GRD`, `GLB`, `MEM`, `UP`) alongside an active node/agent telemetry card showing load, step count, protocol, and status.
-- **`VITALS` View:** Sweeping radar scope paired with live `TOKENS/S`, `LATENCY`, `ALERTS`, task queue progress, and active feed sector indicators.
-- **`VOX` View & Captions:** Dedicated voice view in the phone companion (`glasses/src/phone/App.tsx`) synced with live `voxCaption` (`user`, `reply`, `level`), while `VOX` / `ARCH` HUD status banners push directly from Observatory via `POST /api/glasses/hud-status`.
+- **`VITALS` View:** Sweeping radar scope paired with live `TOKENS/S`, `LATENCY`, `ALERTS`, task queue progress, active feed sector indicators, and a crisp 1-line monochrome **Forecast Glint** (`forecastGlint`, e.g. `KP>=G3 45% +18PP · 2D`) highlighting the highest-velocity active I&W hypothesis.
+- **`VOX` View & Captions:** Dedicated voice view in the phone companion (`glasses/src/phone/App.tsx`) synced with live `voxCaption` (`user`, `reply`, `level`), while `VOX` / `ARCH` HUD status banners (including cumulative 24h `|Δp| ≥ 15pp` multi-domain forecast shifts and deterministic tripwire hits) push directly from Observatory via `POST /api/glasses/hud-status`.
 
 ---
 
@@ -50,6 +50,8 @@ The G2 menu (`glasses/src/glasses/controller.ts`) sends live OS commands straigh
 - **Custom 3×5 Pixel Font:** Crisp readable typography even at compact HUD sizes.
 - **Startup-Page-Before-Mic Ordering:** Ensures reliable BLE audio initialization.
 - **Incidents First:** `glasses/src/glasses/core.ts` prioritizes open alerts ahead of catalog truncation so critical incidents are never silently dropped.
+- **Per-Canvas Scan-Wipe Isolation:** Transition scan-wipe state in `glasses/src/render/scene.ts` is keyed per canvas via `WeakMap` so the phone mirror and glasses controller never contend over wipe frames.
+- **Optional LAN Auth (`OBSERVATORY_GLASSES_TOKEN`):** Set `OBSERVATORY_GLASSES_TOKEN` to require a Bearer header or `?token=` query parameter on `POST /api/glasses/command`.
 
 ---
 
@@ -58,7 +60,7 @@ The G2 menu (`glasses/src/glasses/controller.ts`) sends live OS commands straigh
 Click the mic-source toggle (`🕶`) in Observatory's bottom comms dock to stream the G2's built-in microphones directly through the relay SSE endpoint (`/api/voice/stream`):
 
 1. `glasses/src/glasses/audio.ts` flushes compact audio frames (`2560` bytes / `90 ms`) to the local relay.
-2. `src/services/voiceBridge.ts` resamples incoming PCM to **24 kHz mono signed 16-bit LE** and pipes it straight into the exact same `voice-sidecar` Silero VAD + Smart Turn v3.2 + Parakeet v3 pipeline as the Mac mic.
+2. `src/services/voiceBridge.ts` resamples incoming PCM to **16 kHz mono signed 16-bit LE** and pipes it straight into the exact same `voice-sidecar` Silero VAD + Smart Turn v3.2 + `faster-whisper` + Kyutai Pocket TTS pipeline as the Mac mic.
 3. Live mic levels reflect back in the UI, and replies play out smoothly through Observatory's audio mixer while Master Core lip-syncs in 3D.
 
 ---

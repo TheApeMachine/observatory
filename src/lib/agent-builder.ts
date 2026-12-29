@@ -811,5 +811,21 @@ export function buildAgentModel(
 		ctx: gsap.context(() => {}),
 		stateTween: null,
 		tickAgent,
+		disposeCustom: () => {
+			const geos = new Set<THREE.BufferGeometry>();
+			root.traverse((o) => {
+				const geo = (o as THREE.Mesh).geometry;
+				if (geo) geos.add(geo);
+			});
+			geos.forEach((g) => {
+				const withBvh = g as THREE.BufferGeometry & {
+					disposeBoundsTree?: () => void;
+				};
+				if (typeof withBvh.disposeBoundsTree === "function") {
+					withBvh.disposeBoundsTree();
+				}
+				g.dispose();
+			});
+		},
 	};
 }

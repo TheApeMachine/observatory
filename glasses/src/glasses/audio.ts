@@ -375,9 +375,16 @@ export class GlassesMic {
 
   private postAudio(body: Record<string, unknown>): Promise<void> {
     if (!this.relayUrl) return Promise.resolve();
+    const tok =
+      typeof localStorage !== "undefined"
+        ? (localStorage.getItem("ovg-relay-token") ?? "").trim()
+        : "";
     return fetch(`${this.relayUrl}/api/voice/audio`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+      },
       body: JSON.stringify(body),
     })
       .then((res) => {

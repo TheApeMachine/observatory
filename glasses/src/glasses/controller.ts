@@ -818,9 +818,16 @@ export class GlassesController {
     const url = this.core.source.status.url;
     if (!url) return false;
     try {
+      const tok =
+        typeof localStorage !== "undefined"
+          ? (localStorage.getItem("ovg-relay-token") ?? "").trim()
+          : "";
       const res = await fetch(`${url}/api/glasses/command`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+        },
         body: JSON.stringify(cmd),
       });
       return res.ok;

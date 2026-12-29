@@ -111,6 +111,22 @@ const plugin: ObservatoryPlugin = {
 					const forecastById = new Map<string, ForecastNodeMeta>();
 					for (const f of forecasts) forecastById.set(f.id, f);
 
+					const referencedSourcePos = [
+						...new Set(
+							forecasts.flatMap((f) =>
+								(f.evidence ?? [])
+									.map((e) => e.sourceNodeId)
+									.filter((id): id is string => Boolean(id)),
+							),
+						),
+					]
+						.sort()
+						.map((id) => {
+							const p = nodePosById.get(id);
+							return p ? `${id}@${p.x.toFixed(1)},${p.z.toFixed(1)}` : id;
+						})
+						.join(",");
+
 					const sig =
 						claims
 							.map(
@@ -125,7 +141,7 @@ const plugin: ObservatoryPlugin = {
 									`${f.id}:${f.horizon ?? ""}:${f.probability.toFixed(2)}:${f.baseRate.toFixed(2)}:${f.evidence?.length ?? 0}:${f.linkedForecasts?.length ?? 0}`,
 							)
 							.join("|") +
-						`##n${nodePositions.length}`;
+						`##src:${referencedSourcePos}`;
 
 					if (sig !== lastSig) {
 						lastSig = sig;
