@@ -34,6 +34,9 @@ export function App() {
   const [relayUrl, setRelayUrl] = createSignal(
     localStorage.getItem("ovg2.relayUrl") ?? "",
   );
+  const [relayToken, setRelayToken] = createSignal(
+    localStorage.getItem("ovg-relay-token") ?? "",
+  );
   const [dataMode, setDataMode] = createSignal<"demo" | "relay">(
     (localStorage.getItem("ovg2.mode") as "demo" | "relay") ?? "demo",
   );
@@ -133,6 +136,15 @@ export function App() {
     }
 
     if (glassesMode && bridge) {
+      try {
+        const storedTok = await bridge.getLocalStorage("ovg2.relayToken");
+        if (storedTok && !relayToken()) {
+          setRelayToken(storedTok);
+          localStorage.setItem("ovg-relay-token", storedTok);
+        }
+      } catch {
+        // ignore bridge storage fallback
+      }
       controller = new GlassesController(core);
       const ok = await controller.attach();
       setMode(ok ? "glasses" : "preview");
@@ -164,6 +176,9 @@ export function App() {
     if (dataMode() === "relay" && relayUrl()) {
       localStorage.setItem("ovg2.relayUrl", relayUrl());
     }
+    const tok = relayToken().trim();
+    if (tok) localStorage.setItem("ovg-relay-token", tok);
+    else localStorage.removeItem("ovg-relay-token");
     localStorage.setItem("ovg2.mode", dataMode());
   });
 
@@ -273,13 +288,13 @@ export function App() {
                   <button
                     type="button"
                     class="on"
-                    onClick={() => void controller?.sendOsCommand({ action: "approve_pending", id: app().id })}
+                    onClick={() => void sendOsCommand({ action: "approve_pending", id: app().id })}
                   >
                     Approve
                   </button>
                   <button
                     type="button"
-                    onClick={() => void controller?.sendOsCommand({ action: "reject_pending", id: app().id })}
+                    onClick={() => void sendOsCommand({ action: "reject_pending", id: app().id })}
                   >
                     Reject
                   </button>
@@ -399,6 +414,20 @@ export function App() {
           </div>
 
           <div class="row">
+            <label for="glasses-relay-token">TOKEN</label>
+            <input
+              id="glasses-relay-token"
+              type="password"
+              placeholder="Optional OBSERVATORY_GLASSES_TOKEN"
+              value={relayToken()}
+              onInput={(e) => {
+                const v = (e.target as HTMLInputElement).value;
+                setRelayToken(v);
+              }}
+            />
+          </div>
+
+          <div class="row">
             <span class="field-label">STATUS</span>
             <span class="dim small">
               {s().voice.active
@@ -470,6 +499,20 @@ export function App() {
                   if (controller) void controller.phoneSetRelay(relayUrl(), dataMode());
                   else core.setDataSource(dataMode(), relayUrl());
                 }
+              }}
+            />
+          </div>
+
+          <div class="row">
+            <label for="glasses-relay-token">TOKEN</label>
+            <input
+              id="glasses-relay-token"
+              type="password"
+              placeholder="Optional OBSERVATORY_GLASSES_TOKEN"
+              value={relayToken()}
+              onInput={(e) => {
+                const v = (e.target as HTMLInputElement).value;
+                setRelayToken(v);
               }}
             />
           </div>

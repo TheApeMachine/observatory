@@ -69,7 +69,6 @@ const PORTAL_CSP_META =
 
 function injectPortalCsp(rawHtml: string): string {
 	const html = rawHtml.trim() || DEFAULT_DASHBOARD_HTML;
-	if (/http-equiv=["']Content-Security-Policy["']/i.test(html)) return html;
 	if (/<head[^>]*>/i.test(html)) {
 		return html.replace(/<head([^>]*)>/i, `<head$1>\n${PORTAL_CSP_META}`);
 	}

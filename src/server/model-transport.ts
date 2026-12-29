@@ -8,7 +8,8 @@ import type {
 	ResponsesFunctionTool,
 	ResponsesInputItem,
 } from "./runtime-bridge";
-import { fetchWithTimeout, truncateText } from "./server-utils";
+import { truncateText } from "./server-utils";
+import { fetchWithRedirectGuard } from "./warden-policy";
 
 export async function invokeMcpServerTool(
 	url: string,
@@ -110,14 +111,14 @@ export async function callModelTurn(params: {
 			body.reasoning = { effort: params.reasoningEffort };
 		}
 
-		const res = await fetchWithTimeout(
+		const res = await fetchWithRedirectGuard(
 			endpoint,
 			{
 				method: "POST",
 				headers,
 				body: JSON.stringify(body),
 			},
-			35000,
+			{ kind: "llm", timeoutMs: 35000 },
 		);
 
 		if (res.status === 404 || res.status === 405 || res.status === 501) {
@@ -260,7 +261,7 @@ export async function callModelTurn(params: {
 			},
 		}));
 
-		const res = await fetchWithTimeout(
+		const res = await fetchWithRedirectGuard(
 			endpoint,
 			{
 				method: "POST",
@@ -272,7 +273,7 @@ export async function callModelTurn(params: {
 					tool_choice: chatTools.length > 0 ? "auto" : undefined,
 				}),
 			},
-			35000,
+			{ kind: "llm", timeoutMs: 35000 },
 		);
 
 		if (!res.ok) {

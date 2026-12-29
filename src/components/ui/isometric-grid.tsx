@@ -672,6 +672,12 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 		const packetGeo = new THREE.CapsuleGeometry(0.056, 0.28, 6, 10);
 		packetGeo.rotateX(Math.PI / 2);
 		const haloGeo = new THREE.TorusGeometry(1.18, 0.032, 8, 48);
+		const selectRingGeo = new THREE.RingGeometry(
+			PLINTH_HALF * 1.44,
+			PLINTH_HALF * 1.54,
+			4,
+		);
+		const troughScratchColor = new THREE.Color();
 		const matCageGeo = new THREE.EdgesGeometry(
 			new THREE.BoxGeometry(
 				config.plinth.size + 0.28,
@@ -848,10 +854,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 							transparent: true,
 							opacity: node.isGhost ? 0.65 : 0,
 						});
-						const ring = new THREE.Mesh(
-							new THREE.RingGeometry(PLINTH_HALF * 1.44, PLINTH_HALF * 1.54, 4),
-							ringMat,
-						);
+						const ring = new THREE.Mesh(selectRingGeo, ringMat);
 						ring.rotation.x = -Math.PI / 2;
 						ring.rotation.z = Math.PI / 4;
 						ring.position.y = 0.018;
@@ -913,20 +916,27 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 							laserMesh.position.y = 0.05;
 							holder.add(laserMesh);
 							const scanState = { y: 0.05 };
-							gsap.to(scanState, {
-								y: topY,
-								duration: 0.68,
-								ease: "power2.out",
-								onUpdate: () => {
-									clipPlane.constant = scanState.y;
-									laserMesh.position.y = scanState.y;
-								},
-								onComplete: () => {
-									for (const m of mats) m.clippingPlanes = null;
-									holder.remove(laserMesh);
-									laserGeo.dispose();
-									laserMat.dispose();
-								},
+							let laserCleaned = false;
+							const cleanupLaser = () => {
+								if (laserCleaned) return;
+								laserCleaned = true;
+								for (const m of mats) m.clippingPlanes = null;
+								holder.remove(laserMesh);
+								laserGeo.dispose();
+								laserMat.dispose();
+							};
+							model.ctx.add(() => {
+								gsap.to(scanState, {
+									y: topY,
+									duration: 0.68,
+									ease: "power2.out",
+									onUpdate: () => {
+										clipPlane.constant = scanState.y;
+										laserMesh.position.y = scanState.y;
+									},
+									onComplete: cleanupLaser,
+								});
+								return cleanupLaser;
 							});
 							gsap.fromTo(
 								model.root.scale,
@@ -3584,7 +3594,7 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 					: hasPendingGate
 						? 0xf59e0b
 						: 0x38bdf8;
-				troughMat.color.lerp(new THREE.Color(troughTargetCol), 0.08);
+				troughMat.color.lerp(troughScratchColor.setHex(troughTargetCol), 0.08);
 				troughMat.opacity = 0.44 + Math.sin(t * 2.2) * 0.1;
 
 				// Laser-grid Blueprint / Holodeck lighting shift
@@ -4105,6 +4115,8 @@ export const IsometricGrid = (props: IsometricGridProps) => {
 			matCageGeo.dispose();
 			arrivalSparkGeo.dispose();
 			haloGeo.dispose();
+			selectRingGeo.dispose();
+			dragWireMat.dispose();
 			packetGeo.dispose();
 			envTex.dispose();
 			pmrem.dispose();

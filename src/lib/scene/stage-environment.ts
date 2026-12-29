@@ -635,7 +635,7 @@ export function createStageEnvironment(
 		oldRingB.dispose();
 
 		const headTargetZ = -(currentGridHalf * GRID_STEP - 0.5);
-		const headTargetY = 5.1 + Math.max(0, currentGridHalf - 2) * 0.45;
+		const headTargetY = 5.1;
 		if (animate && !reducedMotion) {
 			const startScale = prevSpan / plateSpan;
 			gsap.fromTo(
@@ -648,6 +648,13 @@ export function createStageEnvironment(
 				{ opacity: 0.95 },
 				{ opacity: 0.42, duration: 0.9, ease: "power2.out" },
 			);
+			gsap.to(emitterWellGroup.position, {
+				z: headTargetZ,
+				duration: 0.75,
+				ease: "power2.out",
+			});
+		} else {
+			emitterWellGroup.position.z = headTargetZ;
 		}
 		return { plateSpan, headTargetY, headTargetZ };
 	};

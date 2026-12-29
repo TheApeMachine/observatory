@@ -31,6 +31,25 @@ export function glassesRelayUrl(): string {
   return DEFAULT_RELAY;
 }
 
+export function glassesRelayToken(): string {
+  try {
+    if (typeof localStorage !== "undefined") {
+      return (localStorage.getItem("ovg-relay-token") ?? "").trim();
+    }
+  } catch {
+    // SSR / non-browser
+  }
+  return "";
+}
+
+function relayAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  const tok = glassesRelayToken();
+  return {
+    ...(extra ?? {}),
+    ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+  };
+}
+
 export interface GlassesVoiceLast {
   id: string;
   text: string;
@@ -82,7 +101,7 @@ export async function armGlassesVoice(): Promise<{ ok: boolean; error?: string }
   try {
     const res = await jfetch(`${glassesRelayUrl()}/api/voice/command`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: relayAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ action: "arm" }),
     });
     if (!res.ok) return { ok: false, error: `relay HTTP ${res.status}` };
@@ -100,7 +119,7 @@ export async function cancelGlassesVoice(): Promise<void> {
   try {
     await jfetch(`${glassesRelayUrl()}/api/voice/command`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: relayAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ action: "cancel" }),
     });
   } catch {

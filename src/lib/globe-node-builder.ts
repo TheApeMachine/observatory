@@ -478,12 +478,16 @@ export function buildGlobeNodeModel(): GlobeBuiltModel {
 		tickAgent,
 		updateGlobeData,
 		disposeCustom: () => {
-			const geos = new Set<THREE.BufferGeometry>();
+			const geos = new Set<THREE.BufferGeometry>([blipGeo, alertRingGeo]);
 			root.traverse((o) => {
 				const geo = (o as THREE.Mesh).geometry;
 				if (geo) geos.add(geo);
 			});
 			geos.forEach((g) => g.dispose());
+			aircraftMat.dispose();
+			vesselMat.dispose();
+			otherMat.dispose();
+			alertMat.dispose();
 		},
 	};
 }

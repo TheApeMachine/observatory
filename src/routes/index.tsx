@@ -1404,6 +1404,18 @@ function ObservatoryHome() {
 			clearSelectionAndPortal: () => {
 				setSelectedId(null);
 				setOpenPortalNodeId(null);
+				pipelineEngine.reset();
+				setPipelineRecordsByNode({});
+				setPipelineRecordsByReader({});
+				setPipelineRecordsByAudioOutput({});
+				setPipelineRecordsByHttpSink({});
+				setPortalRecordsById({});
+				setPendingApprovals([]);
+				setPipelineGeoEntitiesByGlobe({});
+				setPipelineGeoAlertsByGlobe({});
+				setPipelineEdgeCounts({});
+				setPipelineSnapshots([]);
+				void runPipelinePass();
 			},
 			flashCamSlate,
 			logWhisper,
@@ -2524,6 +2536,16 @@ function ObservatoryHome() {
 					n.specialKind === "llm-transform"),
 		);
 		if (!hasPipelineNodes) {
+			setPipelineRecordsByNode({});
+			setPipelineRecordsByReader({});
+			setPipelineRecordsByAudioOutput({});
+			setPipelineRecordsByHttpSink({});
+			setPortalRecordsById({});
+			setPendingApprovals([]);
+			setPipelineGeoEntitiesByGlobe({});
+			setPipelineGeoAlertsByGlobe({});
+			setPipelineEdgeCounts({});
+			setPipelineSnapshots([]);
 			syncDiagnosticsNow([]);
 			return [];
 		}
